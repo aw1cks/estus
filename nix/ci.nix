@@ -26,6 +26,7 @@
       ];
       uploadArtifact = "actions/upload-artifact@50769540e7f4bd5e21e526ee35c689e35e0d6874"; # v4.4.0
       installAction = "taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83"; # v2.90.11
+      setupWsl = "Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4"; # v7.2.0
       cachePrefix = "nix-\${{ runner.os }}-\${{ runner.arch }}-";
       # Must not start with cachePrefix: SSH baseline restores, and purges, any key
       # with that prefix, and would otherwise pick up the release toolchain store.
@@ -342,6 +343,58 @@
                   nix build -L --no-update-lock-file --no-link --print-out-paths \
                     .#default .#automation .#skills | cachix push ${binaryCache}
                 '';
+              }
+            ];
+          };
+        };
+        # Windows' own ssh.exe and estus.exe against a Linux target. Service
+        # containers need a Linux runner, so the target is a WSL2 distribution
+        # on the same Windows runner, reached on localhost. Not a required check.
+        "windows-e2e.yml" = {
+          name = "Windows e2e";
+          on = {
+            pull_request = { };
+            push.branches = [ "main" ];
+            workflow_dispatch = { };
+          };
+          permissions.contents = "read";
+          concurrency = {
+            group = "\${{ github.workflow }}-\${{ github.ref }}";
+            cancel-in-progress = true;
+          };
+          jobs.e2e = {
+            name = "windows-wsl2-e2e";
+            runs-on = "windows-2025";
+            timeout-minutes = 45;
+            permissions.contents = "read";
+            defaults.run.shell = "bash";
+            steps = [
+              {
+                uses = checkout;
+                "with".persist-credentials = false;
+              }
+              {
+                name = "Install the WSL2 target";
+                uses = setupWsl;
+                "with" = {
+                  distribution = "Debian-13";
+                  wsl-version = 2;
+                  set-as-default = true;
+                  use-cache = false;
+                  additional-packages = "openssh-server python3";
+                };
+              }
+              {
+                name = "Install Rust ${windowsRust}";
+                run = "rustup toolchain install ${windowsRust} --profile minimal";
+              }
+              {
+                name = "Build estus";
+                run = "cargo +${windowsRust} build --locked --bin estus";
+              }
+              {
+                name = "Run the end-to-end checks";
+                run = "bash scripts/windows-e2e.sh target/debug/estus.exe";
               }
             ];
           };
