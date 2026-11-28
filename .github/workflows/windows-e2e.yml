@@ -1,0 +1,43 @@
+# Generated from nix/ci.nix. Run: nix run .#generate-workflows
+%YAML 1.1
+---
+concurrency:
+  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}
+jobs:
+  e2e:
+    defaults:
+      run:
+        shell: bash
+    name: windows-wsl2-e2e
+    permissions:
+      contents: read
+    runs-on: windows-2025
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - name: Install the WSL2 target
+      uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0
+      with:
+        additional-packages: openssh-server python3
+        distribution: Debian-13
+        set-as-default: true
+        use-cache: false
+        wsl-version: 2
+    - name: Install Rust 1.99.0
+      run: rustup toolchain install 1.99.0 --profile minimal
+    - name: Build estus
+      run: cargo +1.99.0 build --locked --bin estus
+    - name: Run the end-to-end checks
+      run: bash scripts/windows-e2e.sh target/debug/estus.exe
+    timeout-minutes: 45
+name: Windows e2e
+'on':
+  pull_request: {}
+  push:
+    branches:
+    - main
+  workflow_dispatch: {}
+permissions:
+  contents: read
