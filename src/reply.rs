@@ -360,10 +360,12 @@ pub struct ToolError {
     pub constraint: Option<&'static str>,
 }
 
+pub(crate) const SSH_CONNECT_FAILED_MESSAGE: &str = "SSH connection failed; run `estus doctor --target <host>` outside MCP to diagnose alias, authentication and known hosts";
+
 impl ToolError {
     pub const SSH_CONNECT_FAILED: Self = Self::new(
         ErrorCode::SshConnectFailed,
-        "SSH connection failed; run `estus doctor --target <host>` outside MCP to diagnose alias, authentication and known hosts",
+        SSH_CONNECT_FAILED_MESSAGE,
         false,
     );
 

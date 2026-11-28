@@ -21,6 +21,16 @@ const SESSION_OPTIONS: &[&str] = &[
     "SetEnv=ESTUS=1",
 ];
 
+const SPAWN_FAILED_MESSAGE: &str =
+    "Local SSH process failed to start; run `estus doctor --target <host>` for diagnostics";
+
+impl NotDispatched {
+    /// No remote command started, so remote state is known to be unchanged.
+    pub(crate) fn error(self) -> crate::reply::ToolError {
+        crate::reply::ToolError::new(self.code(), self.message(), false)
+    }
+}
+
 #[cfg(unix)]
 pub(crate) use openssh::{
     Child as OpensshChild, ChildStdin, Command, Error as SshError, Session, Stdio,
@@ -28,11 +38,13 @@ pub(crate) use openssh::{
 #[cfg(unix)]
 pub(crate) type Child<'s> = OpensshChild<&'s Session>;
 #[cfg(unix)]
-pub(crate) use unix::{Lease, MasterHealth, Pool};
+pub(crate) use unix::{Lease, MasterHealth, NotDispatched, Pool, not_dispatched};
 
 #[cfg(windows)]
 pub(crate) use std::process::Stdio;
 #[cfg(windows)]
 pub(crate) use tokio::process::ChildStdin;
 #[cfg(windows)]
-pub(crate) use windows::{Child, Command, Lease, MasterHealth, Pool, Session, SshError};
+pub(crate) use windows::{
+    Child, Command, Lease, MasterHealth, NotDispatched, Pool, Session, SshError, not_dispatched,
+};
