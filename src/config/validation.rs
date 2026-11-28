@@ -15,6 +15,15 @@ fn authority_path(value: &str, field: &'static str) -> Result<(), ConfigError> {
     Ok(())
 }
 
+/// A path on the Linux target. `Path::is_absolute` follows the local platform,
+/// and on Windows `/usr/bin/python3` has no drive and so is not absolute.
+fn remote_path(value: &str, field: &'static str) -> Result<(), ConfigError> {
+    if !value.starts_with('/') || value.len() > 4096 || value.contains('\0') {
+        return Err(invalid(field, "must be a bounded absolute path"));
+    }
+    Ok(())
+}
+
 /// Retired sections need their own message: serde would report them as an
 /// unknown field, which is true but does not tell an operator what to do.
 /// Every retired spelling names its replacement; no alias is accepted.
@@ -91,7 +100,7 @@ fn validate_automation_targets(
         }
         destination(&target.destination, field)?;
         if !target.python.is_empty() {
-            authority_path(&target.python, field)?;
+            remote_path(&target.python, field)?;
         }
     }
     Ok(())
@@ -348,7 +357,7 @@ pub(super) fn validate_automation(
                 "must be a named POSIX account",
             ));
         }
-        authority_path(executable, "automation.authorities.*.become.executable")?;
+        remote_path(executable, "automation.authorities.*.become.executable")?;
     }
     for (name, target) in &automation.targets {
         if !targets
@@ -362,7 +371,7 @@ pub(super) fn validate_automation(
         }
         destination(&target.destination, "automation.targets.destination")?;
         if !target.python.is_empty() {
-            validate_runtime_path(&target.python)?;
+            remote_path(&target.python, "automation.targets.python")?;
         }
     }
     for authority in automation.authorities.values() {
