@@ -351,8 +351,8 @@
         # tests/windows_e2e.rs suite. Service containers need a Linux runner, so
         # the target is a WSL2 distribution on the same Windows runner, reached
         # on localhost (scripts/windows-e2e.sh). Not a required check.
-        "windows-e2e.yml" = {
-          name = "Windows e2e";
+        "ssh-windows-e2e.yml" = {
+          name = "SSH Windows e2e";
           on = {
             pull_request = { };
             push.branches = [ "main" ];
@@ -364,7 +364,7 @@
             cancel-in-progress = true;
           };
           jobs.e2e = {
-            name = "windows-wsl2-e2e";
+            name = "ssh-wsl2-windows-x86_64";
             runs-on = "windows-2025";
             timeout-minutes = 45;
             permissions.contents = "read";
