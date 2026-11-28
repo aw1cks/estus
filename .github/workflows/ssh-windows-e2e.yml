@@ -9,7 +9,7 @@ jobs:
     defaults:
       run:
         shell: bash
-    name: windows-wsl2-e2e
+    name: ssh-wsl2-windows-x86_64
     permissions:
       contents: read
     runs-on: windows-2025
@@ -32,7 +32,7 @@ jobs:
     - name: Run the suite against the target
       run: bash scripts/windows-e2e.sh cargo +1.99.0 test --locked --test windows_e2e -- --ignored --test-threads=1
     timeout-minutes: 45
-name: Windows e2e
+name: SSH Windows e2e
 'on':
   pull_request: {}
   push:
