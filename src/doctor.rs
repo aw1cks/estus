@@ -352,26 +352,32 @@ pub(crate) async fn run(config: Config, args: DoctorArgs, shutdown: Cancellation
             )
             .await
         {
-            Ok(lease) => {
-                let outcome = operations::probe(
-                    lease.session(),
-                    FileContext {
-                        deadline,
-                        ct: &shutdown,
-                        shutdown: &shutdown,
-                        progress: crate::progress::Reporter::default(),
-                    },
-                )
-                .await;
-                let sftp = match outcome.reply.error() {
-                    Some(error) => {
-                        ok = false;
-                        Check::failed(error.code().as_str(), "sftp_probe")
-                    }
-                    None => Check::passed(),
-                };
-                (Check::passed(), sftp)
-            }
+            Ok(lease) => match connect_probe(lease.session(), deadline, &shutdown).await {
+                Err(check) => {
+                    ok = false;
+                    (check, Check::untested(None, "sftp_probe"))
+                }
+                Ok(()) => {
+                    let outcome = operations::probe(
+                        lease.session(),
+                        FileContext {
+                            deadline,
+                            ct: &shutdown,
+                            shutdown: &shutdown,
+                            progress: crate::progress::Reporter::default(),
+                        },
+                    )
+                    .await;
+                    let sftp = match outcome.reply.error() {
+                        Some(error) => {
+                            ok = false;
+                            Check::failed(error.code().as_str(), "sftp_probe")
+                        }
+                        None => Check::passed(),
+                    };
+                    (Check::passed(), sftp)
+                }
+            },
             Err(error) => {
                 ok = false;
                 (
@@ -397,6 +403,39 @@ pub(crate) async fn run(config: Config, args: DoctorArgs, shutdown: Cancellation
         error_code: None,
         phase: None,
         exit: if ok { 0 } else { 1 },
+    }
+}
+
+/// A Unix lease holds an authenticated master, so acquiring it proved the login.
+#[cfg(unix)]
+async fn connect_probe(
+    _session: &crate::ssh::Session,
+    _deadline: tokio::time::Instant,
+    _ct: &CancellationToken,
+) -> Result<(), Check> {
+    Ok(())
+}
+
+/// A Windows lease opens no connection, so log in and run `true`; otherwise the
+/// SSH check would pass for any target.
+#[cfg(windows)]
+async fn connect_probe(
+    session: &crate::ssh::Session,
+    deadline: tokio::time::Instant,
+    ct: &CancellationToken,
+) -> Result<(), Check> {
+    use crate::reply::ErrorCode;
+    let failed = |code: ErrorCode| Err(Check::failed(code.as_str(), "ssh_connect"));
+    let probe = async { session.command("true").spawn().await?.wait().await };
+    tokio::select! {
+        () = ct.cancelled() => failed(ErrorCode::Cancelled),
+        result = tokio::time::timeout_at(deadline, probe) => match result {
+            Err(_) => failed(ErrorCode::Timeout),
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(error)) => failed(
+                crate::ssh::not_dispatched(&error).map_or(ErrorCode::ConnectionLost, |failure| failure.code()),
+            ),
+        },
     }
 }
 
