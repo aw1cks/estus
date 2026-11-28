@@ -35,6 +35,7 @@ Pass the suite name to `cargo test --test`. Tests that need extra setup are mark
 | `ssh_local_exec`, `ssh_local_files`, `ssh_local_output`, `ssh_local_payload`, `ssh_local_quarantine` | Real loopback SSH, SFTP, output retention, collectors and write quarantine |
 | `ssh_e2e`, `sftp_protocol`, `deployment_boundary` | Container-backed transport, filename fidelity and isolated service accounts; `sftp_protocol` also has a network-free check |
 | `catalog` | Operational catalog tools and workflows against disposable QEMU guests |
+| `windows_e2e` | Windows only: `estus.exe` over MCP stdio and Windows' own `ssh.exe` against a Linux target in WSL2 |
 | `wheel` | Installed wheel behavior, portability and the source archive round-trip |
 
 ## Run a loopback SSH suite
@@ -52,6 +53,16 @@ nix develop --command bash -c '
 ```
 
 For container-backed tests, use a dedicated Docker-compatible Unix socket and the matching Nix-built fixture image. See [acceptance prerequisites](acceptance.md#fixture-and-runtime-inputs).
+
+## Run the Windows suite
+
+On Windows, from Git Bash, with WSL2 and a default distribution that has `openssh-server` and `python3`. `scripts/windows-e2e.sh` starts a private `sshd` in that distribution on `localhost:2222`, writes an OpenSSH config for `C:\Windows\System32\OpenSSH\ssh.exe`, and runs the command you give it with `ESTUS_E2E_SSH_CONFIG` pointing at that config:
+
+```sh
+bash scripts/windows-e2e.sh cargo test --locked --test windows_e2e -- --ignored --test-threads=1
+```
+
+The script needs root in the distribution, adds an `estus` account there and replaces `/srv/estus`. Use a disposable distribution.
 
 ## Catalog fixtures
 

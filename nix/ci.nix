@@ -347,9 +347,10 @@
             ];
           };
         };
-        # Windows' own ssh.exe and estus.exe against a Linux target. Service
-        # containers need a Linux runner, so the target is a WSL2 distribution
-        # on the same Windows runner, reached on localhost. Not a required check.
+        # Windows' own ssh.exe and estus.exe against a Linux target, through the
+        # tests/windows_e2e.rs suite. Service containers need a Linux runner, so
+        # the target is a WSL2 distribution on the same Windows runner, reached
+        # on localhost (scripts/windows-e2e.sh). Not a required check.
         "windows-e2e.yml" = {
           name = "Windows e2e";
           on = {
@@ -389,12 +390,12 @@
                 run = "rustup toolchain install ${windowsRust} --profile minimal";
               }
               {
-                name = "Build estus";
-                run = "cargo +${windowsRust} build --locked --bin estus";
+                name = "Build the suite";
+                run = "cargo +${windowsRust} test --locked --test windows_e2e --no-run";
               }
               {
-                name = "Run the end-to-end checks";
-                run = "bash scripts/windows-e2e.sh target/debug/estus.exe";
+                name = "Run the suite against the target";
+                run = "bash scripts/windows-e2e.sh cargo +${windowsRust} test --locked --test windows_e2e -- --ignored --test-threads=1";
               }
             ];
           };

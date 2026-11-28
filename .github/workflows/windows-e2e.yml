@@ -27,10 +27,10 @@ jobs:
         wsl-version: 2
     - name: Install Rust 1.99.0
       run: rustup toolchain install 1.99.0 --profile minimal
-    - name: Build estus
-      run: cargo +1.99.0 build --locked --bin estus
-    - name: Run the end-to-end checks
-      run: bash scripts/windows-e2e.sh target/debug/estus.exe
+    - name: Build the suite
+      run: cargo +1.99.0 test --locked --test windows_e2e --no-run
+    - name: Run the suite against the target
+      run: bash scripts/windows-e2e.sh cargo +1.99.0 test --locked --test windows_e2e -- --ignored --test-threads=1
     timeout-minutes: 45
 name: Windows e2e
 'on':
