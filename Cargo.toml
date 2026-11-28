@@ -45,16 +45,19 @@ getrandom = "0.4.3"
 tempfile = "3"
 thiserror = "2"
 jsonschema = { version = "0.40", default-features = false }
-shell-escape = "0.1.5"
 
 [target.'cfg(unix)'.dependencies]
 openssh = { version = "0.11.6", default-features = false, features = ["native-mux"] }
 nix = { version = "0.30.1", default-features = false, features = ["signal", "process", "user", "fs", "dir"] }
 
+[target.'cfg(windows)'.dependencies]
+shell-escape = "0.1.5"
+
 [dev-dependencies]
 testcontainers = "0.28.0"
 anyhow = "1"
 indoc = "2"
+shell-escape = "0.1.5"
 rmcp = { version = "3.9.0", default-features = false, features = ["client", "transport-child-process"] }
 openssh-sftp-protocol = { version = "=0.26.1", default-features = false }
 
