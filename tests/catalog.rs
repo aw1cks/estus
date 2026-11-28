@@ -1,4 +1,5 @@
 //! Real operational catalog acceptance against disposable, privately keyed EFI guests.
+#![cfg(unix)]
 #![allow(dead_code)]
 #[path = "support/catalog.rs"]
 mod catalog;

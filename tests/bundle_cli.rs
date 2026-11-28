@@ -1,5 +1,6 @@
 //! Offline AnsiballZ bundle CLI acceptance: verification never needs Python or SSH,
 //! and building is delegated to an explicitly selected external interpreter.
+#![cfg(unix)]
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::{

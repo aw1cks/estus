@@ -60,6 +60,7 @@ jobs:
     name: Request a retry of infrastructure failures
     needs:
     - verify
+    - windows
     permissions:
       actions: write
     runs-on: ubuntu-26.04
@@ -136,6 +137,27 @@ jobs:
         - name: ssh-native-macos-arm64
           runner: macos-26
     timeout-minutes: 75
+  windows:
+    defaults:
+      run:
+        shell: bash
+    name: native-windows-x86_64
+    permissions:
+      contents: read
+    runs-on: windows-2025
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - name: Install Rust 1.99.0 and 1.88
+      run: |
+        rustup toolchain install 1.99.0 --profile minimal --component clippy
+        rustup toolchain install 1.88 --profile minimal
+    - name: Run clippy
+      run: cargo +1.99.0 clippy --locked --all-targets -- -D warnings
+    - name: Build with the MSRV
+      run: cargo +1.88 check --locked --all-targets
+    timeout-minutes: 45
 name: SSH baseline
 'on':
   pull_request: {}

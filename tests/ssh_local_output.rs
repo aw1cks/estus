@@ -1,4 +1,5 @@
 //! Command output retention: ranges, permissions, quotas and argv/native routes.
+#![cfg(unix)]
 #[path = "support/ssh_local.rs"]
 #[allow(dead_code)]
 mod sshl;

@@ -421,7 +421,7 @@ impl CompiledBinding {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn prepare_controller(
         &self,
         request: &ControllerRequest,

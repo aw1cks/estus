@@ -103,6 +103,60 @@ jobs:
         sys.exit(1 if failed else 0)
         EOF
     timeout-minutes: 45
+  windows:
+    defaults:
+      run:
+        shell: bash
+    name: Windows coverage and test results
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: windows-2025
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - name: Install Rust 1.99.0
+      run: rustup toolchain install 1.99.0 --profile minimal --component llvm-tools-preview
+    - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      with:
+        tool: cargo-llvm-cov,cargo-nextest
+    - id: reports
+      name: Run the Windows unit tests with coverage
+      run: |
+        cargo +1.99.0 llvm-cov nextest --locked --lib --profile ci \
+          --ignore-run-fail --lcov --output-path lcov.info \
+          -E 'test(/^(ssh::windows|server::admission)::/)'
+    - if: ${{ !cancelled() && steps.reports.outcome == 'success' }}
+      name: Upload coverage to Codecov
+      uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+      with:
+        disable_search: true
+        fail_ci_if_error: true
+        files: lcov.info
+        flags: windows
+        use_oidc: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    - if: ${{ !cancelled() && steps.reports.outcome == 'success' }}
+      name: Upload test results to Codecov
+      uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+      with:
+        disable_search: true
+        fail_ci_if_error: true
+        files: target/nextest/ci/junit.xml
+        flags: windows
+        report_type: test_results
+        use_oidc: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    - name: Fail if any test failed
+      run: |
+        python - target/nextest/ci/junit.xml <<'EOF'
+        import sys
+        import xml.etree.ElementTree as ET
+        suites = ET.parse(sys.argv[1]).getroot()
+        failed = int(suites.get("failures", 0)) + int(suites.get("errors", 0))
+        print(f"{suites.get('tests')} tests, {failed} failed")
+        sys.exit(1 if failed else 0)
+        EOF
+    timeout-minutes: 45
 name: Coverage
 'on':
   pull_request: {}

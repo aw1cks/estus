@@ -1,4 +1,5 @@
 //! Command execution inputs, encoded-command and reply budgets. No SSH.
+#![cfg(unix)]
 #[path = "support/stdio.rs"]
 #[allow(dead_code)]
 // Shared helpers used by other suites are inert here.

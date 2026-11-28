@@ -1,3 +1,4 @@
+#![cfg(unix)]
 #[path = "support/payload.rs"]
 mod payload;
 

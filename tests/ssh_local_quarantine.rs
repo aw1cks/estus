@@ -1,4 +1,5 @@
 //! Write quarantine: read concurrency and uncertain-ack quarantine behaviour.
+#![cfg(unix)]
 #[path = "support/ssh_local.rs"]
 #[allow(dead_code)]
 mod sshl;

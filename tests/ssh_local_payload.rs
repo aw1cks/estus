@@ -1,4 +1,5 @@
 //! Native payload discovery, workstation health payloads and the preview gate.
+#![cfg(unix)]
 #[path = "support/ssh_local.rs"]
 #[allow(dead_code)]
 mod sshl;

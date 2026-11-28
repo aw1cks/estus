@@ -1,4 +1,5 @@
 //! MCP protocol, lifecycle, framing and malformed-input isolation. No SSH.
+#![cfg(unix)]
 #[path = "support/stdio.rs"]
 #[allow(dead_code)]
 // Shared helpers used by other suites are inert here.

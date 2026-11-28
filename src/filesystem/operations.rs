@@ -1057,7 +1057,7 @@ mod tests {
 
     #[test]
     fn missing_subsystem_executable_is_not_a_missing_remote_file() {
-        let failure = ssh_failure(openssh::Error::Remote(io::ErrorKind::NotFound.into()));
+        let failure = ssh_failure(SshError::Remote(io::ErrorKind::NotFound.into()));
         assert_eq!(failure.error.code(), ErrorCode::IoError);
         assert!(!failure.check_master);
     }

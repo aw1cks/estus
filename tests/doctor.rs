@@ -1,3 +1,4 @@
+#![cfg(unix)]
 // This CLI-only consumer shares the broader native/MCP fixture module.
 #[allow(dead_code)]
 mod support;
