@@ -58,6 +58,19 @@ impl PinnedDir {
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }
+
+    /// Flushes the directory's entries to disk, like `fsync` on a Unix directory.
+    ///
+    /// `FlushFileBuffers` needs a handle with write access, which the pin does
+    /// not take so that read-only directories can be pinned too.
+    pub(crate) fn sync(&self) -> io::Result<()> {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&self.path)?
+            .sync_all()
+    }
 }
 
 fn refuse_reparse_point(file: &File) -> io::Result<()> {

@@ -140,6 +140,68 @@ fn record_stem(host: &str) -> String {
     hex::encode(Sha256::digest(host.as_bytes()))
 }
 
+/// The record stem named by a state directory entry, `None` for a temporary file.
+fn record_entry(name: &str) -> Result<Option<&str>, &'static str> {
+    if name.starts_with(".tmp-") {
+        return Ok(None);
+    }
+    let Some(stem) = name.strip_suffix(".json") else {
+        return Err("unexpected entry in quarantine state directory");
+    };
+    if stem.len() != 64 || !stem.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("invalid quarantine state filename");
+    }
+    Ok(Some(stem))
+}
+
+/// Reads and validates the record stored under `stem`.
+fn read_record(file: impl Read, stem: &str) -> Result<(String, QuarantineState), &'static str> {
+    let mut bytes = Vec::new();
+    file.take(MAX_PERSISTED_RECORD_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "cannot read quarantine state record")?;
+    if bytes.len() > MAX_PERSISTED_RECORD_BYTES {
+        return Err("quarantine state record exceeds size bound");
+    }
+    let record: PersistedRecord = strict_json::parse(&bytes)
+        .and_then(serde_json::from_value)
+        .map_err(|_| "malformed quarantine state record")?;
+    if record.schema != 1
+        || record.host.is_empty()
+        || record.host.len() > 256
+        || record.host.chars().any(char::is_control)
+        || record.authority.is_empty()
+        || record.authority.len() > 128
+        || record_stem(&record.host) != stem
+    {
+        return Err("invalid quarantine state record identity");
+    }
+    let executor = intern_known(KNOWN_EXECUTORS, &record.executor)
+        .ok_or("unknown executor in quarantine state record")?;
+    let cause = QuarantineCause::from_str(&record.cause)
+        .ok_or("unknown cause in quarantine state record")?;
+    Ok((
+        record.host,
+        QuarantineState {
+            authority: record.authority,
+            executor,
+            cause,
+            persisted: true,
+        },
+    ))
+}
+
+fn record_payload(host: &str, state: &QuarantineState) -> std::io::Result<Vec<u8>> {
+    serde_json::to_vec(&PersistedRecord {
+        schema: 1,
+        host: host.to_owned(),
+        authority: state.authority.clone(),
+        executor: state.executor.to_owned(),
+        cause: state.cause.as_str().to_owned(),
+    })
+    .map_err(std::io::Error::other)
+}
+
 #[cfg(unix)]
 impl Persistence {
     fn open(path: &Path) -> Result<(Self, BTreeMap<String, QuarantineState>), ConfigError> {
@@ -173,17 +235,14 @@ impl Persistence {
         for entry in stream.iter() {
             let entry = entry.map_err(|_| invalid("cannot read quarantine state entry"))?;
             let name_bytes = entry.file_name().to_bytes();
-            if name_bytes == b"." || name_bytes == b".." || name_bytes.starts_with(b".tmp-") {
+            if name_bytes == b"." || name_bytes == b".." {
                 continue;
             }
             let name = std::str::from_utf8(name_bytes)
                 .map_err(|_| invalid("invalid entry in quarantine state directory"))?;
-            let Some(stem) = name.strip_suffix(".json") else {
-                return Err(invalid("unexpected entry in quarantine state directory"));
+            let Some(stem) = record_entry(name).map_err(invalid)? else {
+                continue;
             };
-            if stem.len() != 64 || !stem.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err(invalid("invalid quarantine state filename"));
-            }
             if restored.len() >= MAX_DYNAMIC_GATES {
                 return Err(invalid("quarantine state directory exceeds entry bound"));
             }
@@ -204,39 +263,8 @@ impl Persistence {
                     "quarantine state record must be an owned regular file",
                 ));
             }
-            let mut bytes = Vec::new();
-            file.take(MAX_PERSISTED_RECORD_BYTES as u64 + 1)
-                .read_to_end(&mut bytes)
-                .map_err(|_| invalid("cannot read quarantine state record"))?;
-            if bytes.len() > MAX_PERSISTED_RECORD_BYTES {
-                return Err(invalid("quarantine state record exceeds size bound"));
-            }
-            let record: PersistedRecord = strict_json::parse(&bytes)
-                .and_then(serde_json::from_value)
-                .map_err(|_| invalid("malformed quarantine state record"))?;
-            if record.schema != 1
-                || record.host.is_empty()
-                || record.host.len() > 256
-                || record.host.chars().any(char::is_control)
-                || record.authority.is_empty()
-                || record.authority.len() > 128
-                || record_stem(&record.host) != stem
-            {
-                return Err(invalid("invalid quarantine state record identity"));
-            }
-            let executor = intern_known(KNOWN_EXECUTORS, &record.executor)
-                .ok_or_else(|| invalid("unknown executor in quarantine state record"))?;
-            let cause = QuarantineCause::from_str(&record.cause)
-                .ok_or_else(|| invalid("unknown cause in quarantine state record"))?;
-            restored.insert(
-                record.host,
-                QuarantineState {
-                    authority: record.authority,
-                    executor,
-                    cause,
-                    persisted: true,
-                },
-            );
+            let (host, state) = read_record(file, stem).map_err(invalid)?;
+            restored.insert(host, state);
         }
         Ok((
             Self {
@@ -258,14 +286,7 @@ impl Persistence {
         let nonce = PERSIST_NONCE.fetch_add(1, Ordering::Relaxed);
         let tmp_name = std::ffi::CString::new(format!(".tmp-{stem}-{nonce}"))
             .map_err(|_| std::io::Error::other("invalid cstring"))?;
-        let payload = serde_json::to_vec(&PersistedRecord {
-            schema: 1,
-            host: host.to_owned(),
-            authority: state.authority.clone(),
-            executor: state.executor.to_owned(),
-            cause: state.cause.as_str().to_owned(),
-        })
-        .map_err(std::io::Error::other)?;
+        let payload = record_payload(host, state)?;
         let mut file = File::from(
             openat(
                 &self.dir,
@@ -328,15 +349,9 @@ impl Persistence {
             let name = name_os
                 .to_str()
                 .ok_or_else(|| invalid("invalid entry in quarantine state directory"))?;
-            if name.starts_with(".tmp-") {
+            let Some(stem) = record_entry(name).map_err(invalid)? else {
                 continue;
-            }
-            let Some(stem) = name.strip_suffix(".json") else {
-                return Err(invalid("unexpected entry in quarantine state directory"));
             };
-            if stem.len() != 64 || !stem.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err(invalid("invalid quarantine state filename"));
-            }
             if restored.len() >= MAX_DYNAMIC_GATES {
                 return Err(invalid("quarantine state directory exceeds entry bound"));
             }
@@ -352,39 +367,8 @@ impl Persistence {
             {
                 return Err(invalid("quarantine state record must be a regular file"));
             }
-            let mut bytes = Vec::new();
-            file.take(MAX_PERSISTED_RECORD_BYTES as u64 + 1)
-                .read_to_end(&mut bytes)
-                .map_err(|_| invalid("cannot read quarantine state record"))?;
-            if bytes.len() > MAX_PERSISTED_RECORD_BYTES {
-                return Err(invalid("quarantine state record exceeds size bound"));
-            }
-            let record: PersistedRecord = strict_json::parse(&bytes)
-                .and_then(serde_json::from_value)
-                .map_err(|_| invalid("malformed quarantine state record"))?;
-            if record.schema != 1
-                || record.host.is_empty()
-                || record.host.len() > 256
-                || record.host.chars().any(char::is_control)
-                || record.authority.is_empty()
-                || record.authority.len() > 128
-                || record_stem(&record.host) != stem
-            {
-                return Err(invalid("invalid quarantine state record identity"));
-            }
-            let executor = intern_known(KNOWN_EXECUTORS, &record.executor)
-                .ok_or_else(|| invalid("unknown executor in quarantine state record"))?;
-            let cause = QuarantineCause::from_str(&record.cause)
-                .ok_or_else(|| invalid("unknown cause in quarantine state record"))?;
-            restored.insert(
-                record.host,
-                QuarantineState {
-                    authority: record.authority,
-                    executor,
-                    cause,
-                    persisted: true,
-                },
-            );
+            let (host, state) = read_record(file, stem).map_err(invalid)?;
+            restored.insert(host, state);
         }
         Ok((
             Self {
@@ -404,14 +388,7 @@ impl Persistence {
         let final_path = self.dir.path().join(format!("{stem}.json"));
         let nonce = PERSIST_NONCE.fetch_add(1, Ordering::Relaxed);
         let tmp_path = self.dir.path().join(format!(".tmp-{stem}-{nonce}"));
-        let payload = serde_json::to_vec(&PersistedRecord {
-            schema: 1,
-            host: host.to_owned(),
-            authority: state.authority.clone(),
-            executor: state.executor.to_owned(),
-            cause: state.cause.as_str().to_owned(),
-        })
-        .map_err(std::io::Error::other)?;
+        let payload = record_payload(host, state)?;
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -425,7 +402,8 @@ impl Persistence {
             let _ = std::fs::remove_file(&tmp_path);
             return Err(err);
         }
-        Ok(())
+        // The rename is durable only once the directory entry itself is flushed.
+        self.dir.sync()
     }
 
     fn remove(&self, host: &str) -> std::io::Result<()> {
@@ -436,7 +414,7 @@ impl Persistence {
         let stem = record_stem(host);
         let final_path = self.dir.path().join(format!("{stem}.json"));
         match std::fs::remove_file(&final_path) {
-            Ok(()) => Ok(()),
+            Ok(()) => self.dir.sync(),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(err) => Err(err),
         }
@@ -1496,6 +1474,8 @@ mod tests {
             w.mark_dispatched("alpha".into(), "ordinary".into(), "native_sftp");
             w.finish(true, Some(ErrorCode::Timeout)).await;
         }
+        // An interrupted write leaves a temporary file behind; restarts ignore it.
+        std::fs::write(state_dir.join(".tmp-interrupted-0"), b"{").unwrap();
         let adm2 =
             TargetAdmission::new_with_persistence(hosts.iter(), false, Some(&state_dir)).unwrap();
         assert_eq!(
@@ -1521,6 +1501,70 @@ mod tests {
         let adm3 =
             TargetAdmission::new_with_persistence(hosts.iter(), false, Some(&state_dir)).unwrap();
         assert!(adm3.quarantine_info("alpha").is_none());
+    }
+
+    #[test]
+    fn persisted_records_reject_foreign_names_and_tampered_contents() {
+        let stem = record_stem("alpha");
+        assert_eq!(record_entry(".tmp-interrupted-0"), Ok(None));
+        assert_eq!(
+            record_entry(&format!("{stem}.json")),
+            Ok(Some(stem.as_str()))
+        );
+        for name in [
+            "notes.txt".to_owned(),
+            format!("{stem}.json.bak"),
+            "abc.json".to_owned(),
+            format!("{}.json", "g".repeat(64)),
+        ] {
+            assert!(record_entry(&name).is_err(), "{name}");
+        }
+
+        let state = QuarantineState {
+            authority: "ordinary".into(),
+            executor: "native_sftp",
+            cause: QuarantineCause::WorkerLost,
+            persisted: false,
+        };
+        let valid = record_payload("alpha", &state).unwrap();
+        let (host, restored) = read_record(valid.as_slice(), &stem).unwrap();
+        assert_eq!(host, "alpha");
+        assert_eq!(restored.authority, "ordinary");
+        assert_eq!(restored.executor, "native_sftp");
+        assert_eq!(restored.cause, QuarantineCause::WorkerLost);
+        assert!(restored.persisted);
+
+        // A record renamed to another host's file must not quarantine that host.
+        assert_eq!(
+            read_record(valid.as_slice(), &record_stem("beta")).err(),
+            Some("invalid quarantine state record identity")
+        );
+        let tampered = |field: &str, value: &str| {
+            let mut record: serde_json::Value = serde_json::from_slice(&valid).unwrap();
+            record[field] = value.into();
+            serde_json::to_vec(&record).unwrap()
+        };
+        for (bytes, reason) in [
+            (
+                vec![b' '; MAX_PERSISTED_RECORD_BYTES + 1],
+                "quarantine state record exceeds size bound",
+            ),
+            (b"{".to_vec(), "malformed quarantine state record"),
+            (
+                tampered("executor", "local_shell"),
+                "unknown executor in quarantine state record",
+            ),
+            (
+                tampered("cause", "operator_note"),
+                "unknown cause in quarantine state record",
+            ),
+            (
+                tampered("authority", ""),
+                "invalid quarantine state record identity",
+            ),
+        ] {
+            assert_eq!(read_record(bytes.as_slice(), &stem).err(), Some(reason));
+        }
     }
 
     #[tokio::test]
