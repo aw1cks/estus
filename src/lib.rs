@@ -96,48 +96,61 @@ enum Diagnostic {
     Bundle(bundle::BundleArgs),
 }
 
-/// Runs `operation` until it completes or SIGINT/SIGTERM arrives. On a signal
-/// the shared shutdown token is cancelled first, then the operation is given a
-/// chance to finish before the process exits.
+/// SIGINT and SIGTERM.
 #[cfg(unix)]
 struct Signals {
     interrupt: tokio::signal::unix::Signal,
     terminate: tokio::signal::unix::Signal,
 }
 
-#[cfg(windows)]
-struct Signals;
-
+#[cfg(unix)]
 impl Signals {
     fn new() -> std::io::Result<Self> {
-        #[cfg(unix)]
-        {
-            Ok(Self {
-                interrupt: signal(SignalKind::interrupt())?,
-                terminate: signal(SignalKind::terminate())?,
-            })
-        }
-        #[cfg(windows)]
-        {
-            Ok(Self)
-        }
+        Ok(Self {
+            interrupt: signal(SignalKind::interrupt())?,
+            terminate: signal(SignalKind::terminate())?,
+        })
     }
 
     async fn recv(&mut self) {
-        #[cfg(unix)]
-        {
-            tokio::select! {
-                _ = self.interrupt.recv() => {}
-                _ = self.terminate.recv() => {}
-            }
-        }
-        #[cfg(windows)]
-        {
-            let _ = tokio::signal::ctrl_c().await;
+        tokio::select! {
+            _ = self.interrupt.recv() => {}
+            _ = self.terminate.recv() => {}
         }
     }
 }
 
+/// Ctrl+C is the interrupt; Ctrl+Break and closing the console stand in for SIGTERM.
+#[cfg(windows)]
+struct Signals {
+    interrupt: tokio::signal::windows::CtrlC,
+    terminate: tokio::signal::windows::CtrlBreak,
+    close: tokio::signal::windows::CtrlClose,
+}
+
+#[cfg(windows)]
+impl Signals {
+    fn new() -> std::io::Result<Self> {
+        use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close};
+        Ok(Self {
+            interrupt: ctrl_c()?,
+            terminate: ctrl_break()?,
+            close: ctrl_close()?,
+        })
+    }
+
+    async fn recv(&mut self) {
+        tokio::select! {
+            _ = self.interrupt.recv() => {}
+            _ = self.terminate.recv() => {}
+            _ = self.close.recv() => {}
+        }
+    }
+}
+
+/// Runs `operation` until it completes or a [`Signals`] request arrives. On a signal
+/// the shared shutdown token is cancelled first, then the operation is given a
+/// chance to finish before the process exits.
 async fn run_cancellable<T>(
     signals: &mut Signals,
     shutdown: &CancellationToken,
