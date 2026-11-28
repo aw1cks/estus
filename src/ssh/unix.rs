@@ -120,7 +120,7 @@ impl Failure {
         match self {
             Self::Launch => ToolError::new(
                 ErrorCode::SshSpawnFailed,
-                "Local SSH process failed to start; run `estus doctor --target <host>` for diagnostics",
+                super::SPAWN_FAILED_MESSAGE,
                 false,
             ),
             Self::Connect => ToolError::SSH_CONNECT_FAILED,
@@ -137,6 +137,25 @@ impl Failure {
             ),
         }
     }
+}
+
+/// Native mux reports a failed channel only after the request may have reached
+/// the master, so no channel error proves that nothing started remotely.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum NotDispatched {}
+
+impl NotDispatched {
+    pub(crate) fn code(self) -> ErrorCode {
+        match self {}
+    }
+
+    pub(crate) fn message(self) -> &'static str {
+        match self {}
+    }
+}
+
+pub(crate) fn not_dispatched(_error: &openssh::Error) -> Option<NotDispatched> {
+    None
 }
 
 // Poison is only possible after an internal panic. Recover the ownership records

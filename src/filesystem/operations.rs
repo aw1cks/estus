@@ -185,6 +185,12 @@ fn sftp_failure(error: SftpError) -> Failure {
 }
 
 fn ssh_failure(error: SshError) -> Failure {
+    if let Some(failure) = crate::ssh::not_dispatched(&error) {
+        return Failure {
+            error: failure.error(),
+            check_master: false,
+        };
+    }
     match error {
         SshError::Remote(error) if error.kind() == io::ErrorKind::NotFound => Failure::io(),
         SshError::Remote(error) | SshError::ChildIo(error) => io_failure(&error),
@@ -200,7 +206,6 @@ fn ssh_failure(error: SshError) -> Failure {
             ),
             check_master: true,
         },
-        #[allow(unreachable_patterns)]
         _ => Failure::io(),
     }
 }
@@ -885,6 +890,19 @@ async fn close_channel(
     .map_err(|_| Failure::cleanup())
 }
 
+/// The SFTP handshake sees ssh.exe exiting before it authenticated only as a
+/// closed stream; the exit status says whether anything reached the target.
+#[cfg(windows)]
+async fn undispatched(child: &mut Option<Child<'_>>, failure: Failure) -> Failure {
+    let Some(channel) = child.take() else {
+        return failure;
+    };
+    match tokio::time::timeout(CLEANUP_TIMEOUT, channel.wait()).await {
+        Ok(Err(error)) if crate::ssh::not_dispatched(&error).is_some() => ssh_failure(error),
+        _ => failure,
+    }
+}
+
 async fn run_sftp<T, F, Fut>(
     session: &Session,
     context: FileContext<'_>,
@@ -939,17 +957,25 @@ where
             let drain = async { tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await };
             tokio::pin!(protocol, drain);
             let result = tokio::select! {
-                result = &mut protocol => {
-                    let raw = result?;
-                    tokio::time::timeout(CLEANUP_TIMEOUT, &mut drain)
-                        .await.map_err(|_| Failure::cleanup())?
-                        .map_err(|error| io_failure(&error))?;
-                    Ok(raw)
-                }
-                drained = &mut drain => {
-                    drained.map_err(|error| io_failure(&error))?;
-                    protocol.await
-                }
+                result = &mut protocol => match result {
+                    Ok(raw) => tokio::time::timeout(CLEANUP_TIMEOUT, &mut drain)
+                        .await
+                        .map_err(|_| Failure::cleanup())
+                        .and_then(|drained| drained.map_err(|error| io_failure(&error)))
+                        .map(|_| raw),
+                    Err(failure) => Err(failure),
+                },
+                drained = &mut drain => match drained {
+                    Ok(_) => protocol.await,
+                    Err(error) => Err(io_failure(&error)),
+                },
+            };
+            let result = match result {
+                Ok(raw) => Ok(raw),
+                #[cfg(windows)]
+                Err(failure) => return Err(undispatched(&mut child, failure).await),
+                #[cfg(unix)]
+                Err(failure) => return Err(failure),
             };
             let status = tokio::time::timeout(
                 CLEANUP_TIMEOUT,

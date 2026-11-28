@@ -1333,10 +1333,12 @@ async fn channel(request: ChannelRequest<'_>) -> Result<Output, Failure> {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = command.spawn().await.map_err(|_| Failure {
-            code: ErrorCode::ConnectionLost,
-            message: "Payload channel failed; remote state is unknown",
-            unknown: true,
+        let mut child = command.spawn().await.map_err(|error| {
+            undispatched(&error).unwrap_or(Failure {
+                code: ErrorCode::ConnectionLost,
+                message: "Payload channel failed; remote state is unknown",
+                unknown: true,
+            })
         })?;
         let mut stdin = child.stdin().take().ok_or(Failure {
             code: ErrorCode::IoError,
@@ -1379,10 +1381,12 @@ async fn channel(request: ChannelRequest<'_>) -> Result<Output, Failure> {
             message: "Payload input failed; remote state is unknown",
             unknown: true,
         })?;
-        let status = child.wait().await.map_err(|_| Failure {
-            code: ErrorCode::ConnectionLost,
-            message: "Payload channel lost; remote state is unknown",
-            unknown: true,
+        let status = child.wait().await.map_err(|error| {
+            undispatched(&error).unwrap_or(Failure {
+                code: ErrorCode::ConnectionLost,
+                message: "Payload channel lost; remote state is unknown",
+                unknown: true,
+            })
         })?;
         let rc = status.code().ok_or(Failure {
             code: ErrorCode::ConnectionLost,
@@ -1402,6 +1406,14 @@ async fn channel(request: ChannelRequest<'_>) -> Result<Output, Failure> {
         _ = sleep_until(deadline) => Err(Failure { code: ErrorCode::Timeout, message: "Payload deadline exceeded; remote execution may continue", unknown: true }),
         result = operation => result,
     }
+}
+
+fn undispatched(error: &crate::ssh::SshError) -> Option<Failure> {
+    crate::ssh::not_dispatched(error).map(|failure| Failure {
+        code: failure.code(),
+        message: failure.message(),
+        unknown: false,
+    })
 }
 
 #[cfg(test)]

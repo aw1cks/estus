@@ -20,8 +20,10 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+use tempfile::TempDir;
 use thiserror::Error;
 use tokio::{
+    io::AsyncReadExt,
     process::{Child as TokioChild, ChildStderr, ChildStdin, ChildStdout, Command as TokioCommand},
     sync::{OwnedSemaphorePermit, Semaphore},
     time::{Instant, timeout_at},
@@ -29,6 +31,13 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 const CHANNELS: usize = 4;
+const LOG_FILE: &str = "ssh.log";
+/// OpenSSH logs this at `VERBOSE` once user authentication succeeds, before it
+/// opens the session channel that carries the remote command.
+const AUTHENTICATED: &[u8] = b"Authenticated to ";
+/// The marker follows a handful of key-exchange lines; a longer log without it
+/// is treated as authenticated rather than as proof that nothing started.
+const LOG_SCAN_LIMIT: u64 = 64 * 1024;
 
 type Key = (String, String, IdentityRole);
 
@@ -60,6 +69,7 @@ pub(crate) enum SshError {
     #[error("child I/O error: {0}")]
     ChildIo(#[source] io::Error),
     #[error("ssh connection error: {0}")]
+    #[allow(dead_code)]
     Connect(#[source] io::Error),
     #[error("ssh master error: {0}")]
     #[allow(dead_code)]
@@ -71,6 +81,43 @@ pub(crate) enum SshError {
     Disconnected,
     #[error("remote process terminated")]
     RemoteProcessTerminated,
+    /// `ssh.exe` could not be started, so nothing reached the target.
+    #[error("failed to start ssh: {0}")]
+    Launch(#[source] io::Error),
+    /// `ssh.exe` failed before user authentication, so no command was sent.
+    #[error("ssh connection failed before authentication")]
+    Unauthenticated,
+}
+
+/// Transport failure proving that no remote command started.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum NotDispatched {
+    Spawn,
+    Connect,
+}
+
+impl NotDispatched {
+    pub(crate) fn code(self) -> ErrorCode {
+        match self {
+            Self::Spawn => ErrorCode::SshSpawnFailed,
+            Self::Connect => ErrorCode::SshConnectFailed,
+        }
+    }
+
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Self::Spawn => super::SPAWN_FAILED_MESSAGE,
+            Self::Connect => crate::reply::SSH_CONNECT_FAILED_MESSAGE,
+        }
+    }
+}
+
+pub(crate) fn not_dispatched(error: &SshError) -> Option<NotDispatched> {
+    match error {
+        SshError::Launch(_) => Some(NotDispatched::Spawn),
+        SshError::Unauthenticated => Some(NotDispatched::Connect),
+        _ => None,
+    }
 }
 
 pub(crate) struct Session {
@@ -155,8 +202,18 @@ impl<'s> Command<'s> {
     }
 
     pub(crate) async fn spawn(&mut self) -> Result<Child<'s>, SshError> {
+        // ssh.exe's own diagnostics go to a private log rather than the command's
+        // stderr; `wait` reads it to tell a failed connection from a remote 255.
+        let log = tempfile::Builder::new()
+            .prefix("estus-ssh-")
+            .tempdir()
+            .map_err(SshError::Launch)?;
         let mut cmd = TokioCommand::new(&self.session.executable);
-        cmd.arg("-o")
+        cmd.arg("-E")
+            .arg(log.path().join(LOG_FILE))
+            .arg("-o")
+            .arg("LogLevel=VERBOSE")
+            .arg("-o")
             .arg(format!(
                 "ConnectTimeout={}",
                 self.session.connect_timeout.as_secs().max(1)
@@ -197,9 +254,10 @@ impl<'s> Command<'s> {
             .stdout(stdout)
             .stderr(stderr)
             .kill_on_drop(true);
-        let inner = cmd.spawn().map_err(SshError::Connect)?;
+        let inner = cmd.spawn().map_err(SshError::Launch)?;
         Ok(Child {
             inner,
+            log,
             _session: PhantomData,
         })
     }
@@ -207,6 +265,7 @@ impl<'s> Command<'s> {
 
 pub(crate) struct Child<'s> {
     inner: TokioChild,
+    log: TempDir,
     _session: PhantomData<&'s Session>,
 }
 
@@ -225,8 +284,13 @@ impl Child<'_> {
 
     pub(crate) async fn wait(mut self) -> Result<ExitStatus, SshError> {
         let status = self.inner.wait().await.map_err(SshError::ChildIo)?;
+        // ssh exits 255 on its own failures, which a remote command can also do.
         if status.code() == Some(255) {
-            return Err(SshError::Disconnected);
+            return Err(if authenticated(&self.log.path().join(LOG_FILE)).await {
+                SshError::Disconnected
+            } else {
+                SshError::Unauthenticated
+            });
         }
         Ok(status)
     }
@@ -236,6 +300,31 @@ impl Child<'_> {
         let _ = self.inner.wait().await;
         Ok(())
     }
+}
+
+/// Whether the exited ssh.exe got far enough that the remote command may have run.
+///
+/// Only a readable log without the marker proves it did not. ssh writes each log
+/// line before acting on it, and creates no log when it fails while parsing
+/// options, so a missing log also means nothing was sent.
+async fn authenticated(log: &Path) -> bool {
+    let file = match tokio::fs::File::open(log).await {
+        Ok(file) => file,
+        Err(error) => return error.kind() != io::ErrorKind::NotFound,
+    };
+    let mut bytes = Vec::new();
+    if file
+        .take(LOG_SCAN_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .is_err()
+    {
+        return true;
+    }
+    bytes.len() as u64 > LOG_SCAN_LIMIT
+        || bytes
+            .windows(AUTHENTICATED.len())
+            .any(|window| window == AUTHENTICATED)
 }
 
 /// Master availability is independent of whether a remote operation completed.

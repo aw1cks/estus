@@ -240,6 +240,10 @@ pub(crate) async fn run(
             true,
         ),
         Outcome::Backend(error) => {
+            // Like a failed lease: nothing started, so there is no partial result.
+            if let Some(failure) = crate::ssh::not_dispatched(&error) {
+                return ToolReply::failure(failure.error());
+            }
             let lost = connection_lost(&error);
             let error = if lost {
                 ToolError::new(
