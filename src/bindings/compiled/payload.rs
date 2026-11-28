@@ -70,7 +70,7 @@ impl CompiledBinding {
             || raw.description.is_empty()
             || raw.description.len() > 1024
             || !identifier(&raw.revision)
-            || !absolute(&source)
+            || !local_absolute(&source)
             || (!dynamic_targets
                 && (targets.is_empty()
                     || targets.len() > 32
@@ -293,4 +293,11 @@ impl Bindings {
         self.entries[id.0].execution = Execution::Payload(PayloadState::Activated(activated));
         Ok(())
     }
+}
+
+/// The collector lives on the machine running Estus, which reads and ships it,
+/// so its path is absolute by local rules: a catalog on Windows sits at
+/// `C:\...\payloads\<tool>\collector.py`.
+fn local_absolute(path: &str) -> bool {
+    std::path::Path::new(path).is_absolute() && path.len() <= 4096 && !path.contains('\0')
 }
