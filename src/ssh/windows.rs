@@ -156,10 +156,7 @@ impl<'s> Command<'s> {
 
     pub(crate) async fn spawn(&mut self) -> Result<Child<'s>, SshError> {
         let mut cmd = TokioCommand::new(&self.session.executable);
-        cmd.arg("-T")
-            .arg("-o")
-            .arg("BatchMode=yes")
-            .arg("-o")
+        cmd.arg("-o")
             .arg(format!(
                 "ConnectTimeout={}",
                 self.session.connect_timeout.as_secs().max(1)
@@ -168,7 +165,8 @@ impl<'s> Command<'s> {
             .arg("ControlMaster=no")
             .arg("-o")
             .arg("ControlPath=none");
-        for option in self.session.hardening {
+        // Each invocation is its own connection, so it pins what the Unix master pins.
+        for option in super::SESSION_OPTIONS.iter().chain(self.session.hardening) {
             cmd.arg("-o").arg(option);
         }
         if let Some(config) = &self.session.ssh_config {

@@ -716,17 +716,11 @@ impl Master {
             "ControlMaster=yes",
             "ControlPersist=no",
             "ForkAfterAuthentication=no",
-            "BatchMode=yes",
-            "RequestTTY=no",
             "SessionType=none",
-            "ForwardAgent=no",
-            "ForwardX11=no",
-            "ClearAllForwardings=yes",
-            "PermitLocalCommand=no",
-            "RemoteCommand=none",
-            // SetEnv uses the first active list: replace operator-configured values.
-            "SetEnv=ESTUS=1",
-        ] {
+        ]
+        .iter()
+        .chain(super::SESSION_OPTIONS)
+        {
             command.arg("-o").arg(option);
         }
         // Command-line values precede config parsing and cannot be relaxed by a
