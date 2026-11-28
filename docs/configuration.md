@@ -281,7 +281,7 @@ A named authority uses the following keys under
 | Key | Default | What it sets |
 | --- | --- | --- |
 | `ssh_config_file` | Required | Its own replacement OpenSSH configuration; a readable regular file when the authority is in use |
-| `ssh_auth_sock` | Unset | Path to an agent socket. Omit to avoid inheriting the ordinary agent. |
+| `ssh_auth_sock` | Unset | Path to an agent socket; on Windows, an agent named pipe such as `\\.\pipe\openssh-ssh-agent`. Omit to avoid inheriting the ordinary agent. |
 | `become.method` | Required | `sudo` |
 | `become.user` | Required | Fixed POSIX account name, at most 64 bytes |
 | `become.executable` | `/usr/bin/sudo` | Absolute path to the remote sudo executable |

@@ -1087,23 +1087,44 @@ fn inspect_automation_authority(config: &Path, socket: Option<&Path>) -> Result<
             "must be a readable file",
         ));
     }
-    if let Some(socket) = socket {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::FileTypeExt;
-            if !std::fs::metadata(socket).is_ok_and(|metadata| metadata.file_type().is_socket()) {
-                return Err(invalid(
-                    "automation.authorities.*.ssh_auth_sock",
-                    "selected agent socket is unavailable",
-                ));
-            }
-        }
-        #[cfg(windows)]
-        {
-            let _ = socket;
-        }
+    if let Some(socket) = socket
+        && !agent_available(socket)
+    {
+        return Err(invalid(
+            "automation.authorities.*.ssh_auth_sock",
+            "selected agent socket is unavailable",
+        ));
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn agent_available(socket: &Path) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    std::fs::metadata(socket).is_ok_and(|metadata| metadata.file_type().is_socket())
+}
+
+/// Windows OpenSSH agents listen on named pipes. Listing the pipe namespace
+/// finds one without connecting to it, which would take a pipe instance.
+#[cfg(windows)]
+fn agent_available(socket: &Path) -> bool {
+    const PIPES: &str = r"\\.\pipe\";
+    let Some(name) = socket.to_str().and_then(|path| {
+        path.get(..PIPES.len())
+            .filter(|prefix| prefix.eq_ignore_ascii_case(PIPES))?;
+        path.get(PIPES.len()..).filter(|name| !name.is_empty())
+    }) else {
+        return false;
+    };
+    std::fs::read_dir(PIPES).is_ok_and(|mut pipes| {
+        pipes.any(|pipe| {
+            pipe.is_ok_and(|pipe| {
+                pipe.file_name()
+                    .to_str()
+                    .is_some_and(|pipe| pipe.eq_ignore_ascii_case(name))
+            })
+        })
+    })
 }
 
 #[cfg(test)]
