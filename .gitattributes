@@ -1,0 +1,6 @@
+# Estus embeds and installs the catalog byte for byte, and each payload's
+# manifest pins its collector's SHA-256, so a checkout must never convert line
+# endings there (Git for Windows defaults to core.autocrlf=true).
+catalog/** -text
+# Shell scripts run under bash, including Git Bash on Windows.
+*.sh text eol=lf
