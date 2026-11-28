@@ -7,9 +7,14 @@ use rmcp::{ErrorData, RoleServer, model::CallToolResult, service::RequestContext
 
 use crate::{
     audit::{Audit, Metadata},
-    bindings::{self, BindingId, ControllerRequest},
-    reply::{ControllerError, ControllerReply, ErrorCode, ToolError, ToolReply},
+    bindings::{self, BindingId},
+    reply::{ToolError, ToolReply},
     wire::ReplyBudget,
+};
+#[cfg(unix)]
+use crate::{
+    bindings::ControllerRequest,
+    reply::{ControllerError, ControllerReply, ErrorCode},
 };
 
 use super::{Estus, preparation::request_deadline};
@@ -321,6 +326,7 @@ impl Estus {
         budget.result(reply)
     }
 
+    #[cfg(unix)]
     pub(super) async fn controller_binding(
         &self,
         id: BindingId,

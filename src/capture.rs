@@ -51,7 +51,7 @@ impl Capture {
     }
 
     // A closed drain may have missed bytes even when the byte cap was not reached.
-    #[cfg_attr(windows, allow(dead_code))]
+    #[cfg(unix)]
     pub(crate) fn incomplete(&mut self) {
         self.incomplete = true;
     }
@@ -160,11 +160,14 @@ mod tests {
         assert!(!lossy);
         assert!(raw.unwrap().truncated);
 
-        let mut capture = Capture::new(8);
-        capture.retain(b"abc");
-        capture.incomplete();
-        let (_, truncated, _, raw) = capture.finish();
-        assert!(truncated);
-        assert!(raw.is_none());
+        #[cfg(unix)]
+        {
+            let mut capture = Capture::new(8);
+            capture.retain(b"abc");
+            capture.incomplete();
+            let (_, truncated, _, raw) = capture.finish();
+            assert!(truncated);
+            assert!(raw.is_none());
+        }
     }
 }

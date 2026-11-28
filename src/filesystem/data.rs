@@ -874,7 +874,7 @@ pub(crate) fn encode_range(
     })
 }
 
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg(unix)]
 pub(crate) fn verify_script(
     bytes: Vec<u8>,
     eof: bool,
@@ -920,6 +920,7 @@ mod tests {
     use rmcp::model::RequestId;
     use serde_json::json;
 
+    #[cfg(unix)]
     #[test]
     fn script_verification_requires_complete_exact_bytes_before_decoding() {
         let mut digest = [0; 32];

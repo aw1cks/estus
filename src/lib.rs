@@ -7,6 +7,7 @@ mod catalog;
 mod command;
 mod config;
 mod contracts;
+#[cfg(unix)]
 mod controller;
 mod doctor;
 mod exec;

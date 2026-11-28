@@ -196,11 +196,14 @@ impl Config {
                 max_response_bytes: MAX_RESPONSE_BYTES,
                 max_directory_page_bytes: crate::filesystem::data::DIRECTORY_PAGE_BYTES,
             },
+            #[cfg(unix)]
             cleanup_quarantine: CleanupDiagnostics {
                 capacity: crate::controller::QUARANTINE_CAPACITY,
-                child_reap: 0,
-                workspace_remove: 0,
+                ..CleanupDiagnostics::default()
             },
+            // No controller script runs on Windows, so nothing is quarantined.
+            #[cfg(windows)]
+            cleanup_quarantine: CleanupDiagnostics::default(),
         }
     }
     pub(crate) fn configured_target_names(&self) -> Vec<&str> {

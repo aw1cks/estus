@@ -17,7 +17,9 @@ use crate::{
 
 use super::raw::{RawBinding, RawExecution, RawResult, RawSchema, RawSlot, SiteConstraints};
 pub(crate) use payload::ActivatedPayload;
-pub(crate) use plans::{ActivatedAutomation, ControllerPlan, PreparedController};
+pub(crate) use plans::ActivatedAutomation;
+#[cfg(unix)]
+pub(crate) use plans::{ControllerPlan, PreparedController};
 
 mod payload;
 mod plans;
@@ -474,7 +476,7 @@ enum Authority {
     Controller,
 }
 
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg(unix)]
 #[derive(Debug)]
 pub(crate) struct ScriptSource {
     pub(crate) path: String,
@@ -485,6 +487,8 @@ pub(crate) struct ScriptSource {
 #[derive(Debug)]
 enum ControllerState {
     Disabled,
+    /// Controller scripts run only on Unix; Windows refuses them at load.
+    #[cfg(unix)]
     Activated(Arc<ControllerPlan>),
 }
 
@@ -591,8 +595,7 @@ pub(crate) struct BindingRequest {
 #[cfg(test)]
 pub(crate) enum BindingCall {
     Remote(BindingRequest),
-    // Only the Unix-only active controller tests read the request.
-    #[cfg_attr(windows, allow(dead_code))]
+    #[cfg(unix)]
     Controller(ControllerRequest),
     Automation(AutomationRequest),
     Payload,
@@ -601,6 +604,7 @@ pub(crate) enum BindingCall {
 #[derive(Clone, Debug)]
 pub(crate) enum ActivatedExecution {
     NativeArgv,
+    #[cfg(unix)]
     Controller(Arc<ControllerPlan>),
     Payload(Arc<ActivatedPayload>),
     Automation(Arc<ActivatedAutomation>),
@@ -608,6 +612,7 @@ pub(crate) enum ActivatedExecution {
 
 pub(crate) enum ActivatedCall {
     Remote(BindingRequest),
+    #[cfg(unix)]
     Controller {
         plan: Arc<ControllerPlan>,
         request: ControllerRequest,
@@ -628,15 +633,18 @@ pub(crate) struct AutomationRequest {
     inputs: Value,
 }
 
+#[cfg(unix)]
 pub(crate) struct ControllerRequest {
     timeout_secs: Option<u64>,
     pub retain_output: bool,
     values: Vec<Value>,
 }
-#[cfg_attr(windows, allow(dead_code))]
-struct ControllerActivation<'a> {
-    workspace_root: Option<&'a str>,
+
+struct ControllerActivation {
     permitted: bool,
+    #[cfg(unix)]
+    workspace_root: Option<String>,
+    #[cfg(unix)]
     canonical_root: Option<Arc<Path>>,
 }
 
@@ -680,11 +688,7 @@ impl Bindings {
                 "Enabled tool names must exist and be unique",
             ));
         }
-        let mut activation = ControllerActivation {
-            workspace_root,
-            permitted: active_profile,
-            canonical_root: None,
-        };
+        let mut activation = ControllerActivation::new(workspace_root, active_profile);
         let entries = raw
             .into_iter()
             .map(|(name, value)| {
@@ -983,7 +987,7 @@ impl CompiledBinding {
         enabled: bool,
         limits: &Limits,
         target_exists: &impl Fn(&str) -> bool,
-        activation: &mut ControllerActivation<'_>,
+        activation: &mut ControllerActivation,
         workstation: bool,
     ) -> Result<Self, ConfigError> {
         validate_risk_prefix_effects(&name, &raw.effects)?;
@@ -1103,7 +1107,8 @@ impl CompiledBinding {
                     return Err(invalid("Invalid script byte bound"));
                 }
                 let environment = controller_environment(environment.unwrap_or_default())?;
-                let plan = activation.prepare(
+                #[cfg(unix)]
+                let state = activation.prepare(
                     enabled,
                     ScriptSource {
                         path: source.path,
@@ -1114,7 +1119,8 @@ impl CompiledBinding {
                     environment,
                     cwd,
                 )?;
-                let state = plan.map_or(ControllerState::Disabled, ControllerState::Activated);
+                #[cfg(windows)]
+                let state = activation.prepare(enabled, interpreter, environment, cwd)?;
                 (Execution::ControllerScript(state), Vec::new(), false)
             }
             RawExecution::NativePayload { .. } | RawExecution::AnsibleModule { .. } => {
@@ -1386,6 +1392,7 @@ impl CompiledBinding {
     pub(crate) fn activated_execution(&self) -> Option<ActivatedExecution> {
         match &self.execution {
             Execution::NativeArgv { .. } => Some(ActivatedExecution::NativeArgv),
+            #[cfg(unix)]
             Execution::ControllerScript(ControllerState::Activated(plan)) => {
                 Some(ActivatedExecution::Controller(Arc::clone(plan)))
             }
@@ -1493,6 +1500,7 @@ impl CompiledBinding {
                     values: inputs.values,
                 }))
             }
+            #[cfg(unix)]
             ActivatedExecution::Controller(plan) => {
                 let inputs = self.parse_native_inputs(true, arguments)?;
                 Ok(ActivatedCall::Controller {
@@ -1627,11 +1635,15 @@ impl CompiledBinding {
                 retain_output: inputs.retain_output,
                 values: inputs.values,
             }),
+            #[cfg(unix)]
             None => BindingCall::Controller(ControllerRequest {
                 timeout_secs: inputs.timeout_secs,
                 retain_output: inputs.retain_output,
                 values: inputs.values,
             }),
+            // Windows has no controller requests.
+            #[cfg(windows)]
+            None => return Err(shape()),
         })
     }
 }

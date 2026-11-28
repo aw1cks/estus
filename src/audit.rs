@@ -12,9 +12,11 @@ use std::{
 use rmcp::model::RequestId;
 use serde::Serialize;
 
+#[cfg(unix)]
+use crate::reply::ControllerReply;
 use crate::{
     config::{IdentityRole, SudoMode},
-    reply::{ControllerError, ControllerReply, ErrorCode, GroupCleanup, ToolError},
+    reply::{ControllerError, ErrorCode, GroupCleanup, ToolError},
 };
 
 // These bounds include serialization, queued records and the in-flight write:
@@ -195,7 +197,7 @@ pub(crate) fn emit(record: &impl Serialize) {
     }
 }
 
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg(unix)]
 #[derive(Serialize)]
 struct QuarantineRecord {
     event: &'static str,
@@ -207,7 +209,7 @@ struct QuarantineRecord {
     capacity: usize,
 }
 
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg(unix)]
 pub(crate) fn cleanup_quarantine(
     phase: &'static str,
     child_reap: usize,
@@ -423,6 +425,7 @@ impl<'a> Audit<'a> {
         self.finished = true;
     }
 
+    #[cfg(unix)]
     pub(crate) fn finish_controller(mut self, reply: &ControllerReply) {
         emit(&self.metadata.record(
             "finish",
