@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.2.0](https://github.com/aw1cks/estus/compare/v0.1.1...v0.2.0) (2026-11-28)
+
+
+### Features
+
+* add native Windows support via ssh.exe ([c263777](https://github.com/aw1cks/estus/commit/c2637779a0003b946d78649b13b2f16255f6c0c9))
+* **nix:** add a Home Manager module ([79e53d5](https://github.com/aw1cks/estus/commit/79e53d53ef4d7e741de0b618431a1808fe7ad472))
+* **nix:** add an overlay that builds Estus with the consumer's nixpkgs ([4233124](https://github.com/aw1cks/estus/commit/42331241d1413d41f64e0d86a3087b5fa82c10f4))
+* **nix:** publish the agent skills as a package ([1ad70d1](https://github.com/aw1cks/estus/commit/1ad70d17f402fec4ad438e73d13a2a81a833853a))
+
+
+### Bug Fixes
+
+* **cli:** register Windows console handlers once, fallibly ([db204ec](https://github.com/aw1cks/estus/commit/db204ec19451d1606b3f389cc6096ce13bcd7491))
+* **config:** check remote paths as POSIX and payload sources as local paths ([5fda89a](https://github.com/aw1cks/estus/commit/5fda89aedca62b932d5ea2de3c458e900d8837e4))
+* **config:** validate the agent named pipe on Windows ([0b19247](https://github.com/aw1cks/estus/commit/0b19247186d3cac4d320a18b2f357d56d8718343))
+* **doctor:** prove the SSH login on Windows ([bff4f31](https://github.com/aw1cks/estus/commit/bff4f31f9f5553893926ca1b4f635b6fb87c6ba6))
+* **quarantine:** share record parsing and flush the Windows state directory ([b99e3e2](https://github.com/aw1cks/estus/commit/b99e3e218ea4820ae8ed9ad6740ae7d0e8a9bff5))
+* **release:** give reproducible SBOMs a serial number so they can be attested ([291a39e](https://github.com/aw1cks/estus/commit/291a39e62ee4adb6564585940ddcc99bbe349328))
+* **ssh:** keep Windows connection failures from quarantining targets ([e2d5256](https://github.com/aw1cks/estus/commit/e2d5256b46b1f851a5de48ad650f4f425e143678))
+* **ssh:** pin session options on Windows ssh.exe invocations ([491ad40](https://github.com/aw1cks/estus/commit/491ad403d3058b68b9a9e4c6d8065b88ae229f36))
+* **windows:** refuse reparse points on the opened handle ([a7fc44d](https://github.com/aw1cks/estus/commit/a7fc44dd700ba421bb25e9583fd9af5974ad9fc1))
+
 ## [0.1.1](https://github.com/aw1cks/estus/compare/v0.1.0...v0.1.1) (2026-11-25)
 
 
