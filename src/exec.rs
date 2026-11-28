@@ -70,7 +70,8 @@ fn argv_command<'s, 'a>(
     command
 }
 
-/// Run only a native mux channel. Dropping the operation closes that channel, never the master.
+/// Run one channel: a native mux channel on Unix, its own `ssh.exe` on Windows.
+/// Dropping the operation closes that channel, never the Unix master.
 pub(crate) async fn run(
     session: &Session,
     invocation: Invocation<'_>,
@@ -150,7 +151,7 @@ pub(crate) async fn run(
                 .take()
                 .ok_or_else(|| SshError::ChildIo(io::Error::other("missing stderr pipe")))?;
 
-            // Child::wait consumes the native channel and closes its pipes on completion.
+            // Child::wait consumes the channel and closes its pipes on completion.
             // Drain before polling wait so buffered tail bytes cannot be lost. The outer
             // select bounds this entire join, including descendants retaining pipe FDs.
             let (out, err, input) = tokio::join!(
@@ -168,8 +169,9 @@ pub(crate) async fn run(
             );
             let io_failed = out.is_err() || err.is_err() || input.is_err();
             let exit_code = match child.wait().await {
-                // Native mux cannot distinguish a remote signal from a channel
-                // closed while remote work continues. Only an exit code proves completion.
+                // Native mux cannot distinguish a remote signal from a channel closed
+                // while remote work continues, and ssh.exe reports both as exit 255.
+                // Only an exit code proves completion.
                 Ok(status) => status.code().ok_or(SshError::RemoteProcessTerminated)?,
                 Err(SshError::Remote(error)) if error.kind() == io::ErrorKind::NotFound => 127,
                 Err(error) => return Err(error),

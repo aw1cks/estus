@@ -192,7 +192,8 @@ time and registers Estus in `programs.mcp.servers`:
 
 See [Connecting a client](docs/clients.md#home-manager).
 
-Estus needs OpenSSH on the machine that runs it. macOS and Linux are supported;
+Estus needs OpenSSH on the machine that runs it. macOS and Linux are supported,
+and Windows runs from a Cargo build with [a few differences](docs/windows.md);
 targets are Linux. To build from source, see
 [building from source](docs/development/building.md) and
 [packaging](docs/development/packaging.md).

@@ -213,6 +213,8 @@ impl<'s> Command<'s> {
             .arg(log.path().join(LOG_FILE))
             .arg("-o")
             .arg("LogLevel=VERBOSE")
+            // Stands in for the Unix master's readiness deadline. It overrides a
+            // configured ConnectTimeout and covers only reaching the server.
             .arg("-o")
             .arg(format!(
                 "ConnectTimeout={}",
