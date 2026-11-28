@@ -759,6 +759,7 @@ impl Config {
         })
     }
 
+    #[cfg(unix)]
     pub(crate) fn controller_enabled(&self, id: BindingId) -> bool {
         self.binding_enabled(id)
             && self

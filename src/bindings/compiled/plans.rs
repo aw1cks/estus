@@ -1,6 +1,8 @@
 #[cfg(unix)]
 use std::fs::{self, OpenOptions};
 #[cfg(unix)]
+use std::io;
+#[cfg(unix)]
 use std::io::Read;
 #[cfg(unix)]
 use std::os::unix::{
@@ -10,56 +12,50 @@ use std::os::unix::{
 use std::{
     borrow::Cow,
     collections::BTreeMap,
-    io,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
 
+#[cfg(unix)]
 use serde::Serialize;
 use serde_json::Value;
 
+#[cfg(unix)]
+use crate::reply::{ControllerError, ErrorCode};
 use crate::{
     bundle::BundlePack,
     command::Invocation,
     config::{ConfigError, Limits},
-    reply::{ControllerError, ErrorCode, ToolError},
+    reply::ToolError,
 };
 
 use super::super::raw::RawInterpreter;
 use super::{
     AnsibleState, Authority, AutomationAuthority, AutomationRequest, BindingId, BindingRequest,
-    Bindings, CompiledBinding, ControllerActivation, ControllerRequest, Execution, Input,
-    ScriptSource, Slot, bound, invalid,
+    Bindings, CompiledBinding, ControllerActivation, ControllerState, Execution, Slot, bound,
+    invalid,
 };
+#[cfg(unix)]
+use super::{ControllerRequest, Input, ScriptSource};
 
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg(unix)]
 pub(crate) fn controller_root(root: Option<&str>) -> Result<Arc<Path>, ConfigError> {
-    #[cfg(windows)]
+    let root = root.ok_or_else(|| invalid("Active controller tools require workspace_root"))?;
+    let root =
+        fs::canonicalize(root).map_err(|_| invalid("Controller workspace is unavailable"))?;
+    let metadata =
+        fs::metadata(&root).map_err(|_| invalid("Controller workspace is unavailable"))?;
+    if root.as_os_str().as_bytes().len() > 1024
+        || !metadata.is_dir()
+        || metadata.uid() != nix::unistd::geteuid().as_raw()
+        || metadata.permissions().mode() & 0o7777 != 0o700
     {
-        let _ = root;
-        Err(invalid(
-            "Controller script tools are not supported on Windows",
-        ))
+        return Err(invalid(
+            "Controller workspace must be an owned private directory",
+        ));
     }
-    #[cfg(unix)]
-    {
-        let root = root.ok_or_else(|| invalid("Active controller tools require workspace_root"))?;
-        let root =
-            fs::canonicalize(root).map_err(|_| invalid("Controller workspace is unavailable"))?;
-        let metadata =
-            fs::metadata(&root).map_err(|_| invalid("Controller workspace is unavailable"))?;
-        if root.as_os_str().as_bytes().len() > 1024
-            || !metadata.is_dir()
-            || metadata.uid() != nix::unistd::geteuid().as_raw()
-            || metadata.permissions().mode() & 0o7777 != 0o700
-        {
-            return Err(invalid(
-                "Controller workspace must be an owned private directory",
-            ));
-        }
-        Ok(Arc::from(root))
-    }
+    Ok(Arc::from(root))
 }
 
 pub(crate) struct PreparedBinding<'a> {
@@ -130,11 +126,13 @@ impl AnsibleState {
     }
 }
 
+#[cfg(unix)]
 struct BoundedJson {
     bytes: Vec<u8>,
     limit: usize,
 }
 
+#[cfg(unix)]
 impl io::Write for BoundedJson {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         if bytes.len() > self.limit - self.bytes.len() {
@@ -148,7 +146,7 @@ impl io::Write for BoundedJson {
     }
 }
 
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg(unix)]
 #[derive(Debug)]
 pub(crate) struct ControllerPlan {
     pub(crate) source: Cow<'static, str>,
@@ -159,7 +157,7 @@ pub(crate) struct ControllerPlan {
     pub(crate) workspace_root: Arc<Path>,
 }
 
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg(unix)]
 pub(crate) struct PreparedController {
     pub(crate) plan: Arc<ControllerPlan>,
     pub(crate) input_json: Vec<u8>,
@@ -167,19 +165,34 @@ pub(crate) struct PreparedController {
     pub(crate) max_output_bytes: u64,
 }
 
-impl ControllerActivation<'_> {
-    #[cfg_attr(windows, allow(dead_code))]
+impl ControllerActivation {
+    #[cfg(unix)]
+    pub(super) fn new(workspace_root: Option<&str>, permitted: bool) -> Self {
+        Self {
+            permitted,
+            workspace_root: workspace_root.map(str::to_owned),
+            canonical_root: None,
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn new(_workspace_root: Option<&str>, permitted: bool) -> Self {
+        Self { permitted }
+    }
+
+    #[cfg(unix)]
     fn root(&mut self) -> Result<Arc<Path>, ConfigError> {
         match &self.canonical_root {
             Some(root) => Ok(Arc::clone(root)),
             None => {
-                let root = controller_root(self.workspace_root)?;
+                let root = controller_root(self.workspace_root.as_deref())?;
                 self.canonical_root = Some(Arc::clone(&root));
                 Ok(root)
             }
         }
     }
 
+    #[cfg(unix)]
     pub(super) fn prepare(
         &mut self,
         enabled: bool,
@@ -187,20 +200,8 @@ impl ControllerActivation<'_> {
         interpreter: RawInterpreter,
         environment: BTreeMap<String, String>,
         cwd: Option<String>,
-    ) -> Result<Option<Arc<ControllerPlan>>, ConfigError> {
-        #[cfg(windows)]
-        {
-            let _ = (source, interpreter, environment, cwd);
-            if enabled && self.permitted {
-                Err(invalid(
-                    "Controller script tools are not supported on Windows",
-                ))
-            } else {
-                Ok(None)
-            }
-        }
-        #[cfg(unix)]
-        let plan = if enabled && self.permitted {
+    ) -> Result<ControllerState, ConfigError> {
+        let state = if enabled && self.permitted {
             let root = self.root()?;
             let metadata = fs::metadata(&interpreter.program)
                 .map_err(|_| invalid("Controller runtime is unavailable"))?;
@@ -233,7 +234,7 @@ impl ControllerActivation<'_> {
                 source.max_bytes,
             )
             .map_err(|_| invalid("Controller source verification failed"))?;
-            Some(Arc::new(ControllerPlan {
+            ControllerState::Activated(Arc::new(ControllerPlan {
                 source: Cow::Owned(source),
                 interpreter: interpreter.program,
                 interpreter_argv: interpreter.argv,
@@ -242,10 +243,27 @@ impl ControllerActivation<'_> {
                 workspace_root: root,
             }))
         } else {
-            None
+            ControllerState::Disabled
         };
-        #[cfg(unix)]
-        Ok(plan)
+        Ok(state)
+    }
+
+    /// Controller scripts run in an owned Unix process group, so an enabled and
+    /// permitted one fails the config load instead of failing every call.
+    #[cfg(windows)]
+    pub(super) fn prepare(
+        &mut self,
+        enabled: bool,
+        _interpreter: RawInterpreter,
+        _environment: BTreeMap<String, String>,
+        _cwd: Option<String>,
+    ) -> Result<ControllerState, ConfigError> {
+        if enabled && self.permitted {
+            return Err(invalid(
+                "Controller script tools are not supported on Windows",
+            ));
+        }
+        Ok(ControllerState::Disabled)
     }
 }
 
@@ -427,8 +445,7 @@ impl CompiledBinding {
         request: &ControllerRequest,
         limits: &Limits,
     ) -> Result<PreparedController, ControllerError> {
-        let Execution::ControllerScript(super::ControllerState::Activated(plan)) = &self.execution
-        else {
+        let Execution::ControllerScript(ControllerState::Activated(plan)) = &self.execution else {
             return Err(ControllerError::new(
                 ErrorCode::PolicyDenied,
                 "Operation is not authorized",
@@ -437,6 +454,7 @@ impl CompiledBinding {
         self.prepare_activated_controller(plan, request, limits)
     }
 
+    #[cfg(unix)]
     pub(crate) fn prepare_activated_controller(
         &self,
         plan: &Arc<ControllerPlan>,

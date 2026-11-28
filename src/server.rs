@@ -45,6 +45,7 @@ struct State {
     automation: Arc<Semaphore>,
     admission: admission::TargetAdmission,
     payload: Arc<crate::native_payload::Engine>,
+    #[cfg(unix)]
     cleanup_quarantine: Arc<crate::controller::CleanupQuarantine>,
     previews: preview::PreviewStore,
 }
@@ -111,6 +112,7 @@ impl Estus {
                 tasks: TaskTracker::new(),
                 local_tasks: TaskTracker::new(),
                 outputs,
+                #[cfg(unix)]
                 cleanup_quarantine: Arc::new(crate::controller::CleanupQuarantine::new()),
                 previews: preview::PreviewStore::new(),
                 progress: crate::progress::Registry::default(),

@@ -7,9 +7,11 @@ use rmcp::{
 };
 use serde::Serialize;
 
+use crate::reply::{CommandData, Termination, ToolError, ToolReply};
+#[cfg(unix)]
 use crate::reply::{
-    CommandData, ControllerData, ControllerError, ControllerReply, ControllerTermination,
-    ErrorCode, GroupCleanup, Termination, ToolError, ToolReply,
+    ControllerData, ControllerError, ControllerReply, ControllerTermination, ErrorCode,
+    GroupCleanup,
 };
 pub const MAX_RESPONSE_BYTES: usize = 16_777_216;
 
@@ -303,6 +305,7 @@ impl ReplyBudget {
         self.result(reply)
     }
 
+    #[cfg(unix)]
     pub(crate) fn controller_capture_limit(&self, retain_output: bool) -> Result<u64, ErrorData> {
         let reservation = ControllerReply::partial(
             ControllerData {
@@ -332,6 +335,7 @@ impl ReplyBudget {
             / 2) as u64)
     }
 
+    #[cfg(unix)]
     pub(crate) fn controller_result(
         &self,
         mut reply: ControllerReply,
@@ -415,6 +419,7 @@ pub(crate) fn frame_fits(message: &impl Serialize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reply::{ErrorCode, GroupCleanup};
     use serde_json::{Value, json};
 
     #[test]
@@ -652,6 +657,7 @@ mod tests {
         assert!(!frame_fits(&frame));
     }
 
+    #[cfg(unix)]
     fn controller(stdout: String, stderr: String) -> ControllerReply {
         ControllerReply::partial(
             ControllerData {
@@ -675,6 +681,7 @@ mod tests {
         )
     }
 
+    #[cfg(unix)]
     #[test]
     fn controller_boundary_precedes_copies_and_clipping_preserves_local_evidence() {
         let mut id = RequestId::Number(1);
@@ -714,6 +721,7 @@ mod tests {
         assert!(data.get("remote_may_still_be_running").is_none());
     }
 
+    #[cfg(unix)]
     #[test]
     fn controller_sizes_nested_escaping_and_rejects_impossible_capture_envelopes() {
         let id = RequestId::String("controller-\"\\\0🙂".into());

@@ -20,7 +20,9 @@ mod policy;
 pub(crate) mod profiles;
 mod validation;
 
-pub(crate) use discovery::{CleanupDiagnostics, TargetDiscovery};
+#[cfg(unix)]
+pub(crate) use discovery::CleanupDiagnostics;
+pub(crate) use discovery::TargetDiscovery;
 pub(crate) use loading::{AuthArgs, AuthCommand, Cli, CliCommand, DoctorArgs, RuntimeKind};
 pub(crate) use policy::{risk_tier_for_binding, risk_tier_for_builtin};
 pub(crate) use validation::{account_name, destination};

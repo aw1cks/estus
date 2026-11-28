@@ -146,6 +146,7 @@ impl Estus {
                 self.command(Operation::Binding { id, request }, context)
                     .await
             }
+            #[cfg(unix)]
             Ok(ActivatedCall::Controller { plan, request }) => {
                 self.controller_binding(id, plan, request, context).await
             }
@@ -257,8 +258,13 @@ impl Estus {
             }
         };
         let audit = Audit::start(metadata, started);
-        let mut discovery = self.state.config.targets(&self.state.tools);
-        discovery.cleanup_quarantine = self.state.cleanup_quarantine.snapshot();
+        let discovery = self.state.config.targets(&self.state.tools);
+        #[cfg(unix)]
+        let discovery = {
+            let mut discovery = discovery;
+            discovery.cleanup_quarantine = self.state.cleanup_quarantine.snapshot();
+            discovery
+        };
         let reply = ToolReply::success(discovery);
         audit.finish(None, None);
         budget.result(reply)

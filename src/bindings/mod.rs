@@ -5,6 +5,7 @@ mod raw;
 pub(crate) use compiled::definition_overlay;
 pub(crate) use compiled::{
     ActivatedAutomation, ActivatedCall, ActivatedExecution, ActivatedPayload, AutomationAuthority,
-    AutomationRequest, BindingId, BindingRequest, Bindings, CompiledBinding, ControllerPlan,
-    ControllerRequest, Effect, PreparedController,
+    AutomationRequest, BindingId, BindingRequest, Bindings, CompiledBinding, Effect,
 };
+#[cfg(unix)]
+pub(crate) use compiled::{ControllerPlan, ControllerRequest, PreparedController};
