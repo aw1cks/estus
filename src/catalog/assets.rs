@@ -24,7 +24,7 @@ use nix::{
 #[cfg(unix)]
 type DirHandle = File;
 #[cfg(windows)]
-type DirHandle = PathBuf;
+type DirHandle = crate::windows_fs::PinnedDir;
 use serde::{
     Deserialize, Deserializer,
     de::{MapAccess, Visitor},
@@ -357,16 +357,9 @@ fn open_child_dir(directory: &DirHandle, name: &Path) -> Result<DirHandle, Catal
             asset: bounded_name(name),
         });
     }
-    let path = directory.join(name);
-    let meta = fs::symlink_metadata(&path).map_err(|_| CatalogError::Missing {
+    DirHandle::open(&directory.path().join(name)).map_err(|_| CatalogError::Missing {
         asset: bounded_name(name),
-    })?;
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        return Err(CatalogError::Missing {
-            asset: bounded_name(name),
-        });
-    }
-    Ok(path)
+    })
 }
 
 #[cfg(unix)]
@@ -426,18 +419,22 @@ fn open_child(
             asset: bounded_name(name),
         });
     }
-    let path = directory.join(name);
-    let meta = fs::symlink_metadata(&path).map_err(|_| CatalogError::Missing {
+    let file = crate::windows_fs::open_no_follow(
+        OpenOptions::new().read(true),
+        &directory.path().join(name),
+    )
+    .map_err(|_| CatalogError::Missing {
         asset: bounded_name(name),
     })?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
+    let metadata = file.metadata().map_err(|_| CatalogError::Unreadable {
+        asset: bounded_name(name),
+    })?;
+    if !metadata.is_file() {
         return Err(CatalogError::Missing {
             asset: bounded_name(name),
         });
     }
-    File::open(&path).map_err(|_| CatalogError::Unreadable {
-        asset: bounded_name(name),
-    })
+    Ok(file)
 }
 
 fn bounded_read(file: File, asset: &str, limit: u64) -> Result<Vec<u8>, CatalogError> {
@@ -495,14 +492,9 @@ impl Catalog {
                 asset: root_name.clone(),
             })?;
         #[cfg(windows)]
-        let directory: DirHandle = {
-            if !root.is_dir() {
-                return Err(CatalogError::Missing {
-                    asset: root_name.clone(),
-                });
-            }
-            root.clone()
-        };
+        let directory = DirHandle::open(&root).map_err(|_| CatalogError::Missing {
+            asset: root_name.clone(),
+        })?;
         let root =
             fs::canonicalize(&root).map_err(|_| CatalogError::Unreadable { asset: root_name })?;
         let bytes = bounded_read(
