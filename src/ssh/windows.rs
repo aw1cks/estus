@@ -208,9 +208,26 @@ impl<'s> Command<'s> {
             .prefix("estus-ssh-")
             .tempdir()
             .map_err(SshError::Launch)?;
+        let mut cmd = self.ssh_command(&log.path().join(LOG_FILE));
+        let stdin = std::mem::replace(&mut self.stdin, Stdio::null());
+        let stdout = std::mem::replace(&mut self.stdout, Stdio::null());
+        let stderr = std::mem::replace(&mut self.stderr, Stdio::null());
+        cmd.stdin(stdin)
+            .stdout(stdout)
+            .stderr(stderr)
+            .kill_on_drop(true);
+        let inner = cmd.spawn().map_err(SshError::Launch)?;
+        Ok(Child {
+            inner,
+            log,
+            _session: PhantomData,
+        })
+    }
+
+    fn ssh_command(&self, log: &Path) -> TokioCommand {
         let mut cmd = TokioCommand::new(&self.session.executable);
         cmd.arg("-E")
-            .arg(log.path().join(LOG_FILE))
+            .arg(log)
             .arg("-o")
             .arg("LogLevel=VERBOSE")
             // Stands in for the Unix master's readiness deadline. It overrides a
@@ -249,19 +266,7 @@ impl<'s> Command<'s> {
         if !remote.is_empty() {
             cmd.arg(remote);
         }
-        let stdin = std::mem::replace(&mut self.stdin, Stdio::null());
-        let stdout = std::mem::replace(&mut self.stdout, Stdio::null());
-        let stderr = std::mem::replace(&mut self.stderr, Stdio::null());
-        cmd.stdin(stdin)
-            .stdout(stdout)
-            .stderr(stderr)
-            .kill_on_drop(true);
-        let inner = cmd.spawn().map_err(SshError::Launch)?;
-        Ok(Child {
-            inner,
-            log,
-            _session: PhantomData,
-        })
+        cmd
     }
 }
 
@@ -557,5 +562,127 @@ impl Pool {
 
     pub(crate) async fn shutdown(&self) {
         self.stopping.cancel();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    fn session(hardening: &'static [&'static str]) -> Session {
+        Session {
+            executable: PathBuf::from(r"C:\Windows\System32\OpenSSH\ssh.exe"),
+            ssh_config: Some(PathBuf::from(r"C:\estus\ssh_config")),
+            destination: "-oProxyCommand=calc".to_owned(),
+            hardening,
+            connect_timeout: Duration::from_millis(1500),
+            agent: None,
+        }
+    }
+
+    fn argv(command: &Command<'_>) -> Vec<String> {
+        command
+            .ssh_command(Path::new(r"C:\tmp\ssh.log"))
+            .as_std()
+            .get_args()
+            .map(|arg| arg.to_str().unwrap().to_owned())
+            .collect()
+    }
+
+    fn options(argv: &[String]) -> Vec<&str> {
+        argv.windows(2)
+            .filter(|pair| pair[0] == "-o")
+            .map(|pair| pair[1].as_str())
+            .collect()
+    }
+
+    #[test]
+    fn remote_arguments_are_one_posix_quoted_string_after_the_destination() {
+        let session = session(Policy::Headless.hardening());
+        let mut command = session.command("printf");
+        command
+            .args(["%s\n", "it's", "a b", "$(id)", "\"x\" \\y", ""])
+            .raw_arg("&& true");
+        let argv = argv(&command);
+        let separator = argv.iter().position(|arg| arg == "--").unwrap();
+        // A destination that looks like an option is still only the destination.
+        assert_eq!(argv[separator + 1], "-oProxyCommand=calc");
+        assert_eq!(
+            argv[separator + 2..],
+            [r#"printf '%s
+' 'it'\''s' 'a b' '$(id)' '"x" \y' '' && true"#]
+        );
+        assert!(!argv[..separator].contains(&"-s".to_owned()));
+    }
+
+    #[test]
+    fn every_invocation_pins_session_and_trust_options() {
+        let session = session(Policy::Headless.hardening());
+        let argv = argv(&session.subsystem("sftp"));
+        let options = options(&argv);
+        for option in super::super::SESSION_OPTIONS
+            .iter()
+            .chain(Policy::Headless.hardening())
+            .chain(&[
+                "LogLevel=VERBOSE",
+                "ConnectTimeout=1",
+                "ControlMaster=no",
+                "ControlPath=none",
+            ])
+        {
+            assert!(options.contains(option), "{option} missing from {argv:?}");
+        }
+        let separator = argv.iter().position(|arg| arg == "--").unwrap();
+        assert!(argv[..separator].contains(&"-s".to_owned()));
+        assert_eq!(argv[separator + 2..], ["sftp"]);
+    }
+
+    #[test]
+    fn selected_agent_replaces_or_clears_the_inherited_socket() {
+        let mut session = session(&[]);
+        session.agent = Some(Some(OsString::from(r"\\.\pipe\estus-agent")));
+        let command = session.command("true");
+        let ssh = command.ssh_command(Path::new("log"));
+        let envs: Vec<_> = ssh.as_std().get_envs().collect();
+        assert_eq!(
+            envs,
+            [(
+                OsStr::new("SSH_AUTH_SOCK"),
+                Some(OsStr::new(r"\\.\pipe\estus-agent"))
+            )]
+        );
+        session.agent = Some(None);
+        let command = session.command("true");
+        let ssh = command.ssh_command(Path::new("log"));
+        let envs: Vec<_> = ssh.as_std().get_envs().collect();
+        assert_eq!(envs, [(OsStr::new("SSH_AUTH_SOCK"), None)]);
+    }
+
+    #[tokio::test]
+    async fn only_a_readable_log_without_the_auth_marker_proves_nothing_ran() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join(LOG_FILE);
+        // ssh failed while parsing options, before opening its log.
+        assert!(!authenticated(&log).await);
+        std::fs::write(
+            &log,
+            "ssh: Could not resolve hostname host: No such host is known.\r\n",
+        )
+        .unwrap();
+        assert!(!authenticated(&log).await);
+        std::fs::write(
+            &log,
+            "Authenticated to host ([192.0.2.1]:22) using \"publickey\".\r\nTransferred: sent 1, received 2 bytes\r\n",
+        )
+        .unwrap();
+        assert!(authenticated(&log).await);
+        // A log too long to scan does not prove that authentication never happened.
+        std::fs::write(&log, vec![b'x'; LOG_SCAN_LIMIT as usize + 1]).unwrap();
+        assert!(authenticated(&log).await);
+        // An unreadable log is not evidence either.
+        std::fs::remove_file(&log).unwrap();
+        std::fs::create_dir(&log).unwrap();
+        assert!(authenticated(&log).await);
     }
 }

@@ -1,3 +1,4 @@
+#![cfg(unix)]
 use anyhow::{Context, Result, ensure};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};

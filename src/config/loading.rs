@@ -1321,6 +1321,7 @@ mod tests {
         assert!(load_text(&text, &[("ESTUS_MAX_OUTPUT_BYTES", "100")]).is_ok());
     }
 
+    #[cfg(unix)]
     #[test]
     fn ssh_executable_obeys_cli_environment_file_and_path_precedence() {
         use std::os::unix::fs::symlink;
@@ -1362,6 +1363,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn invalid_ssh_overrides_never_fall_back_or_disclose_their_values() {
         use std::os::unix::{
@@ -1416,6 +1418,7 @@ mod tests {
         assert!(!error.to_string().contains("private-old-setting"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn ssh_path_search_skips_unusable_entries_and_requires_a_match() {
         use std::os::unix::fs::{PermissionsExt, symlink};

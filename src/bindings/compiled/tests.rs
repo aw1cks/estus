@@ -1,4 +1,6 @@
-use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
+use std::time::Duration;
+#[cfg(unix)]
+use std::{fs, os::unix::fs::PermissionsExt};
 
 use crate::command::Invocation;
 use crate::reply::ErrorCode;
@@ -280,6 +282,8 @@ fn module_authority_result_and_native_overlay_boundaries_are_strict() {
     assert!(compile(raw).is_err());
 }
 
+// Active controller tools need a Unix workspace and POSIX `sh`; Windows refuses them.
+#[cfg(unix)]
 #[test]
 fn active_controller_rejects_unavailable_and_unverified_prerequisites() {
     let dir = tempfile::tempdir().unwrap();
@@ -357,6 +361,7 @@ fn configured_controller_environment_obeys_entry_value_and_aggregate_bounds() {
     );
 }
 
+#[cfg(unix)]
 fn controller_definition(source: &Path) -> toml::Value {
     let shell = std::env::split_paths(&std::env::var_os("PATH").expect("test utility PATH"))
         .map(|directory| directory.join("sh"))
@@ -372,6 +377,7 @@ fn controller_definition(source: &Path) -> toml::Value {
     raw
 }
 
+#[cfg(unix)]
 fn controller_compile(
     raw: toml::Value,
     enabled: bool,
@@ -389,6 +395,7 @@ fn controller_compile(
     )
 }
 
+#[cfg(unix)]
 #[test]
 fn inactive_controller_declarations_do_not_open_runtime_source_or_root() {
     let raw = controller_definition(Path::new("/unavailable/source"));
@@ -429,6 +436,7 @@ fn inactive_controller_declarations_do_not_open_runtime_source_or_root() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn controller_pins_source_and_rejects_host_controls() {
     let dir = tempfile::tempdir().unwrap();
@@ -481,6 +489,7 @@ fn controller_pins_source_and_rejects_host_controls() {
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 fn controller_json_limit_counts_actual_escaped_payload() {
     let dir = tempfile::tempdir().unwrap();

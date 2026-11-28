@@ -359,15 +359,15 @@ mod tests {
 
     #[test]
     fn typed_transport_errors_do_not_classify_remote_exit_errors() {
-        assert!(connection_lost(&openssh::Error::Disconnected));
-        assert!(connection_lost(&openssh::Error::ChildIo(io::Error::from(
+        assert!(connection_lost(&SshError::Disconnected));
+        assert!(connection_lost(&SshError::ChildIo(io::Error::from(
             io::ErrorKind::UnexpectedEof
         ))));
-        assert!(!connection_lost(&openssh::Error::Remote(io::Error::from(
+        assert!(!connection_lost(&SshError::Remote(io::Error::from(
             io::ErrorKind::NotFound
         ))));
-        assert!(!connection_lost(&openssh::Error::ChildIo(
-            io::Error::other("Connection reset by peer")
-        )));
+        assert!(!connection_lost(&SshError::ChildIo(io::Error::other(
+            "Connection reset by peer"
+        ))));
     }
 }

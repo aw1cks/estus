@@ -25,6 +25,7 @@
         }
       ];
       uploadArtifact = "actions/upload-artifact@50769540e7f4bd5e21e526ee35c689e35e0d6874"; # v4.4.0
+      installAction = "taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83"; # v2.90.11
       cachePrefix = "nix-\${{ runner.os }}-\${{ runner.arch }}-";
       # Must not start with cachePrefix: SSH baseline restores, and purges, any key
       # with that prefix, and would otherwise pick up the release toolchain store.
@@ -137,6 +138,52 @@
           }
         ];
       };
+      windowsRust = pkgs.rustc.version;
+      windowsMsrv = (lib.importTOML ../Cargo.toml).package.rust-version;
+      # Coverage and the JUnit report of one test run to Codecov, under `flag`.
+      # The runs report failing tests instead of failing, so their results reach
+      # Codecov; failOnJunit fails the job afterwards.
+      codecovUploads = { flag, lcov, junit }: map (upload: {
+        name = "Upload ${upload.what} to Codecov";
+        "if" = "\${{ !cancelled() && steps.reports.outcome == 'success' }}";
+        uses = codecov;
+        "with" = upload.settings // {
+          disable_search = true;
+          fail_ci_if_error = true;
+          # A fork's pull request gets no OIDC token; Codecov takes
+          # tokenless uploads from forks of public repositories.
+          use_oidc = "\${{ ${sameRepository} }}";
+        };
+      }) [
+        {
+          what = "coverage";
+          settings = {
+            files = lcov;
+            flags = flag;
+          };
+        }
+        {
+          what = "test results";
+          settings = {
+            files = junit;
+            flags = flag;
+            report_type = "test_results";
+          };
+        }
+      ];
+      failOnJunit = { python, junit }: {
+        name = "Fail if any test failed";
+        run = ''
+          ${python} - ${junit} <<'EOF'
+          import sys
+          import xml.etree.ElementTree as ET
+          suites = ET.parse(sys.argv[1]).getroot()
+          failed = int(suites.get("failures", 0)) + int(suites.get("errors", 0))
+          print(f"{suites.get('tests')} tests, {failed} failed")
+          sys.exit(1 if failed else 0)
+          EOF
+        '';
+      };
       workflows = {
         "ssh-baseline.yml" = {
           name = "SSH baseline";
@@ -221,7 +268,39 @@
               (warnMacosPr macosBaselinePr)
             ];
           };
-          jobs.retry = retryDispatch { needs = [ "verify" ]; };
+          # No Nix on Windows: rustup installs the flake's rustc, so clippy's
+          # lints match checks.clippy, and the MSRV, which checks.msrv builds
+          # only for Unix and so never sees cfg(windows) code. Not a required
+          # check. Its unit tests run, with coverage, in coverage.yml.
+          jobs.windows = {
+            name = "native-windows-x86_64";
+            runs-on = "windows-2025";
+            timeout-minutes = 45;
+            permissions.contents = "read";
+            defaults.run.shell = "bash";
+            steps = [
+              {
+                uses = checkout;
+                "with".persist-credentials = false;
+              }
+              {
+                name = "Install Rust ${windowsRust} and ${windowsMsrv}";
+                run = ''
+                  rustup toolchain install ${windowsRust} --profile minimal --component clippy
+                  rustup toolchain install ${windowsMsrv} --profile minimal
+                '';
+              }
+              {
+                name = "Run clippy";
+                run = "cargo +${windowsRust} clippy --locked --all-targets -- -D warnings";
+              }
+              {
+                name = "Build with the MSRV";
+                run = "cargo +${windowsMsrv} check --locked --all-targets";
+              }
+            ];
+          };
+          jobs.retry = retryDispatch { needs = [ "verify" "windows" ]; };
           # Publishing is its own job so that the token lives in an environment
           # restricted to main (Settings > Environments > binary-cache > Deployment
           # branches). No pull-request run, and no other job, can read it. Release
@@ -961,52 +1040,55 @@
                   run = "nix build -L --no-update-lock-file .#coverage --out-link coverage";
                 }
               ]
-              ++ map (upload: {
-                name = "Upload ${upload.what} to Codecov";
-                # The build produces reports even when tests fail.
-                "if" = "\${{ !cancelled() && steps.reports.outcome == 'success' }}";
-                uses = codecov;
-                "with" = upload.settings // {
-                  disable_search = true;
-                  fail_ci_if_error = true;
-                  # A fork's pull request gets no OIDC token; Codecov takes
-                  # tokenless uploads from forks of public repositories.
-                  use_oidc = "\${{ ${sameRepository} }}";
-                };
-              }) [
+              ++ codecovUploads {
+                flag = "unit";
+                lcov = "coverage/lcov.info";
+                junit = "coverage/junit.xml";
+              }
+              ++ [ (failOnJunit { python = "python3"; junit = "coverage/junit.xml"; }) ];
+            };
+            # Windows-only code is compiled out of the Linux run above. No Nix
+            # on Windows, so rustup and prebuilt cargo-llvm-cov and nextest run
+            # the unit tests that cover Windows code, with the same nextest
+            # profile. The rest of the unit suite is not portable yet.
+            windows = {
+              name = "Windows coverage and test results";
+              runs-on = "windows-2025";
+              timeout-minutes = 45;
+              permissions = {
+                contents = "read";
+                id-token = "write";
+              };
+              defaults.run.shell = "bash";
+              steps = [
                 {
-                  what = "coverage";
-                  settings = {
-                    files = "coverage/lcov.info";
-                    flags = "unit";
-                  };
+                  uses = checkout;
+                  "with".persist-credentials = false;
                 }
                 {
-                  what = "test results";
-                  settings = {
-                    files = "coverage/junit.xml";
-                    flags = "unit";
-                    report_type = "test_results";
-                  };
+                  name = "Install Rust ${windowsRust}";
+                  run = "rustup toolchain install ${windowsRust} --profile minimal --component llvm-tools-preview";
                 }
-              ]
-              ++ [
                 {
-                  # The coverage build reports failing tests instead of failing,
-                  # so their results reach Codecov; fail here instead.
-                  name = "Fail if any test failed";
+                  uses = installAction;
+                  "with".tool = "cargo-llvm-cov,cargo-nextest";
+                }
+                {
+                  id = "reports";
+                  name = "Run the Windows unit tests with coverage";
                   run = ''
-                    python3 - coverage/junit.xml <<'EOF'
-                    import sys
-                    import xml.etree.ElementTree as ET
-                    suites = ET.parse(sys.argv[1]).getroot()
-                    failed = int(suites.get("failures", 0)) + int(suites.get("errors", 0))
-                    print(f"{suites.get('tests')} tests, {failed} failed")
-                    sys.exit(1 if failed else 0)
-                    EOF
+                    cargo +${windowsRust} llvm-cov nextest --locked --lib --profile ci \
+                      --ignore-run-fail --lcov --output-path lcov.info \
+                      -E 'test(/^(ssh::windows|server::admission)::/)'
                   '';
                 }
-              ];
+              ]
+              ++ codecovUploads {
+                flag = "windows";
+                lcov = "lcov.info";
+                junit = "target/nextest/ci/junit.xml";
+              }
+              ++ [ (failOnJunit { python = "python"; junit = "target/nextest/ci/junit.xml"; }) ];
             };
             build-timings = {
               name = "Build timings";

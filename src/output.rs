@@ -641,19 +641,22 @@ mod tests {
             entry.artifact.clone()
         };
         let path = artifact.directory().path().to_owned();
-        assert_eq!(
-            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
-        for name in ["stdout", "stderr"] {
+        #[cfg(unix)]
+        {
             assert_eq!(
-                std::fs::metadata(path.join(name))
-                    .unwrap()
-                    .permissions()
-                    .mode()
-                    & 0o777,
-                0o600
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o700
             );
+            for name in ["stdout", "stderr"] {
+                assert_eq!(
+                    std::fs::metadata(path.join(name))
+                        .unwrap()
+                        .permissions()
+                        .mode()
+                        & 0o777,
+                    0o600
+                );
+            }
         }
         store.inner.expire();
         assert!(lock(&store.inner.ready).is_empty());

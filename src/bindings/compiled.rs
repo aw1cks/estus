@@ -591,6 +591,8 @@ pub(crate) struct BindingRequest {
 #[cfg(test)]
 pub(crate) enum BindingCall {
     Remote(BindingRequest),
+    // Only the Unix-only active controller tests read the request.
+    #[cfg_attr(windows, allow(dead_code))]
     Controller(ControllerRequest),
     Automation(AutomationRequest),
     Payload,

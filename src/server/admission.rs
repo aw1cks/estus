@@ -1447,20 +1447,24 @@ mod tests {
 
     #[tokio::test]
     async fn persistent_quarantine_survives_restart_and_rejects_unsafe_state_dir() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let state_dir = dir.path().join("quarantine");
         std::fs::create_dir(&state_dir).unwrap();
-
-        // World/group-accessible directory fails closed.
-        std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         let hosts = ["alpha".to_owned()];
-        assert!(
-            TargetAdmission::new_with_persistence(hosts.iter(), false, Some(&state_dir)).is_err()
-        );
 
-        // Private 0700 directory loads, persists across restarts, and unlinks on clear.
-        std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // World/group-accessible directory fails closed. Windows checks no ACLs.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(
+                TargetAdmission::new_with_persistence(hosts.iter(), false, Some(&state_dir))
+                    .is_err()
+            );
+            std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+
+        // A private directory loads, persists across restarts, and unlinks on clear.
         let ct = CancellationToken::new();
         let shutdown = CancellationToken::new();
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -1672,6 +1676,7 @@ mod tests {
         drop(p);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn quarantine_persistence_failure_marks_degraded_and_retries_on_write() {
         use std::os::unix::fs::PermissionsExt;

@@ -1,4 +1,5 @@
 //! Real SFTP file operations: read, stat, list, write, mkdir, rename, remove, replace.
+#![cfg(unix)]
 #[path = "support/replace_relay.rs"]
 mod replace_relay;
 #[path = "support/ssh_local.rs"]

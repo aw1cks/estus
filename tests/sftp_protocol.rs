@@ -1,4 +1,5 @@
 //! Regressions for lossless Unix filename decoding in the upstream SFTP protocol.
+#![cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 
 use openssh_sftp_protocol::{

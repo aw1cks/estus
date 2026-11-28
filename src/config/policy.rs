@@ -1135,6 +1135,7 @@ mod tests {
     use super::*;
     use crate::reply::ErrorCode;
 
+    #[cfg(unix)]
     #[test]
     fn active_authority_inspection_rejects_missing_config_and_non_socket_agent_privately() {
         let text = named_authority_text("baseline", "baseline", true);
@@ -2076,6 +2077,7 @@ result = {{ kind = "command" }}
         assert_eq!(discovery["targets"], serde_json::json!([]));
     }
 
+    #[cfg(unix)]
     #[test]
     fn controller_activation_uses_global_profile_without_target_capabilities() {
         use std::os::unix::fs::PermissionsExt;

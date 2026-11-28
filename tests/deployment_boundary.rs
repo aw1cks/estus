@@ -1,5 +1,6 @@
 //! Real separated Linux UIDs, not a claim that the disposable container is a sandbox.
 //! Requires the deployment-fixture-image artifact, explicit DOCKER_HOST and nix develop.
+#![cfg(unix)]
 #[allow(dead_code)]
 #[path = "support/isolated.rs"]
 mod isolated;

@@ -1,5 +1,6 @@
-# Coverage of the network-free Rust tests (packages.coverage, the `unit` flag).
-# The SSH, stdio and acceptance suites run outside it, so the figures are a floor.
+# Coverage of the network-free Rust tests: packages.coverage on Linux (the `unit`
+# flag) and the Windows-only unit tests on a Windows runner (the `windows` flag).
+# The SSH, stdio and acceptance suites run outside them, so the figures are a floor.
 coverage:
   status:
     # Reported on pull requests, never blocking: the merge gates are the SSH
