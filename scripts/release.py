@@ -31,6 +31,7 @@ import shlex
 import sys
 import tarfile
 import tempfile
+import uuid
 import zipfile
 from pathlib import Path
 from typing import NoReturn
@@ -470,9 +471,34 @@ def check_sbom(path, target):
     expected = version()
     if bom.get("bomFormat") != "CycloneDX" or (component.get("name"), component.get("version")) != ("estus-mcp", expected):
         fail(f"{path.name}: describes {component.get('name')} {component.get('version')}, not estus-mcp {expected}")
+    # actions/attest only accepts CycloneDX with all three.
+    if not (bom.get("specVersion") and bom.get("serialNumber")):
+        fail(f"{path.name}: needs specVersion and serialNumber to be attested")
     if not bom.get("components"):
         fail(f"{path.name}: lists no dependencies for {target}")
     return len(bom["components"])
+
+
+def add_serial_number(path):
+    """Give the SBOM a serial number derived from its own contents.
+
+    cargo-cyclonedx drops its random serial number when SOURCE_DATE_EPOCH is
+    set, to stay reproducible, but actions/attest rejects CycloneDX without one.
+    A UUIDv5 of the file's hash keeps both: the same build gets the same number.
+    """
+    raw = path.read_bytes()
+    bom = json.loads(raw)
+    if bom.get("serialNumber"):
+        return
+    serial = f"urn:uuid:{uuid.uuid5(uuid.NAMESPACE_URL, f'urn:sha256:{hashlib.sha256(raw).hexdigest()}')}"
+    # Keep it beside specVersion, where CycloneDX's own examples put it.
+    ordered = {}
+    for key, value in bom.items():
+        ordered[key] = value
+        if key == "specVersion":
+            ordered["serialNumber"] = serial
+    ordered.setdefault("serialNumber", serial)
+    path.write_text(json.dumps(ordered, indent=2) + "\n", encoding="utf-8")
 
 
 def cmd_sbom(args):
@@ -495,6 +521,7 @@ def cmd_sbom(args):
         run(["cargo", "cyclonedx", "--format", "json", "--spec-version", "1.5", "--target", target,
              "--no-build-deps", "--override-filename", stem, "-q"], cwd=ROOT, env=env)
         produced = ROOT / sbom_name(target)
+        add_serial_number(produced)
         count = check_sbom(produced, target)
         shutil.move(produced, out / produced.name)
         log(f"{produced.name}: {count} dependencies")
