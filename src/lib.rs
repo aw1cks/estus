@@ -19,6 +19,8 @@ mod reply;
 mod server;
 mod ssh;
 mod strict_json;
+#[cfg(windows)]
+mod windows_fs;
 mod wire;
 
 #[doc(hidden)]

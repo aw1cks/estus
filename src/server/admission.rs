@@ -1,8 +1,5 @@
-#[cfg(unix)]
-use std::os::fd::AsFd;
 use std::{
     collections::BTreeMap,
-    fs::File,
     io::{Read, Write},
     path::Path,
     sync::{
@@ -10,6 +7,8 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
 };
+#[cfg(unix)]
+use std::{fs::File, os::fd::AsFd};
 
 #[cfg(unix)]
 use nix::{
@@ -131,7 +130,7 @@ struct Persistence {
     #[cfg(unix)]
     dir: File,
     #[cfg(windows)]
-    dir: std::path::PathBuf,
+    dir: crate::windows_fs::PinnedDir,
     /// Serializes record writes against unlinks so one transition's file
     /// operation cannot interleave with another's.
     transition: Mutex<()>,
@@ -318,15 +317,10 @@ impl Persistence {
 impl Persistence {
     fn open(path: &Path) -> Result<(Self, BTreeMap<String, QuarantineState>), ConfigError> {
         let invalid = |reason: &'static str| ConfigError::new("quarantine.state_dir", reason);
-        let meta = std::fs::symlink_metadata(path)
-            .map_err(|_| invalid("cannot inspect quarantine state directory"))?;
-        if meta.file_type().is_symlink() || !meta.is_dir() {
-            return Err(invalid(
-                "quarantine state directory must be a real directory",
-            ));
-        }
+        let dir = crate::windows_fs::PinnedDir::open(path)
+            .map_err(|_| invalid("quarantine state directory must be a real directory"))?;
         let mut restored = BTreeMap::new();
-        let entries = std::fs::read_dir(path)
+        let entries = std::fs::read_dir(dir.path())
             .map_err(|_| invalid("cannot enumerate quarantine state directory"))?;
         for entry in entries {
             let entry = entry.map_err(|_| invalid("cannot read quarantine state entry"))?;
@@ -346,14 +340,18 @@ impl Persistence {
             if restored.len() >= MAX_DYNAMIC_GATES {
                 return Err(invalid("quarantine state directory exceeds entry bound"));
             }
-            let entry_path = entry.path();
-            let entry_meta = std::fs::symlink_metadata(&entry_path)
-                .map_err(|_| invalid("cannot stat quarantine state record"))?;
-            if entry_meta.file_type().is_symlink() || !entry_meta.is_file() {
+            let file = crate::windows_fs::open_no_follow(
+                std::fs::OpenOptions::new().read(true),
+                &entry.path(),
+            )
+            .map_err(|_| invalid("cannot open quarantine state record"))?;
+            if !file
+                .metadata()
+                .map_err(|_| invalid("cannot stat quarantine state record"))?
+                .is_file()
+            {
                 return Err(invalid("quarantine state record must be a regular file"));
             }
-            let file = File::open(&entry_path)
-                .map_err(|_| invalid("cannot open quarantine state record"))?;
             let mut bytes = Vec::new();
             file.take(MAX_PERSISTED_RECORD_BYTES as u64 + 1)
                 .read_to_end(&mut bytes)
@@ -390,7 +388,7 @@ impl Persistence {
         }
         Ok((
             Self {
-                dir: path.to_path_buf(),
+                dir,
                 transition: Mutex::new(()),
             },
             restored,
@@ -403,9 +401,9 @@ impl Persistence {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let stem = record_stem(host);
-        let final_path = self.dir.join(format!("{stem}.json"));
+        let final_path = self.dir.path().join(format!("{stem}.json"));
         let nonce = PERSIST_NONCE.fetch_add(1, Ordering::Relaxed);
-        let tmp_path = self.dir.join(format!(".tmp-{stem}-{nonce}"));
+        let tmp_path = self.dir.path().join(format!(".tmp-{stem}-{nonce}"));
         let payload = serde_json::to_vec(&PersistedRecord {
             schema: 1,
             host: host.to_owned(),
@@ -436,7 +434,7 @@ impl Persistence {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let stem = record_stem(host);
-        let final_path = self.dir.join(format!("{stem}.json"));
+        let final_path = self.dir.path().join(format!("{stem}.json"));
         match std::fs::remove_file(&final_path) {
             Ok(()) => Ok(()),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),

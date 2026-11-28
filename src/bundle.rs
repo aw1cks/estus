@@ -183,8 +183,12 @@ fn read_regular_bounded(path: &Path, limit: usize) -> Result<Vec<u8>, &'static s
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
-    options.custom_flags(nix::libc::O_NONBLOCK | nix::libc::O_NOFOLLOW | nix::libc::O_CLOEXEC);
-    let file = options.open(path).map_err(|_| "bundle_unavailable")?;
+    let file = options
+        .custom_flags(nix::libc::O_NONBLOCK | nix::libc::O_NOFOLLOW | nix::libc::O_CLOEXEC)
+        .open(path);
+    #[cfg(windows)]
+    let file = crate::windows_fs::open_no_follow(&mut options, path);
+    let file = file.map_err(|_| "bundle_unavailable")?;
     let meta = file.metadata().map_err(|_| "bundle_unavailable")?;
     if !meta.is_file() {
         return Err("invalid_bundle_entry");
