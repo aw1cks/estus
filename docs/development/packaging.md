@@ -38,7 +38,7 @@ The Nix recipe runs the same Python build backend without build isolation, using
 
 ## Release wheels
 
-The wheels published to PyPI are not built with Nix. `scripts/release.py` builds them with cargo-zigbuild against a glibc 2.34 floor and, separately, a fully static musl binary, so they carry the tags `manylinux_2_34`, and `manylinux2014` plus `musllinux_1_2` for the static one. See [Releasing](release.md). The static wheel gets its dotted tag from `ESTUS_WHEEL_PLATFORM_TAGS`, which `setup.py` reads; unset, a wheel carries the build host's tag.
+The wheels published to PyPI are not built with Nix. `scripts/release.py` builds them with cargo-zigbuild against a glibc 2.34 floor and, separately, a fully static musl binary, so they carry the tags `manylinux_2_34`, and `manylinux2014` plus `musllinux_1_2` for the static one. The Windows wheel is built natively with MSVC and tagged `win_amd64`; its launcher runs `estus.exe` as a child, since Windows has no `exec`. See [Releasing](release.md). The static wheel gets its dotted tag from `ESTUS_WHEEL_PLATFORM_TAGS`, which `setup.py` reads; unset, a wheel carries the build host's tag.
 
 ## Test the source archive
 

@@ -2,9 +2,10 @@
 """Build, check and smoke-test the release artifacts.
 
 The same commands run on a developer machine and in CI (inside `nix develop
-.#release`), so a release is never the first time any of this runs.
+.#release`, or on Windows with the pinned rustup toolchain), so a release is
+never the first time any of this runs.
 
-    release.py binaries [--out DIR] [--target T ...]   tarballs: bin/estus + catalog
+    release.py binaries [--out DIR] [--target T ...]   archives: bin/estus + catalog
     release.py wheels   [--out DIR] [--target T ...]   py3-none-<platform> wheels
     release.py sdist    [--out DIR]                    source distribution
     release.py checksums DIR                           write DIR/SHA256SUMS
@@ -13,8 +14,11 @@ The same commands run on a developer machine and in CI (inside `nix develop
                                                        per-target checksums of what each SBOM describes
     release.py smoke DIR [--mode docker|native]        install and run what was built
 
+`binaries` and `wheels` take --target-dir; give both the same one to build once.
+
 Linux artifacts are cross-built with cargo-zigbuild: a glibc build with a 2.34
-floor and a fully static musl build, for x86_64 and aarch64. macOS builds natively.
+floor and a fully static musl build, for x86_64 and aarch64. macOS builds
+natively, and so does Windows (MSVC, static C runtime), which ships a zip.
 """
 
 import argparse
@@ -31,6 +35,7 @@ import shlex
 import sys
 import tarfile
 import tempfile
+import time
 import uuid
 import zipfile
 from pathlib import Path
@@ -71,8 +76,11 @@ DARWIN_TARGETS = {"aarch64-apple-darwin": {"arch": "arm64"}}
 # The macOS version the wheel tag (macosx_11_0_arm64) promises: the first release
 # for Apple silicon. Binaries are built for it and checked against it.
 DARWIN_MIN_OS = (11, 0)
+# Windows builds natively with MSVC and a static C runtime, so neither the
+# binary nor the wheel needs the Visual C++ redistributable.
+WINDOWS_TARGETS = {"x86_64-pc-windows-msvc": {"wheel": "win_amd64", "machine": 0x8664}}
 # Every target a release ships, in the order the release lists them.
-RELEASE_TARGETS = [*LINUX_TARGETS, *DARWIN_TARGETS]
+RELEASE_TARGETS = [*LINUX_TARGETS, *DARWIN_TARGETS, *WINDOWS_TARGETS]
 
 # Wheel platform tags per Linux target. A glibc wheel needs glibc 2.34. The
 # static wheel has no libc dependency, so it claims both musl and the oldest
@@ -118,6 +126,8 @@ def version():
 def host_targets():
     if sys.platform == "darwin":
         return list(DARWIN_TARGETS)
+    if sys.platform == "win32":
+        return list(WINDOWS_TARGETS)
     return list(LINUX_TARGETS)
 
 
@@ -237,6 +247,73 @@ def check_darwin_binary(path):
 
 
 # ---------------------------------------------------------------------------
+# PE inspection: what a Windows binary needs from the system it runs on.
+# ---------------------------------------------------------------------------
+
+IMAGE_FILE_EXECUTABLE_IMAGE = 0x0002
+IMAGE_SUBSYSTEM_WINDOWS_CUI = 3
+# The Visual C++ runtime and the Universal CRT. A +crt-static build links both in.
+CRT_DLLS = ("vcruntime140", "vcruntime140_1", "msvcp140", "ucrtbase", "api-ms-win-crt-")
+
+
+def inspect_pe(path):
+    """Return (machine, characteristics, subsystem, imported DLLs) of a PE32+ file."""
+    data = Path(path).read_bytes()
+    if data[:2] != b"MZ":
+        fail(f"{path} is not a PE file")
+    pe, = struct.unpack_from("<I", data, 0x3C)
+    if data[pe : pe + 4] != b"PE\0\0":
+        fail(f"{path} is not a PE file")
+    machine, section_count, _time, _symbols, _count, optional_size, characteristics = struct.unpack_from(
+        "<HHIIIHH", data, pe + 4
+    )
+    optional = pe + 24
+    magic, = struct.unpack_from("<H", data, optional)
+    if magic != 0x20B:
+        fail(f"{path} is not a 64-bit (PE32+) image")
+    subsystem, = struct.unpack_from("<H", data, optional + 68)
+    # Data directory 1 is the import table.
+    import_rva, _import_size = struct.unpack_from("<II", data, optional + 112 + 8)
+    sections = []
+    for index in range(section_count):
+        virtual_size, virtual_address, raw_size, raw_offset = struct.unpack_from(
+            "<IIII", data, optional + optional_size + index * 40 + 8
+        )
+        sections.append((virtual_address, max(virtual_size, raw_size), raw_offset))
+
+    def offset_of(rva):
+        for start, size, raw_offset in sections:
+            if start <= rva < start + size:
+                return raw_offset + (rva - start)
+        fail(f"{path}: address {rva:#x} is not in a section")
+
+    dlls = []
+    if import_rva:
+        cursor = offset_of(import_rva)
+        while True:
+            lookup, _stamp, _chain, name, thunk = struct.unpack_from("<IIIII", data, cursor)
+            if not (lookup or name or thunk):
+                break
+            start = offset_of(name)
+            dlls.append(data[start : data.index(b"\0", start)].decode("ascii").lower())
+            cursor += 20
+    return machine, characteristics, subsystem, dlls
+
+
+def check_windows_binary(path, target):
+    """Fail unless it is a console executable for the target that brings its own C runtime."""
+    machine, characteristics, subsystem, dlls = inspect_pe(path)
+    if machine != WINDOWS_TARGETS[target]["machine"] or not characteristics & IMAGE_FILE_EXECUTABLE_IMAGE:
+        fail(f"{path} is not a {target} executable (machine {machine:#x})")
+    if subsystem != IMAGE_SUBSYSTEM_WINDOWS_CUI:
+        fail(f"{path} is not a console program (subsystem {subsystem})")
+    runtime = [dll for dll in dlls if dll.startswith(CRT_DLLS)]
+    if runtime:
+        fail(f"{path} needs the Visual C++ runtime: {runtime}")
+    log(f"{target}: console executable, static C runtime, imports {', '.join(dlls)}")
+
+
+# ---------------------------------------------------------------------------
 # Building
 # ---------------------------------------------------------------------------
 
@@ -275,6 +352,10 @@ def cargo_release_env(target):
         # build for the macOS version the wheel tag promises.
         env["MACOSX_DEPLOYMENT_TARGET"] = "%d.%d" % DARWIN_MIN_OS
         env["CARGO_TARGET_" + target.upper().replace("-", "_") + "_LINKER"] = "/usr/bin/cc"
+    elif target in WINDOWS_TARGETS:
+        # Link the C runtime in. Only the target's code, not build scripts, and
+        # setuptools-rust leaves this alone because it sets no RUSTFLAGS itself.
+        env["CARGO_TARGET_" + target.upper().replace("-", "_") + "_RUSTFLAGS"] = "-Ctarget-feature=+crt-static"
     return env
 
 
@@ -294,9 +375,18 @@ def build_binary(target, target_dir):
     else:
         run(["cargo", "build", "--release", "--locked", "--bin", "estus", "--target", target],
             cwd=ROOT, env=env)
-        binary = target_dir / target / "release" / "estus"
-        check_darwin_binary(binary)
+        if target in WINDOWS_TARGETS:
+            binary = target_dir / target / "release" / "estus.exe"
+            check_windows_binary(binary, target)
+        else:
+            binary = target_dir / target / "release" / "estus"
+            check_darwin_binary(binary)
     return binary
+
+
+def archive_name(target):
+    """The release asset for `target`'s binary: a zip on Windows, a tarball elsewhere."""
+    return f"estus-{target}.zip" if target in WINDOWS_TARGETS else f"estus-{target}.tar.gz"
 
 
 def write_tarball(binary, target, out_dir):
@@ -337,16 +427,37 @@ def write_tarball(binary, target, out_dir):
     return out
 
 
+def write_zip(binary, target, out_dir):
+    """estus-<target>.zip: the Windows layout of the tarball, with bin/estus.exe."""
+    name = f"estus-{target}"
+    out = out_dir / archive_name(target)
+    members = [(binary, "bin/estus.exe")]
+    members += [(source, f"share/estus/catalog/{relative.as_posix()}") for source, relative in catalog_files()]
+    members += [(ROOT / document, document) for document in ("LICENSE", "README.md")]
+    # Deterministic archive: sorted members, a fixed timestamp and creator.
+    with zipfile.ZipFile(out, "w") as archive:
+        for source, relative in sorted(members, key=lambda member: member[1]):
+            info = zipfile.ZipInfo(f"{name}/{relative}", date_time=(1980, 1, 1, 0, 0, 0))
+            info.create_system = 0
+            info.compress_type = zipfile.ZIP_DEFLATED
+            archive.writestr(info, Path(source).read_bytes(), compresslevel=9)
+    log(f"wrote {out} ({out.stat().st_size / 1e6:.1f} MB)")
+    return out
+
+
 def cmd_binaries(args):
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     targets = args.target or host_targets()
     with tempfile.TemporaryDirectory() as scratch:
         for target in targets:
-            if target not in LINUX_TARGETS and target not in DARWIN_TARGETS:
+            if target not in RELEASE_TARGETS:
                 fail(f"unknown target {target}")
             binary = build_binary(target, Path(args.target_dir or scratch))
-            write_tarball(binary, target, out)
+            if target in WINDOWS_TARGETS:
+                write_zip(binary, target, out)
+            else:
+                write_tarball(binary, target, out)
 
 
 def zigbuild_cargo(directory):
@@ -367,9 +478,9 @@ def zigbuild_cargo(directory):
     return shim
 
 
-def build_wheel(target, out_dir, scratch):
+def build_wheel(target, out_dir, scratch, target_dir):
     env = cargo_release_env(target)
-    env["CARGO_TARGET_DIR"] = str(scratch / "target")
+    env["CARGO_TARGET_DIR"] = str(target_dir)
     command = ["uv", "build", "--wheel", "--out-dir", out_dir]
     if target in LINUX_TARGETS:
         plat, tags = WHEEL_TAGS[target]
@@ -381,6 +492,10 @@ def build_wheel(target, out_dir, scratch):
             env["ESTUS_WHEEL_PLATFORM_TAGS"] = tags
         command.append(f"--config-setting=--build-option=--plat-name={plat}")
     else:
+        if target in WINDOWS_TARGETS:
+            # The same target, flags and directory as `binaries`, so a shared
+            # --target-dir reuses that build instead of compiling it again.
+            env["CARGO_BUILD_TARGET"] = target
         # Without this the tag comes from the build interpreter, whose own
         # deployment target (Nix's Python is built for a newer macOS) would make
         # the wheel claim a newer macOS than the binary needs.
@@ -393,6 +508,8 @@ def expected_wheel_tags(target):
     if target in LINUX_TARGETS:
         plat, tags = WHEEL_TAGS[target]
         return tags or plat
+    if target in WINDOWS_TARGETS:
+        return WINDOWS_TARGETS[target]["wheel"]
     return "macosx_%d_%d_arm64" % DARWIN_MIN_OS
 
 
@@ -406,13 +523,16 @@ def check_wheel_tag(wheel, target):
 
 def check_wheel_binary(wheel, target):
     """Apply the same libc or linkage checks to the executable inside a wheel."""
+    executable = "estus/_bin/estus.exe" if target in WINDOWS_TARGETS else "estus/_bin/estus"
     with zipfile.ZipFile(wheel) as archive, tempfile.TemporaryDirectory() as scratch:
-        member = next((n for n in archive.namelist() if n.endswith("estus/_bin/estus")), None)
+        member = next((n for n in archive.namelist() if n.endswith(executable)), None)
         if member is None:
-            fail(f"{wheel.name} has no estus/_bin/estus")
+            fail(f"{wheel.name} has no {executable}")
         extracted = Path(archive.extract(member, scratch))
         if target in LINUX_TARGETS:
             check_linux_binary(extracted, target)
+        elif target in WINDOWS_TARGETS:
+            check_windows_binary(extracted, target)
         else:
             check_darwin_binary(extracted)
 
@@ -427,7 +547,7 @@ def cmd_wheels(args):
             require_tool("cargo-zigbuild")
         with tempfile.TemporaryDirectory() as scratch:
             before = set(out.glob("*.whl"))
-            build_wheel(target, out, Path(scratch))
+            build_wheel(target, out, Path(scratch), Path(args.target_dir or Path(scratch) / "target"))
             built = set(out.glob("*.whl")) - before
             if len(built) != 1:
                 fail(f"expected one new wheel for {target}, found {sorted(built)}")
@@ -530,7 +650,7 @@ def cmd_sbom(args):
 def cmd_sbom_subjects(args):
     """For each SBOM in DIR, a sha256sum-format list of the files it describes.
 
-    That is the target's binary tarball and its wheels; actions/attest reads the
+    That is the target's binary archive and its wheels; actions/attest reads the
     list as the attestation's subjects. With --expect, the SBOMs present must be
     for exactly those targets, so the workflow can't attest a different set from
     the one that was built.
@@ -546,10 +666,10 @@ def cmd_sbom_subjects(args):
             fail(f"{sbom_name(target)} is not for a release target")
         tag = expected_wheel_tags(target)
         wheels = [w for w in sorted(dist.glob("*.whl")) if w.name.removesuffix(".whl").rsplit("-", 1)[1] == tag]
-        tarball = dist / f"estus-{target}.tar.gz"
-        if not tarball.is_file() or not wheels:
-            fail(f"{sbom_name(target)}: expected {tarball.name} and a {tag} wheel in {dist}")
-        subjects = [tarball, *wheels]
+        archive = dist / archive_name(target)
+        if not archive.is_file() or not wheels:
+            fail(f"{sbom_name(target)}: expected {archive.name} and a {tag} wheel in {dist}")
+        subjects = [archive, *wheels]
         (out / f"{target}.sha256").write_text("".join(f"{sha256(p)}  {p.name}\n" for p in subjects), encoding="utf-8")
         log(f"{sbom_name(target)} describes {', '.join(p.name for p in subjects)}")
 
@@ -722,14 +842,112 @@ def smoke_native(dist, expected_version):
             expect(f"{wheel.name} installs and runs", result.returncode == 0, result.stdout + result.stderr)
 
 
+def smoke_invocation(executable, expected_version, label, env=None):
+    """What `smoke_commands` checks, without a POSIX shell: version, catalog, handshake."""
+    def call(*arguments, stdin=None):
+        return subprocess.run([str(executable), *arguments], input=stdin, capture_output=True,
+                              text=True, env=env, timeout=60)
+
+    result = call("--version")
+    expect(f"{label} reports its version",
+           result.returncode == 0 and result.stdout.strip() == f"estus {expected_version}",
+           result.stdout + result.stderr)
+    result = call("catalog", "list")
+    expect(f"{label} finds its catalog", result.returncode == 0 and "Catalog" in result.stdout,
+           result.stdout + result.stderr)
+    result = call("--workstation", stdin=HANDSHAKE + "\n")
+    expect(f"{label} answers an MCP handshake",
+           f'"serverInfo":{{"name":"estus","version":"{expected_version}"' in result.stdout,
+           result.stdout + result.stderr)
+
+
+def windows_processes(executable):
+    """IDs of the running processes started from `executable`."""
+    query = ("Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq "
+             f"'{executable}' }} | ForEach-Object {{ $_.ProcessId }}")
+    result = subprocess.run(["powershell", "-NoProfile", "-Command", query],
+                            capture_output=True, text=True, check=True)
+    return [int(pid) for pid in result.stdout.split()]
+
+
+def check_windows_launcher(launcher, binary, label):
+    """The wheel's launcher passes on estus.exe's exit status, and estus.exe never outlives it.
+
+    Killing the console-script wrapper takes Python with it, but Python's own
+    children break away from the wrapper's job; only the launcher's job ends them.
+    """
+    direct = subprocess.run([str(binary), "--no-such-option"], capture_output=True)
+    launched = subprocess.run([str(launcher), "--no-such-option"], capture_output=True)
+    expect(f"{label} passes on estus.exe's exit status",
+           direct.returncode != 0 and launched.returncode == direct.returncode,
+           f"estus.exe: {direct.returncode}, launcher: {launched.returncode}")
+    process = subprocess.Popen([str(launcher), "--workstation"], stdin=subprocess.PIPE,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        deadline = time.monotonic() + 30
+        while not windows_processes(binary):
+            if time.monotonic() > deadline:
+                expect(f"{label} starts estus.exe", False)
+            time.sleep(0.5)
+        process.kill()
+        process.wait()
+        deadline = time.monotonic() + 15
+        left = windows_processes(binary)
+        while left and time.monotonic() < deadline:
+            time.sleep(0.5)
+            left = windows_processes(binary)
+        expect(f"{label}: estus.exe exits when its launcher is killed", not left, f"still running: {left}")
+    finally:
+        process.stdin.close()
+        for pid in windows_processes(binary):
+            subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
+
+
+def smoke_windows(dist, expected_version):
+    for target in WINDOWS_TARGETS:
+        archive = dist / archive_name(target)
+        if not archive.exists():
+            fail(f"missing {archive.name}")
+        with tempfile.TemporaryDirectory() as scratch:
+            with zipfile.ZipFile(archive) as contents:
+                contents.extractall(scratch)
+            binary = Path(scratch) / f"estus-{target}" / "bin" / "estus.exe"
+            env = {k: v for k, v in os.environ.items() if k != "ESTUS_CATALOG_ROOT"}
+            smoke_invocation(binary, expected_version, archive.name, env)
+    wheels = sorted(dist.glob("estus-*win_amd64.whl"))
+    if not wheels:
+        fail(f"no win_amd64 wheel in {dist}")
+    require_tool("uv")
+    for wheel in wheels:
+        # uv and pip write different console-script wrappers; test both.
+        for installer in ("uv", "pip"):
+            with tempfile.TemporaryDirectory() as scratch:
+                venv = Path(scratch) / "v"
+                python = venv / "Scripts" / "python.exe"
+                if installer == "uv":
+                    run(["uv", "venv", "-q", venv])
+                    run(["uv", "pip", "install", "-q", "--python", python, wheel])
+                else:
+                    run([sys.executable, "-m", "venv", venv])
+                    run([python, "-m", "pip", "install", "-q", "--disable-pip-version-check", wheel])
+                label = f"{wheel.name} installed by {installer}"
+                launcher = venv / "Scripts" / "estus.exe"
+                smoke_invocation(launcher, expected_version, label)
+                # Resolved: the temporary directory may be a short 8.3 path.
+                binary = (venv / "Lib" / "site-packages" / "estus" / "_bin" / "estus.exe").resolve()
+                check_windows_launcher(launcher, binary, label)
+
+
 def cmd_smoke(args):
     dist = Path(args.dist).resolve()
-    mode = args.mode or ("native" if sys.platform == "darwin" else "docker")
+    mode = args.mode or ("native" if sys.platform in ("darwin", "win32") else "docker")
     expected = version()
     log(f"smoke testing {dist} ({mode}) for version {expected}")
     if mode == "docker":
         require_tool("docker")
         smoke_docker(dist, expected)
+    elif sys.platform == "win32":
+        smoke_windows(dist, expected)
     else:
         smoke_native(dist, expected)
     log("smoke tests passed")
@@ -742,8 +960,8 @@ def main():
         p = sub.add_parser(name)
         p.add_argument("--out", default=str(ROOT / "dist" / "release"))
         p.add_argument("--target", action="append", help="repeatable; default: every target for this host")
-        if name == "binaries":
-            p.add_argument("--target-dir", help="cargo target directory (default: a temporary one)")
+        # Pass the same directory to both to build each target once.
+        p.add_argument("--target-dir", help="cargo target directory (default: a temporary one)")
         p.set_defaults(func=handler)
     p = sub.add_parser("sdist")
     p.add_argument("--out", default=str(ROOT / "dist" / "release"))

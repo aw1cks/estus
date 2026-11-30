@@ -27,6 +27,7 @@
       uploadArtifact = "actions/upload-artifact@50769540e7f4bd5e21e526ee35c689e35e0d6874"; # v4.4.0
       installAction = "taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83"; # v2.90.11
       setupWsl = "Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4"; # v7.2.0
+      setupUv = "astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d"; # v10.4.0
       cachePrefix = "nix-\${{ runner.os }}-\${{ runner.arch }}-";
       # Must not start with cachePrefix: SSH baseline restores, and purges, any key
       # with that prefix, and would otherwise pick up the release toolchain store.
@@ -66,6 +67,7 @@
         "x86_64-unknown-linux-musl"
         "aarch64-unknown-linux-musl"
         "aarch64-apple-darwin"
+        "x86_64-pc-windows-msvc"
       ];
       # A fork's token can't write security events, and fork PRs must not get one.
       sameRepository = "github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository";
@@ -141,6 +143,34 @@
       };
       windowsRust = pkgs.rustc.version;
       windowsMsrv = (lib.importTOML ../Cargo.toml).package.rust-version;
+      # Windows jobs run without Nix, so the versions the release dev shell pins
+      # are installed by hand.
+      windowsRustInstall = {
+        name = "Install Rust ${windowsRust}";
+        run = "rustup toolchain install ${windowsRust} --profile minimal";
+      };
+      windowsUvInstall = {
+        name = "Install uv ${pkgs.uv.version}";
+        uses = setupUv;
+        "with" = {
+          version = pkgs.uv.version;
+          # Release jobs never restore a cache; see nixInstall.
+          enable-cache = false;
+        };
+      };
+      # A Debian WSL2 distribution with sshd and Python: the Linux target that
+      # scripts/windows-e2e.sh starts for tests/windows_e2e.rs.
+      wslTargetInstall = {
+        name = "Install the WSL2 target";
+        uses = setupWsl;
+        "with" = {
+          distribution = "Debian-13";
+          wsl-version = 2;
+          set-as-default = true;
+          use-cache = false;
+          additional-packages = "openssh-server python3";
+        };
+      };
       # Coverage and the JUnit report of one test run to Codecov, under `flag`.
       # The runs report failing tests instead of failing, so their results reach
       # Codecov; failOnJunit fails the job afterwards.
@@ -374,21 +404,8 @@
                 uses = checkout;
                 "with".persist-credentials = false;
               }
-              {
-                name = "Install the WSL2 target";
-                uses = setupWsl;
-                "with" = {
-                  distribution = "Debian-13";
-                  wsl-version = 2;
-                  set-as-default = true;
-                  use-cache = false;
-                  additional-packages = "openssh-server python3";
-                };
-              }
-              {
-                name = "Install Rust ${windowsRust}";
-                run = "rustup toolchain install ${windowsRust} --profile minimal";
-              }
+              wslTargetInstall
+              windowsRustInstall
               {
                 name = "Build the suite";
                 run = "cargo +${windowsRust} test --locked --test windows_e2e --no-run";
@@ -595,6 +612,10 @@
               "Cargo.toml"
               "Cargo.lock"
               ".github/workflows/release*.yml"
+              # The wheel's launcher, and the suite the Windows smoke test runs.
+              "python/**"
+              "tests/windows_e2e.rs"
+              "scripts/windows-e2e.sh"
             ];
             workflow_dispatch = { };
             workflow_call = { };
@@ -736,10 +757,85 @@
                 (warnMacosPr prCheck)
               ];
             };
+            # No Nix on Windows: the job installs the release shell's rustc and
+            # uv versions itself, and restores no cache, like every release build.
+            build-windows = {
+              name = "Build Windows binary and wheel";
+              runs-on = "windows-2025";
+              timeout-minutes = 45;
+              permissions.contents = "read";
+              defaults.run.shell = "bash";
+              env.RUSTUP_TOOLCHAIN = windowsRust;
+              steps = [
+                {
+                  uses = checkout;
+                  "with".persist-credentials = false;
+                }
+                windowsRustInstall
+                windowsUvInstall
+                {
+                  name = "Build binary";
+                  run = "python scripts/release.py binaries --out dist --target-dir target/windows-release";
+                }
+                {
+                  # The same target directory: the wheel reuses the binary's build.
+                  name = "Build wheel";
+                  run = "python scripts/release.py wheels --out dist --target-dir target/windows-release";
+                }
+                {
+                  uses = uploadArtifact;
+                  "with" = {
+                    name = "release-windows";
+                    path = "dist";
+                    if-no-files-found = "error";
+                    retention-days = 14;
+                  };
+                }
+              ];
+            };
+            smoke-windows = {
+              name = "Smoke test Windows";
+              needs = "build-windows";
+              runs-on = "windows-2025";
+              timeout-minutes = 45;
+              permissions.contents = "read";
+              defaults.run.shell = "bash";
+              env.RUSTUP_TOOLCHAIN = windowsRust;
+              steps = [
+                {
+                  uses = checkout;
+                  "with".persist-credentials = false;
+                }
+                {
+                  uses = downloadArtifact;
+                  "with" = {
+                    name = "release-windows";
+                    path = "dist";
+                  };
+                }
+                windowsUvInstall
+                {
+                  # Both console-script wrappers, uv's and pip's, and that
+                  # estus.exe exits when its launcher is killed.
+                  name = "Install and run the artifacts";
+                  run = "python scripts/release.py smoke dist";
+                }
+                wslTargetInstall
+                windowsRustInstall
+                {
+                  name = "Run the Windows end-to-end suite against the release binary";
+                  run = ''
+                    python -m zipfile -e dist/estus-x86_64-pc-windows-msvc.zip release
+                    ESTUS_E2E_ESTUS="$(cygpath -w "$PWD/release/estus-x86_64-pc-windows-msvc/bin/estus.exe")" \
+                      bash scripts/windows-e2e.sh cargo test --locked --test windows_e2e -- --ignored --test-threads=1
+                  '';
+                }
+              ];
+            };
             # Only for this workflow's own runs. When publish.yml calls it, the
             # caller's retry job covers the whole run.
             retry = retryDispatch {
-              needs = [ "build-linux" "build-macos" "smoke-linux" "smoke-macos" ];
+              needs = [ "build-linux" "build-macos" "build-windows" "smoke-linux" "smoke-macos" "smoke-windows" ];
               condition = "github.workflow == 'Release artifacts'";
             };
           };

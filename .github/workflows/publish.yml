@@ -79,7 +79,7 @@ jobs:
       with:
         subject-path: dist/*
     - name: List the files each SBOM describes
-      run: python3 scripts/release.py sbom-subjects dist --out sbom-subjects --expect x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-unknown-linux-musl aarch64-unknown-linux-musl aarch64-apple-darwin
+      run: python3 scripts/release.py sbom-subjects dist --out sbom-subjects --expect x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-unknown-linux-musl aarch64-unknown-linux-musl aarch64-apple-darwin x86_64-pc-windows-msvc
     - name: Attest the x86_64-unknown-linux-gnu SBOM
       uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
       with:
@@ -105,6 +105,11 @@ jobs:
       with:
         sbom-path: dist/estus-aarch64-apple-darwin.cdx.json
         subject-checksums: sbom-subjects/aarch64-apple-darwin.sha256
+    - name: Attest the x86_64-pc-windows-msvc SBOM
+      uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+      with:
+        sbom-path: dist/estus-x86_64-pc-windows-msvc.cdx.json
+        subject-checksums: sbom-subjects/x86_64-pc-windows-msvc.sha256
     - env:
         GH_REPO: ${{ github.repository }}
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

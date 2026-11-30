@@ -2,8 +2,19 @@
 
 Estus builds and runs natively on Windows with the `ssh.exe` that ships with
 Windows (OpenSSH 7.8 or later) or any newer OpenSSH for Windows on `PATH`.
-Targets are still Linux. There are no prebuilt Windows binaries or wheels yet;
-install with `cargo install estus-mcp --locked`, then `estus catalog install`.
+Targets are still Linux. Releases include an x64 wheel and an x64 zip; both
+bring their own C runtime, so the Visual C++ redistributable is not needed.
+
+```powershell
+uv tool install estus    # or: pipx install estus
+estus --version
+```
+
+Or download `estus-x86_64-pc-windows-msvc.zip` from a
+[release](https://github.com/aw1cks/estus/releases), extract it anywhere and
+run `estus-x86_64-pc-windows-msvc\bin\estus.exe`; it finds the catalog next to
+itself. The binaries are not code-signed. `cargo install estus-mcp --locked`,
+then `estus catalog install`, also works.
 
 Most behavior matches Linux and macOS. The differences:
 
@@ -16,3 +27,5 @@ Most behavior matches Linux and macOS. The differences:
 | Controller scripts | Enabling a `controller_script` tool makes the config fail to load. |
 | `[quarantine].state_dir` | Estus does not check NTFS ownership or ACLs; see [Persistent quarantine](configuration.md#persistent-quarantine-quarantine). |
 | Agent | `ssh_auth_sock` names an agent pipe such as `\\.\pipe\openssh-ssh-agent`. |
+| Wheel launcher | The `estus.exe` the wheel installs is Python's wrapper, which starts the real `estus.exe` as a child with the same standard handles and exits with its status. Ending the wrapper ends Estus, so a process list shows both. |
+| Ansible bundles | Build them on Linux, macOS or WSL: Ansible does not support Windows as a control node, so `estus bundle build` cannot run here. Estus on Windows uses a bundle built elsewhere like any other. |

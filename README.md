@@ -131,8 +131,8 @@ tool](docs/ansible-tools.md) for the full example.
 
 ## Install
 
-**pip or uv.** Prebuilt wheels for Linux (x86_64 and aarch64, glibc or musl) and
-macOS (Apple silicon), for Python 3.8 and later:
+**pip or uv.** Prebuilt wheels for Linux (x86_64 and aarch64, glibc or musl),
+macOS (Apple silicon) and Windows (x64), for Python 3.8 and later:
 
 ```sh
 uv tool install estus    # or: pipx install estus
@@ -140,7 +140,8 @@ estus --version
 ```
 
 **Prebuilt binary.** Each [release](https://github.com/aw1cks/estus/releases) has
-a tarball per platform. Use `-gnu` on glibc 2.34 or later (RHEL 9, Ubuntu 22.04,
+an archive per platform: a zip for Windows ([Running on Windows](docs/windows.md)),
+a tarball elsewhere. Use `-gnu` on glibc 2.34 or later (RHEL 9, Ubuntu 22.04,
 Debian 12) and `-musl`, a static build, on anything older or on Alpine:
 
 ```sh
@@ -148,7 +149,7 @@ curl -fsSL https://github.com/aw1cks/estus/releases/latest/download/estus-x86_64
 ./estus-x86_64-unknown-linux-gnu/bin/estus --version
 ```
 
-The tarball carries the tool catalog, and Estus finds it next to the binary.
+The archive carries the tool catalog, and Estus finds it next to the binary.
 
 **Cargo.** Needs Rust 1.88+. The crate is `estus-mcp`; it installs the `estus`
 command. The catalog is built into the binary, so write it to disk once, next to

@@ -2,7 +2,8 @@
 //! against a Linux target. CI provides the target in WSL2 with
 //! scripts/windows-e2e.sh, which sets ESTUS_E2E_SSH_CONFIG to an OpenSSH
 //! config defining `estus-target` (reachable, user `estus`) and
-//! `estus-refused` (nothing listening).
+//! `estus-refused` (nothing listening). ESTUS_E2E_ESTUS names another
+//! estus.exe to test, such as a release build; unset, it is this build's.
 #![cfg(windows)]
 
 use std::{
@@ -26,7 +27,9 @@ const SSH: &str = r"C:\Windows\System32\OpenSSH\ssh.exe";
 const CLEANUP: Duration = Duration::from_secs(10);
 
 fn estus() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_estus"));
+    let executable = std::env::var_os("ESTUS_E2E_ESTUS")
+        .map_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_estus")), PathBuf::from);
+    let mut command = Command::new(executable);
     for (name, _) in std::env::vars_os() {
         if name.to_string_lossy().starts_with("ESTUS_") {
             command.env_remove(name);
