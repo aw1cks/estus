@@ -456,7 +456,9 @@ impl Binding {
         fs::set_permissions(&workspace, fs::Permissions::from_mode(0o700))?;
         let mut site: toml::Value = toml::from_str(&fs::read_to_string(base)?)?;
         site["mode"] = "headless".into();
-        site["capabilities"] = toml::Value::try_from(json!({"named":true}))?;
+        site["capabilities"] = toml::Value::try_from(
+            json!({"named": true, "sudo": authority.starts_with("automation:")}),
+        )?;
         let site_table = site.as_table_mut().context("site table")?;
         site_table.insert(
             "selection".into(),
@@ -589,7 +591,9 @@ impl Binding {
         site.insert("mode".into(), "headless".into());
         site.insert(
             "capabilities".into(),
-            toml::Value::try_from(json!({"named":true}))?,
+            toml::Value::try_from(
+                json!({"named": true, "sudo": authority.starts_with("automation:")}),
+            )?,
         );
         site.insert(
             "selection".into(),

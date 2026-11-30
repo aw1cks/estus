@@ -301,7 +301,7 @@ impl Config {
                             )
                         })??;
                     }
-                } else if self.mode != Mode::Workstation || !self.capabilities.sudo {
+                } else if self.mode != Mode::Workstation {
                     return Err(invalid("tools", "automation authority is not configured"));
                 }
             }
@@ -356,7 +356,7 @@ impl Config {
                                 })??;
                             }
                             authority.bundle.clone()
-                        } else if self.mode == Mode::Workstation && self.capabilities.sudo {
+                        } else if self.mode == Mode::Workstation {
                             None
                         } else {
                             return Err(invalid("tools", "automation authority is not configured"));
@@ -556,9 +556,6 @@ impl Config {
             let workstation_become = match binding.automation_authority() {
                 Some(AutomationAuthority::Ordinary) => None,
                 Some(AutomationAuthority::Named(name)) => {
-                    if !self.capabilities.sudo {
-                        return Err(denied());
-                    }
                     if let Some(authority) = self.automation.authorities.get(name) {
                         let mapped = authority.targets.get(host).ok_or_else(denied)?;
                         return Ok(ResolvedAutomation {
@@ -585,7 +582,7 @@ impl Config {
                                 programs: None
                             } if users.iter().any(|u| u == "root")
                         );
-                    if !self.capabilities.sudo || !(target_allows || policy_allows) {
+                    if !(target_allows || policy_allows) {
                         return Err(denied());
                     }
                     Some(&*WORKSTATION_SUDO)
@@ -702,10 +699,18 @@ impl Config {
             })
     }
 
+    /// The one exposure and dispatch gate for a named tool. A named automation
+    /// authority elevates through its fixed `become`, so it is also bound by the
+    /// global `sudo` capability, on fixed and dynamic targets alike.
     pub(crate) fn binding_enabled(&self, id: BindingId) -> bool {
         self.capabilities.permits_bindings()
             && self.bindings.get(id).is_some_and(|binding| {
                 binding.enabled()
+                    && (self.capabilities.sudo
+                        || !matches!(
+                            binding.automation_authority(),
+                            Some(AutomationAuthority::Named(_))
+                        ))
                     && (binding.automation_authority().is_none()
                         || (binding.has_dynamic_targets()
                             && self.mode == Mode::Workstation
@@ -727,9 +732,7 @@ impl Config {
         let Some(targets) = &self.targets else {
             return match binding.automation_authority() {
                 Some(AutomationAuthority::Ordinary) => true,
-                Some(AutomationAuthority::Named(_)) => {
-                    self.capabilities.sudo && self.policy.has_open_sudo_route()
-                }
+                Some(AutomationAuthority::Named(_)) => self.policy.has_open_sudo_route(),
                 None => false,
             };
         };
@@ -750,9 +753,8 @@ impl Config {
                             .authorities
                             .get(name)
                             .is_some_and(|authority| authority.targets.contains_key(host_name))
-                            || (self.capabilities.sudo
-                                && (target.permits_workstation_sudo()
-                                    || effective.permits_open_sudo()))
+                            || target.permits_workstation_sudo()
+                            || effective.permits_open_sudo()
                     }
                     None => false,
                 }
@@ -1257,6 +1259,35 @@ mod tests {
             assert!(!discovery.contains("private-authority"));
             assert!(!discovery.contains("/selected/"));
         }
+    }
+
+    #[tokio::test]
+    async fn global_sudo_capability_gates_fixed_named_authorities() {
+        // `actions-only` keeps named tools but turns the global sudo switch off;
+        // the `baseline` target adds no restriction of its own.
+        let mut config =
+            load_text(&named_authority_text("actions-only", "baseline", true), &[]).unwrap();
+        assert!(!config.binding_enabled(BindingId(0)));
+        assert_eq!(
+            config
+                .automation_target(BindingId(0), "server")
+                .err()
+                .unwrap()
+                .code(),
+            ErrorCode::PolicyDenied
+        );
+        assert!(
+            !config
+                .activate_automation(&tokio_util::sync::CancellationToken::new())
+                .await
+                .unwrap()
+        );
+        // The ordinary authority does not elevate, so the switch leaves it alone.
+        let config = load_text(&automation_text("actions-only", "baseline", true), &[]).unwrap();
+        assert!(config.binding_enabled(BindingId(0)));
+        let config = load_text(&named_authority_text("baseline", "baseline", true), &[]).unwrap();
+        assert!(config.binding_enabled(BindingId(0)));
+        assert!(config.automation_target(BindingId(0), "server").is_ok());
     }
 
     #[tokio::test]
