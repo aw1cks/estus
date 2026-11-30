@@ -31,9 +31,11 @@ A tag that release-please creates with the workflow's `GITHUB_TOKEN` does not st
 | Linux binary, glibc | `estus-{x86_64,aarch64}-unknown-linux-gnu.tar.gz` | glibc 2.34 or later: RHEL 9, Ubuntu 22.04, Debian 12 |
 | Linux binary, static | `estus-{x86_64,aarch64}-unknown-linux-musl.tar.gz` | Any Linux, including Alpine and older glibc systems |
 | macOS binary | `estus-aarch64-apple-darwin.tar.gz` | Apple silicon |
+| Windows binary | `estus-x86_64-pc-windows-msvc.zip` | Windows 10 or later, x64 |
 | Wheel, glibc | `estus-<version>-py3-none-manylinux_2_34_<arch>.whl` | glibc 2.34 or later |
 | Wheel, static | `estus-<version>-py3-none-manylinux2014_<arch>.musllinux_1_2_<arch>.whl` | Alpine, and glibc systems older than 2.34 |
 | Wheel, macOS | `estus-<version>-py3-none-macosx_11_0_arm64.whl` | Apple silicon |
+| Wheel, Windows | `estus-<version>-py3-none-win_amd64.whl` | Windows 10 or later, x64 |
 | Source distribution | `estus-<version>.tar.gz` | Building from source |
 | Crate | `estus-mcp` on crates.io | `cargo install estus-mcp` installs the `estus` command |
 | SBOMs | `estus-<target>.cdx.json` | CycloneDX 1.5: the crates compiled into that target's binary, from `Cargo.lock` |
@@ -49,7 +51,9 @@ gh attestation verify estus-x86_64-unknown-linux-musl.tar.gz --repo aw1cks/estus
 
 The wheels and sdist on PyPI also carry PyPI's own attestations ([PEP 740](https://peps.python.org/pep-0740/)), which trusted publishing adds. `release.py sbom` writes the SBOMs in the Release artifacts run, so pull requests that touch the release check them too.
 
-Each binary tarball unpacks to `estus-<target>/bin/estus` with the catalog at `estus-<target>/share/estus/catalog`. Estus looks for the catalog next to the binary, so an extracted tarball works with no install step. The tarball names carry no version, so `releases/latest/download/<name>` is a stable URL.
+Each binary tarball unpacks to `estus-<target>/bin/estus` with the catalog at `estus-<target>/share/estus/catalog`. The Windows zip has the same layout with `bin/estus.exe`. Estus looks for the catalog next to the binary, so an extracted archive works with no install step. The archive names carry no version, so `releases/latest/download/<name>` is a stable URL.
+
+Windows builds natively on a `windows-2025` runner with MSVC and a static C runtime (`+crt-static`), so neither artifact needs the Visual C++ redistributable; `binaries` and `wheels` fail if the executable imports it. Nix does not run on Windows, so that job installs the release shell's Rust and uv versions with rustup and `setup-uv` instead. The Windows artifacts are not code-signed.
 
 The static wheel holds the static musl binary, which depends on no libc. That is why it can claim both musl and the oldest glibc baseline. pip picks the glibc wheel wherever it installs, and falls back to the static one elsewhere, so a user on RHEL 8 or Ubuntu 20.04 still gets a wheel instead of a source build. Estus makes no name-service calls of its own (`ssh` is a separate process), so the two builds behave the same.
 
@@ -86,7 +90,7 @@ The workflows can't do these for you.
 
 ## Check a build without releasing
 
-Everything the release does to build and test an artifact is a command in `scripts/release.py`, run inside the release dev shell so the Rust and zig versions are the pinned ones:
+Everything the release does to build and test an artifact is a command in `scripts/release.py`, run inside the release dev shell so the Rust and zig versions are the pinned ones. Windows has no Nix: run the same commands as `python scripts/release.py …`, with that Rust version selected through `RUSTUP_TOOLCHAIN` and uv on `PATH`.
 
 ```sh
 nix develop .#release -c python3 scripts/release.py binaries --out dist/release
@@ -97,12 +101,14 @@ nix develop .#release -c python3 scripts/release.py smoke dist/release
 
 | Command | What it proves |
 | --- | --- |
-| `binaries` | Builds each target, then checks it: a glibc binary needs no symbol newer than `GLIBC_2.34`, a musl binary is fully static, and a macOS binary links only system libraries. |
+| `binaries` | Builds each target, then checks it: a glibc binary needs no symbol newer than `GLIBC_2.34`, a musl binary is fully static, a macOS binary links only system libraries, and a Windows binary is an x64 console program that imports no C runtime DLL. |
 | `wheels` | Builds each wheel and runs the same checks on the binary inside it. |
 | `sdist` | Builds the source distribution. |
-| `smoke` | Installs each artifact in a container of the system it targets (AlmaLinux 9, Ubuntu 20.04, Alpine, or macOS itself), then checks the version, the bundled catalog and a real MCP handshake. It also confirms that pip refuses the glibc wheel on a system below the floor. |
+| `smoke` | Installs each artifact in a container of the system it targets (AlmaLinux 9, Ubuntu 20.04, Alpine, or macOS or Windows itself), then checks the version, the bundled catalog and a real MCP handshake. It also confirms that pip refuses the glibc wheel on a system below the floor. On Windows it installs the wheel with both uv and pip, whose console-script wrappers differ, and checks that the launcher passes on Estus's exit status and that `estus.exe` exits when its launcher is killed. |
 
-By default each command builds the targets for the machine it runs on: all four Linux targets on Linux, and the macOS target on macOS. Pass `--target <triple>` (repeatable) to build others. Linux targets cross-build from any host, so on a Mac, `--target x86_64-unknown-linux-gnu` works. `smoke` uses Docker for Linux artifacts and tests only those matching your machine's architecture; on macOS it tests the macOS artifacts natively unless you pass `--mode docker`.
+By default each command builds the targets for the machine it runs on: all four Linux targets on Linux, the macOS target on macOS and the Windows target on Windows. Pass `--target <triple>` (repeatable) to build others. Linux targets cross-build from any host, so on a Mac, `--target x86_64-unknown-linux-gnu` works. `smoke` uses Docker for Linux artifacts and tests only those matching your machine's architecture; on macOS and Windows it tests that system's artifacts natively unless you pass `--mode docker`. Give `binaries` and `wheels` the same `--target-dir` to compile each target once.
+
+The Windows smoke job also runs the [Windows end-to-end suite](testing.md#run-the-windows-suite) against the released `estus.exe`, through Windows' own `ssh.exe` to a Linux target in WSL2.
 
 The **Release artifacts** workflow runs the same commands. It runs on pull requests that touch the release files, on demand from the Actions tab, and on the release pull request itself. Use it to find a broken build before the day you need it.
 

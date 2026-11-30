@@ -88,14 +88,48 @@ jobs:
       name: Report advisory macOS failure
       run: echo "::warning::The macOS PR check failed. See the failed step above."
     timeout-minutes: 45
+  build-windows:
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUSTUP_TOOLCHAIN: 1.99.0
+    name: Build Windows binary and wheel
+    permissions:
+      contents: read
+    runs-on: windows-2025
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - name: Install Rust 1.99.0
+      run: rustup toolchain install 1.99.0 --profile minimal
+    - name: Install uv 0.13.5
+      uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      with:
+        enable-cache: false
+        version: 0.13.5
+    - name: Build binary
+      run: python scripts/release.py binaries --out dist --target-dir target/windows-release
+    - name: Build wheel
+      run: python scripts/release.py wheels --out dist --target-dir target/windows-release
+    - uses: actions/upload-artifact@50769540e7f4bd5e21e526ee35c689e35e0d6874 # v4.4.0
+      with:
+        if-no-files-found: error
+        name: release-windows
+        path: dist
+        retention-days: 14
+    timeout-minutes: 45
   retry:
     if: ${{ always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.workflow == 'Release artifacts' }}
     name: Request a retry of infrastructure failures
     needs:
     - build-linux
     - build-macos
+    - build-windows
     - smoke-linux
     - smoke-macos
+    - smoke-windows
     permissions:
       actions: write
     runs-on: ubuntu-26.04
@@ -169,6 +203,48 @@ jobs:
       name: Report advisory macOS failure
       run: echo "::warning::The macOS PR check failed. See the failed step above."
     timeout-minutes: 30
+  smoke-windows:
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUSTUP_TOOLCHAIN: 1.99.0
+    name: Smoke test Windows
+    needs: build-windows
+    permissions:
+      contents: read
+    runs-on: windows-2025
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: release-windows
+        path: dist
+    - name: Install uv 0.13.5
+      uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      with:
+        enable-cache: false
+        version: 0.13.5
+    - name: Install and run the artifacts
+      run: python scripts/release.py smoke dist
+    - name: Install the WSL2 target
+      uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0
+      with:
+        additional-packages: openssh-server python3
+        distribution: Debian-13
+        set-as-default: true
+        use-cache: false
+        wsl-version: 2
+    - name: Install Rust 1.99.0
+      run: rustup toolchain install 1.99.0 --profile minimal
+    - name: Run the Windows end-to-end suite against the release binary
+      run: |
+        python -m zipfile -e dist/estus-x86_64-pc-windows-msvc.zip release
+        ESTUS_E2E_ESTUS="$(cygpath -w "$PWD/release/estus-x86_64-pc-windows-msvc/bin/estus.exe")" \
+          bash scripts/windows-e2e.sh cargo test --locked --test windows_e2e -- --ignored --test-threads=1
+    timeout-minutes: 45
 name: Release artifacts
 'on':
   pull_request:
@@ -184,6 +260,9 @@ name: Release artifacts
     - Cargo.toml
     - Cargo.lock
     - .github/workflows/release*.yml
+    - python/**
+    - tests/windows_e2e.rs
+    - scripts/windows-e2e.sh
   workflow_call: {}
   workflow_dispatch: {}
 permissions:
