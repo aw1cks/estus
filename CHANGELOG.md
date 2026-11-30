@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.3.0](https://github.com/aw1cks/estus/compare/v0.2.1...v0.3.0) (2026-11-30)
+
+
+### Features
+
+* **release:** build, test and publish an x64 Windows zip and wheel ([bc743bd](https://github.com/aw1cks/estus/commit/bc743bde5f01a9b1db37a99f5ab21601ebee04ce))
+* **wheel:** run estus.exe as a child that dies with its launcher on Windows ([0f521ed](https://github.com/aw1cks/estus/commit/0f521ed4fc16741893a95928e4c88fb68b79be23))
+
+
+### Bug Fixes
+
+* **catalog:** point workstation payload tools at their real collector path ([c79b6e0](https://github.com/aw1cks/estus/commit/c79b6e0def3aa8743a36e3542ede572590f13718))
+
 ## [0.2.1](https://github.com/aw1cks/estus/compare/v0.2.0...v0.2.1) (2026-11-30)
 
 
