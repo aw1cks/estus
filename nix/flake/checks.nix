@@ -67,7 +67,7 @@
             if res.returncode != 0:
                 sys.exit(res.returncode)
         check("3.8", [src / "src/native_payload/bootstrap.py", src / "src/native_payload/prestate.py"])
-        check("3.8", [src / "python/estus/__init__.py"])
+        check("3.8", [src / "python/estus/__init__.py", src / "python/estus/_windows.py"])
         # setup.py only runs at build time, under the pinned setuptools.
         check("3.10", [src / "setup.py"])
         groups = {}
@@ -87,7 +87,7 @@
         if undefined:
             raise SystemExit("undefined names in collectors:\n" + "\n".join(undefined))
         import ast, re
-        guarded = [src / "src/native_payload/prestate.py", src / "python/estus/__init__.py", src / "setup.py"]
+        guarded = [src / "src/native_payload/prestate.py", src / "python/estus/__init__.py", src / "python/estus/_windows.py", src / "setup.py"]
         guarded.extend(sorted((src / "catalog/payloads").glob("*/collector.py")))
         binpath = re.compile(r"^(?:/(?:usr/)?s?bin/[^/:]+$)")
         for path in guarded:

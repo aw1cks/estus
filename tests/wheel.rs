@@ -1239,6 +1239,7 @@ async fn wheel_payload_matches_declared_baseline() -> Result<()> {
         }
         let allowed = member == payload_member
             || member == "estus/__init__.py"
+            || member == "estus/_windows.py"
             || member.starts_with("estus/_catalog/")
             || (member.starts_with("estus-") && member.contains(".dist-info/"));
         ensure!(allowed, "unexpected non-catalog wheel member: {member}");
