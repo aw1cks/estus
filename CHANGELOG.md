@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.1](https://github.com/aw1cks/estus/compare/v0.2.0...v0.2.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* **policy:** bind fixed named automation authorities to the global sudo capability ([d2827e6](https://github.com/aw1cks/estus/commit/d2827e64bc433036c3097e416dcd93f6e2676898))
+* **quarantine:** serialize clears with in-flight executions and each other ([cf5dbab](https://github.com/aw1cks/estus/commit/cf5dbab645100f46eba9ed2c20aef2e0e709c6bb))
+
 ## [0.2.0](https://github.com/aw1cks/estus/compare/v0.1.1...v0.2.0) (2026-11-28)
 
 
