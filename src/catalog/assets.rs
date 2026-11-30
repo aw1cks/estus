@@ -901,7 +901,8 @@ impl Catalog {
         }
         match &template.executor {
             Executor::AnsibleModule { .. } => Ok(WorkstationEntry::Module { definition }),
-            Executor::NativePayload { .. } => {
+            Executor::NativePayload { path } => {
+                self.localize_payload_source(table, path, name)?;
                 let payloads_dir = open_child_dir(&self.directory, Path::new("payloads"))?;
                 let tool_dir = open_child_dir(&payloads_dir, Path::new(name))?;
                 let source_bytes = bounded_read(
@@ -994,7 +995,8 @@ impl Catalog {
         def_table.remove("constraints");
         match &template.executor {
             Executor::AnsibleModule { .. } => Ok(WorkstationEntry::Module { definition }),
-            Executor::NativePayload { .. } => {
+            Executor::NativePayload { path } => {
+                self.localize_payload_source(def_table, path, name)?;
                 let payloads_dir = open_child_dir(&self.directory, Path::new("payloads"))?;
                 let tool_dir = open_child_dir(&payloads_dir, Path::new(name))?;
                 let source_bytes = bounded_read(
@@ -1015,6 +1017,29 @@ impl Catalog {
                 })
             }
         }
+    }
+
+    /// Point a workstation payload's `execution.source` at its collector in
+    /// this catalog. Its bytes are read here, so the path is never opened again,
+    /// but it is checked like any local path, and the definition's own source
+    /// is a POSIX placeholder that is not absolute on Windows.
+    fn localize_payload_source(
+        &self,
+        definition: &mut toml::Table,
+        path: &str,
+        tool: &str,
+    ) -> Result<(), CatalogError> {
+        let invalid = || CatalogError::InvalidDefinition {
+            tool: tool.to_owned(),
+        };
+        let source = self.root.join(path).join("collector.py");
+        let source = source.to_str().ok_or_else(invalid)?;
+        definition
+            .get_mut("execution")
+            .and_then(toml::Value::as_table_mut)
+            .ok_or_else(invalid)?
+            .insert("source".to_owned(), toml::Value::from(source));
+        Ok(())
     }
 
     pub fn copy_assets(&self, name: &str, destination: &Path) -> Result<(), CatalogError> {
