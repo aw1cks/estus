@@ -37,6 +37,9 @@ const READ_SLOTS: usize = 4;
 const MAX_DYNAMIC_GATES: usize = 256;
 const MAX_PERSISTED_RECORD_BYTES: usize = 4096;
 static PERSIST_NONCE: AtomicU64 = AtomicU64::new(1);
+/// Identifies each recorded uncertainty, so a clear only removes the one its
+/// acknowledgement covered. Restored records use 0; recordings start at 1.
+static QUARANTINE_EPOCH: AtomicU64 = AtomicU64::new(1);
 
 const KNOWN_EXECUTORS: &[&str] = &[
     "native_sftp",
@@ -102,6 +105,7 @@ struct QuarantineState {
     executor: &'static str,
     cause: QuarantineCause,
     persisted: bool,
+    epoch: u64,
 }
 
 pub(super) struct ClearedQuarantine {
@@ -187,6 +191,7 @@ fn read_record(file: impl Read, stem: &str) -> Result<(String, QuarantineState),
             executor,
             cause,
             persisted: true,
+            epoch: 0,
         },
     ))
 }
@@ -477,6 +482,7 @@ impl TargetGate {
             executor,
             cause,
             persisted: true,
+            epoch: QUARANTINE_EPOCH.fetch_add(1, Ordering::Relaxed),
         };
         self.flip_quarantine(state.clone(), host, &authority, executor, cause);
         let Some(persistence) = self.persistence.clone() else {
@@ -508,6 +514,7 @@ impl TargetGate {
             executor,
             cause,
             persisted: true,
+            epoch: QUARANTINE_EPOCH.fetch_add(1, Ordering::Relaxed),
         };
         self.flip_quarantine(state.clone(), host, &authority, executor, cause);
         let Some(persistence) = &self.persistence else {
@@ -522,19 +529,35 @@ impl TargetGate {
         }
     }
 
-    /// Removes the durable record before clearing the in-memory gate so the
+    /// Clears the uncertainty present when the acknowledgement arrived, and
+    /// only that one. Leases record uncertainty while still holding the gate,
+    /// so the exclusive guard drains admitted executions and serializes
+    /// concurrent clears; one that recorded a newer uncertainty meanwhile was
+    /// not covered by the acknowledgement and keeps the target quarantined.
+    /// The durable record is removed before the in-memory gate opens so the
     /// cleared reply is never returned before the record is unlinked.
     pub(super) async fn clear_quarantine(
         &self,
         host: &str,
+        deadline: Instant,
+        ct: &CancellationToken,
+        shutdown: &CancellationToken,
     ) -> Result<Option<ClearedQuarantine>, ToolError> {
-        let present = self
-            .quarantine
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_some();
-        if !present {
+        let Some(acknowledged) = self.quarantine_epoch() else {
             return Ok(None);
+        };
+        let _exclusive =
+            wait_for(deadline, ct, shutdown, Arc::clone(&self.rw).write_owned()).await?;
+        match self.quarantine_epoch() {
+            None => return Ok(None),
+            Some(current) if current != acknowledged => {
+                return Err(ToolError::new(
+                    ErrorCode::TargetQuarantined,
+                    "Target recorded a new uncertain mutation while the clear waited; inspect target state again before clearing",
+                    false,
+                ));
+            }
+            Some(_) => {}
         }
         if let Some(persistence) = self.persistence.clone() {
             let host_name = host.to_owned();
@@ -551,13 +574,20 @@ impl TargetGate {
             .quarantine
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-            .expect("checked quarantine is_some");
-        Ok(Some(ClearedQuarantine {
+            .take();
+        Ok(previous.map(|previous| ClearedQuarantine {
             authority: previous.authority,
             executor: previous.executor,
             cause: previous.cause.as_str(),
         }))
+    }
+
+    fn quarantine_epoch(&self) -> Option<u64> {
+        self.quarantine
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(|state| state.epoch)
     }
 
     fn flip_quarantine(
@@ -841,6 +871,9 @@ impl TargetAdmission {
     pub(super) async fn clear_quarantine(
         &self,
         host: &str,
+        deadline: Instant,
+        ct: &CancellationToken,
+        shutdown: &CancellationToken,
     ) -> Result<Option<ClearedQuarantine>, ToolError> {
         let Some(gate) = ({
             let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -848,7 +881,7 @@ impl TargetAdmission {
         }) else {
             return Ok(None);
         };
-        gate.clear_quarantine(host).await
+        gate.clear_quarantine(host, deadline, ct, shutdown).await
     }
 
     fn gate(&self, host: &str) -> Result<Arc<TargetGate>, ToolError> {
@@ -1316,14 +1349,24 @@ mod tests {
         // Unknown or non-quarantined targets return None.
         assert!(
             admission
-                .clear_quarantine("missing")
+                .clear_quarantine("missing", deadline, &ct, &shutdown)
                 .await
                 .unwrap()
                 .is_none()
         );
-        let cleared = admission.clear_quarantine("alpha").await.unwrap().unwrap();
+        let cleared = admission
+            .clear_quarantine("alpha", deadline, &ct, &shutdown)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(cleared.cause, "timeout");
-        assert!(admission.clear_quarantine("alpha").await.unwrap().is_none());
+        assert!(
+            admission
+                .clear_quarantine("alpha", deadline, &ct, &shutdown)
+                .await
+                .unwrap()
+                .is_none()
+        );
 
         // Multiplexed exec overlaps concurrently and quarantines on uncertain completion.
         let mut e1 = admission
@@ -1360,7 +1403,11 @@ mod tests {
                 .code(),
             ErrorCode::TargetQuarantined
         );
-        let cleared = admission.clear_quarantine("alpha").await.unwrap().unwrap();
+        let cleared = admission
+            .clear_quarantine("alpha", deadline, &ct, &shutdown)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(cleared.executor, "native_shell");
         assert_eq!(cleared.cause, "timeout");
 
@@ -1378,7 +1425,11 @@ mod tests {
             .err()
             .unwrap();
         assert_eq!(blocked.code(), ErrorCode::TargetQuarantined);
-        let cleared = admission.clear_quarantine("alpha").await.unwrap().unwrap();
+        let cleared = admission
+            .clear_quarantine("alpha", deadline, &ct, &shutdown)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(cleared.cause, "worker_lost");
     }
 
@@ -1497,7 +1548,11 @@ mod tests {
             .err()
             .unwrap();
         assert_eq!(blocked.code(), ErrorCode::TargetQuarantined);
-        let cleared = adm2.clear_quarantine("alpha").await.unwrap().unwrap();
+        let cleared = adm2
+            .clear_quarantine("alpha", deadline, &ct, &shutdown)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(cleared.executor, "native_sftp");
         assert_eq!(cleared.cause, "timeout");
         drop(adm2);
@@ -1505,6 +1560,129 @@ mod tests {
         let adm3 =
             TargetAdmission::new_with_persistence(hosts.iter(), false, Some(&state_dir)).unwrap();
         assert!(adm3.quarantine_info("alpha").is_none());
+    }
+
+    /// A quarantine state directory with the private mode persistence requires.
+    fn private_state_dir(parent: &tempfile::TempDir) -> std::path::PathBuf {
+        let dir = parent.path().join("quarantine");
+        std::fs::create_dir(&dir).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        dir
+    }
+
+    #[tokio::test]
+    async fn clear_drains_admitted_execs_and_keeps_uncertainty_recorded_meanwhile() {
+        let parent = tempfile::tempdir().unwrap();
+        let dir = private_state_dir(&parent);
+        let hosts = ["alpha".to_owned()];
+        let restart =
+            || TargetAdmission::new_with_persistence(hosts.iter(), false, Some(&dir)).unwrap();
+        let admission = restart();
+        let ct = CancellationToken::new();
+        let shutdown = CancellationToken::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut first = admission
+            .acquire(
+                "alpha",
+                AdmissionMode::MultiplexedExec,
+                deadline,
+                &ct,
+                &shutdown,
+            )
+            .await
+            .unwrap();
+        let mut second = admission
+            .acquire(
+                "alpha",
+                AdmissionMode::MultiplexedExec,
+                deadline,
+                &ct,
+                &shutdown,
+            )
+            .await
+            .unwrap();
+        first.mark_dispatched("alpha".into(), "ordinary".into(), "native_shell");
+        second.mark_dispatched("alpha".into(), "ordinary".into(), "native_argv");
+        first.finish(true, Some(ErrorCode::Timeout)).await;
+        drop(first);
+
+        // The acknowledgement covers the first uncertainty only; the clear
+        // waits for the execution that is still admitted.
+        let clear = admission.clear_quarantine("alpha", deadline, &ct, &shutdown);
+        tokio::pin!(clear);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut clear)
+                .await
+                .is_err()
+        );
+        second.finish(true, Some(ErrorCode::Timeout)).await;
+        drop(second);
+        assert_eq!(
+            clear.await.err().unwrap().code(),
+            ErrorCode::TargetQuarantined
+        );
+
+        // Neither the live gate nor the durable record lost the newer uncertainty.
+        assert_eq!(
+            admission
+                .acquire_write("alpha", deadline, &ct, &shutdown)
+                .await
+                .err()
+                .unwrap()
+                .code(),
+            ErrorCode::TargetQuarantined
+        );
+        assert_eq!(
+            restart()
+                .quarantine_info("alpha")
+                .map(|state| state.executor),
+            Some("native_argv")
+        );
+
+        // A fresh acknowledgement covers it.
+        let cleared = admission
+            .clear_quarantine("alpha", deadline, &ct, &shutdown)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(cleared.executor, "native_argv");
+        assert!(restart().quarantine_info("alpha").is_none());
+    }
+
+    #[tokio::test]
+    async fn concurrent_clears_settle_once_without_panicking() {
+        let parent = tempfile::tempdir().unwrap();
+        let dir = private_state_dir(&parent);
+        let hosts = ["alpha".to_owned()];
+        let admission =
+            TargetAdmission::new_with_persistence(hosts.iter(), false, Some(&dir)).unwrap();
+        let ct = CancellationToken::new();
+        let shutdown = CancellationToken::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut write = admission
+            .acquire_write("alpha", deadline, &ct, &shutdown)
+            .await
+            .unwrap();
+        write.mark_dispatched("alpha".into(), "ordinary".into(), "native_sftp");
+        write.finish(true, Some(ErrorCode::Timeout)).await;
+        drop(write);
+
+        let (left, right) = tokio::join!(
+            admission.clear_quarantine("alpha", deadline, &ct, &shutdown),
+            admission.clear_quarantine("alpha", deadline, &ct, &shutdown),
+        );
+        let cleared = [left.unwrap(), right.unwrap()];
+        assert_eq!(cleared.iter().flatten().count(), 1);
+        assert!(
+            admission
+                .acquire_write("alpha", deadline, &ct, &shutdown)
+                .await
+                .is_ok()
+        );
     }
 
     #[test]
@@ -1529,6 +1707,7 @@ mod tests {
             executor: "native_sftp",
             cause: QuarantineCause::WorkerLost,
             persisted: false,
+            epoch: 7,
         };
         let valid = record_payload("alpha", &state).unwrap();
         let (host, restored) = read_record(valid.as_slice(), &stem).unwrap();

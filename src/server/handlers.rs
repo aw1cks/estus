@@ -601,7 +601,12 @@ impl Estus {
             Err(error) => return reject(error),
         };
         let audit = Audit::start(metadata, started);
-        let cleared = match self.state.admission.clear_quarantine(&request.host).await {
+        let cleared = match self
+            .state
+            .admission
+            .clear_quarantine(&request.host, deadline, &context.ct, &self.state.shutdown)
+            .await
+        {
             Ok(cleared) => cleared,
             Err(error) => {
                 audit.finish(None, Some(&error));
