@@ -726,7 +726,7 @@ fn python_sources_pass_ast_and_dangerous_call_guard() {
             r#"
 import ast, pathlib, sys
 root = pathlib.Path(sys.argv[1])
-guarded = [root / "src/native_payload/prestate.py", root / "python/estus/__init__.py", root / "setup.py"]
+guarded = [root / "src/native_payload/prestate.py", root / "python/estus/__init__.py", root / "python/estus/_windows.py", root / "setup.py"]
 guarded.extend(sorted((root / "catalog/payloads").glob("*/collector.py")))
 for path in guarded:
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
