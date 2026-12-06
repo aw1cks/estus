@@ -11,7 +11,7 @@
         ".#dev-mcp"
       ],
       "cwd": ".",
-      "timeout": 300000
+      "timeout": 630000
     }
   }
 }
