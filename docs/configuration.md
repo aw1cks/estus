@@ -122,6 +122,14 @@ Have your configuration manager generate these files. The paths in the main
 file are relative to the directory containing `estus.toml`. Each directory
 entry may be a symlink to a regular file in the Nix store.
 
+With the [Home Manager module](clients.md#home-manager), put profiles, groups
+and targets in `programs.estus.settings` instead (`profiles`, `groups`,
+`targets`): Nix merges them across modules, and the build checks them. The
+module's build-time check sees only `estus.toml`, so it rejects a relative
+`profiles_dir`, `groups_dir` or `targets_dir` unless you set
+`programs.estus.validate = false`. An absolute directory in the Nix store works
+and is checked.
+
 `estus.toml`:
 
 ```toml
