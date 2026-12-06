@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.4.0](https://github.com/aw1cks/estus/compare/v0.3.0...v0.4.0) (2026-12-06)
+
+
+### Features
+
+* **cli:** add `estus config check` and validate every Home Manager config ([4fcaeb4](https://github.com/aw1cks/estus/commit/4fcaeb46d0d31c89076bd6814a6fcfb447adc325))
+* **nix:** default to Apple's ssh on macOS in the Home Manager module ([1f9933a](https://github.com/aw1cks/estus/commit/1f9933a85c55ba5338c5c824a778ad3da2969f02))
+* **nix:** expose the agent skills as programs.estus.skills ([4caf530](https://github.com/aw1cks/estus/commit/4caf530bce65bc67823e311976bc060b7b847a7b))
+* **nix:** reject relative drop-in directories the module can't validate ([c20239a](https://github.com/aw1cks/estus/commit/c20239af881aec461be9940d220fe92aaac2d69c))
+* **nix:** show the rejected estus.toml in the validation build log ([a0dbde2](https://github.com/aw1cks/estus/commit/a0dbde2c8f24ffa1fcc32c68f2266f657cdaf636))
+
+
+### Bug Fixes
+
+* **nix:** deduplicate homeModules.default on repeated import ([0b7d44d](https://github.com/aw1cks/estus/commit/0b7d44dca228c7079b64801be70a4b4ff8dd182b))
+
 ## [0.3.0](https://github.com/aw1cks/estus/compare/v0.2.1...v0.3.0) (2026-11-30)
 
 
