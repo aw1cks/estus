@@ -15,8 +15,10 @@
       url = "github:rustsec/advisory-db";
       flake = false;
     };
-    # For the Home Manager module's checks; it needs `programs.mcp` (26.05).
-    home-manager.url = "github:nix-community/home-manager";
+    # For the Home Manager module's checks, which need `programs.mcp` (26.05).
+    # A release branch matching flake.nix's nixpkgs; when nixpkgs moves to the
+    # next release, Home Manager's version-mismatch warning says to move this.
+    home-manager.url = "github:nix-community/home-manager/release-26.11";
   };
 
   outputs = _: { };

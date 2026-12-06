@@ -16,9 +16,6 @@ let
             username = "estus";
             inherit homeDirectory;
             stateVersion = "26.05";
-            # Home Manager and nixpkgs are locked independently; the module
-            # only needs `programs.mcp`, so a release mismatch doesn't matter.
-            enableNixpkgsReleaseCheck = false;
           };
           programs.estus = { enable = true; inherit settings; } // estus;
         }
