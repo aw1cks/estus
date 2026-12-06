@@ -930,15 +930,23 @@
         };
         # release-please keeps a release pull request up to date. When that is
         # merged it tags a draft release, and this workflow hands the tag to
-        # publish.yml. Nothing here builds or publishes.
+        # publish.yml. Nothing here builds or publishes. It runs once the SSH
+        # baseline suite has passed on a push to main, not on the push itself.
+        # It still reads main as it is then, which can be a newer commit than
+        # the one that passed; the release pull request's check and publish.yml
+        # each require their own commit to have passed.
         "release-please.yml" = {
           name = "Release Please";
           on = {
-            push.branches = [ "main" ];
+            workflow_run = {
+              workflows = [ "SSH baseline" ];
+              types = [ "completed" ];
+              branches = [ "main" ];
+            };
             workflow_dispatch = { };
           };
           permissions.contents = "read";
-          # Never run two at once, so two pushes cannot race over the release
+          # Never run two at once, so two runs cannot race over the release
           # pull request.
           concurrency = {
             group = "release";
@@ -946,6 +954,10 @@
           };
           jobs.release-please = {
             name = "Release pull request";
+            # Only a successful run for a push to this repository's main. The
+            # branch filter alone would also match a fork's branch named main.
+            # Nothing from the triggering run is checked out or downloaded.
+            "if" = "github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository)";
             runs-on = "ubuntu-26.04";
             timeout-minutes = 10;
             permissions = {
@@ -966,22 +978,21 @@
               {
                 # A pull request made with GITHUB_TOKEN triggers no workflows,
                 # whatever permissions the token has. A dispatch is the
-                # exception, so ask for the checks explicitly; they attach to
-                # the branch head, which is what the pull request shows.
-                name = "Run CI on the release pull request";
-                "if" = "steps.release.outputs.prs_created == 'true'";
+                # exception, so ask for the release check explicitly; it
+                # attaches to the branch head, which is what the pull request
+                # shows. Every time, not only when the branch changed: the
+                # check requires the branch's base to have passed the suite,
+                # and that may have just happened.
+                name = "Check the release pull request";
                 env = {
                   GH_TOKEN = "\${{ secrets.GITHUB_TOKEN }}";
                   GH_REPO = "\${{ github.repository }}";
-                  # Parsed in the shell: GitHub evaluates a step's env even when
-                  # an earlier step failed and this one will not run, and
-                  # fromJSON fails on the empty output that leaves.
-                  PR_JSON = "\${{ steps.release.outputs.pr }}";
                 };
                 run = ''
-                  branch=$(jq -r .headBranchName <<<"$PR_JSON")
-                  gh workflow run ssh-baseline.yml --ref "$branch"
-                  gh workflow run release-artifacts.yml --ref "$branch"
+                  gh pr list --state open --label "autorelease: pending" --json headRefName --jq '.[].headRefName' |
+                    while read -r branch; do
+                      gh workflow run ssh-baseline.yml --ref "$branch"
+                    done
                 '';
               }
               {
@@ -1025,11 +1036,14 @@
               name = "Check the release";
               runs-on = "ubuntu-26.04";
               timeout-minutes = 5;
-              # GitHub lists draft releases only to users with push access.
-              permissions.contents = "write";
+              permissions = {
+                # GitHub lists draft releases only to users with push access.
+                contents = "write";
+                actions = "read";
+              };
               steps = [
                 {
-                  name = "Require an unpublished release on a tag on main";
+                  name = "Require an unpublished release on a tag on main that passed the suite";
                   env = {
                     GH_TOKEN = "\${{ secrets.GITHUB_TOKEN }}";
                     GH_REPO = "\${{ github.repository }}";
@@ -1058,6 +1072,14 @@
                       identical|behind) ;;
                       *) echo "::error::$TAG is not on main."; exit 1 ;;
                     esac
+                    # The suite on main, for this commit. release-please.yml only
+                    # runs after a successful run, but not necessarily one for
+                    # the commit it tags.
+                    passed=$(gh api "repos/$GH_REPO/actions/workflows/ssh-baseline.yml/runs?head_sha=$SHA&event=push&status=success" --jq .total_count)
+                    if [ "$passed" -eq 0 ]; then
+                      echo "::error::$SHA has no successful SSH baseline run on main. Publish again once it has: gh workflow run publish.yml --ref $TAG"
+                      exit 1
+                    fi
                   '';
                 }
               ];

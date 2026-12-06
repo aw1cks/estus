@@ -9,3 +9,10 @@ rules:
       # runtime-filesystem substitution this audit guards against cannot happen.
       # Switch once actionlint accepts `$/`.
       - publish.yml
+  dangerous-triggers:
+    ignore:
+      # workflow_run starts release-please once SSH baseline has passed on main.
+      # The job runs only for a successful push run in this repository (a
+      # fork's branch named main would match the branch filter alone), and it
+      # never checks out or downloads anything from the triggering run.
+      - release-please.yml
