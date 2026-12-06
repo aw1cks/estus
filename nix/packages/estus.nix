@@ -29,7 +29,40 @@ let
     strictDeps = true;
     doCheck = true;
   };
-  defaultBuild = import ./rust-build.nix { inherit pkgs craneLib commonArgs; };
+  # Arguments for every buildDepsOnly, given after commonArgs. Cargo's
+  # dependency builds don't depend on the crate's own version, so keep that
+  # version out of the derivation too: a release commit then reuses the
+  # dependency build its parent cached. crane builds the dummy source from the
+  # parsed Cargo.toml, so dropping `package.version` there leaves Cargo's
+  # default, 0.0.0; the crate's own Cargo.lock entry gets the same version, and
+  # the lock is rewritten at evaluation time, without the source's context.
+  # The explicit vendor directory, pname and version stop crane from reading
+  # the dummy source at evaluation time; crane ignores `src` once given
+  # `dummySrc`.
+  depsArgs =
+    let
+      version = (builtins.fromTOML (builtins.readFile (sourceRoot + "/Cargo.toml"))).package.version;
+      entry = v: "name = \"estus-mcp\"\nversion = \"${v}\"\n";
+      lock = builtins.unsafeDiscardStringContext (builtins.readFile (sourceRoot + "/Cargo.lock"));
+      neutralLock = builtins.replaceStrings [ (entry version) ] [ (entry "0.0.0") ] lock;
+    in
+    assert pkgs.lib.assertMsg (neutralLock != lock) "Cargo.lock has no estus-mcp ${version} entry";
+    {
+      src = null;
+      pname = "estus-mcp";
+      version = "0";
+      cargoVendorDir = craneLib.vendorCargoDeps { inherit (commonArgs) src; };
+      dummySrc = craneLib.mkDummySrc {
+        src = pkgs.lib.cleanSourceWith {
+          inherit (commonArgs) src;
+          filter = path: _type: baseNameOf path != "Cargo.lock";
+        };
+        cargoLock = builtins.toFile "Cargo.lock" neutralLock;
+        cleanCargoTomlFilter = path:
+          path != [ "package" "version" ] && craneLib.filters.cargoTomlDefault path;
+      };
+    };
+  defaultBuild = import ./rust-build.nix { inherit pkgs craneLib commonArgs depsArgs; };
   automationRuntime = import ./automation-runtime.nix { inherit pkgs sourceRoot; };
   directModuleBundle = import ./direct-module-bundle.nix { inherit pkgs sourceRoot automationRuntime; };
   withAutomation = native: pkgs.runCommand "estus-automation-${native.version}" {
@@ -42,6 +75,6 @@ let
   '';
 in
 {
-  inherit craneLib commonArgs defaultBuild automationRuntime directModuleBundle;
+  inherit craneLib commonArgs depsArgs defaultBuild automationRuntime directModuleBundle;
   automation = withAutomation defaultBuild.package;
 }
