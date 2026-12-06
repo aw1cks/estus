@@ -162,7 +162,11 @@
               trap 'rm -rf -- "$runtime"' EXIT
               export XDG_RUNTIME_DIR="$runtime"
               nix run -L --no-update-lock-file .#ssh-native
+            '' + lib.optionalString (lib.hasPrefix "macos" r.runner) ''
+              # The Darwin build sandbox hides the process table, so `tests`
+              # skips these there; on Linux they ran in `tests`.
               nix run -L --no-update-lock-file .#controller-scripts
+            '' + ''
               nix run -L --no-update-lock-file .#doctor-acceptance
               nix run -L --no-update-lock-file .#progress-acceptance
               nix run -L --no-update-lock-file .#wheel-acceptance
@@ -1589,7 +1593,6 @@
         text = ''
           : "''${DOCKER_HOST:?set DOCKER_HOST to the Docker-compatible Unix socket}"
           export ESTUS_TEST_FIXTURE=${config.legacyPackages.ssh-fixture-image}
-          ${config.legacyPackages.ssh-acceptance}/bin/ssh-stdio
           exec ${config.legacyPackages.ssh-acceptance}/bin/ssh-baseline
         '';
       };
@@ -1603,7 +1606,7 @@
     {
       legacyPackages.github-workflows = generated;
       legacyPackages.ci-store-roots = {
-        baseline = storeRoots ([ estusBuild.cargoArtifacts vendor ] ++ flakeInputs);
+        baseline = storeRoots ([ estusBuild.cargoArtifacts estusBuild.testCargoArtifacts vendor ] ++ flakeInputs);
         lint = storeRoots ([ estusBuild.cargoArtifacts estusDev.msrvCheck.cargoArtifacts vendor ] ++ flakeInputs);
         coverage = storeRoots ([ config.legacyPackages.coverage.cargoArtifacts vendor ] ++ flakeInputs);
       };
@@ -1613,7 +1616,7 @@
       # Windows.
       legacyPackages.ci-checks =
         let
-          platformNames = [ "package" "ssh-acceptance-build" "wheel" "hm-module" "hm-module-validation" ]
+          platformNames = [ "package" "tests" "wheel" "hm-module" "hm-module-validation" ]
             ++ lib.optional pkgs.stdenv.hostPlatform.isDarwin "clippy";
         in
         {

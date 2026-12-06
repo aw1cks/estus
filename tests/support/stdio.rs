@@ -25,11 +25,7 @@ use tokio::time::timeout;
 /// The executable under test: the installed server in acceptance runs, the
 /// freshly built one otherwise.
 pub fn binary() -> std::ffi::OsString {
-    std::env::var_os("ESTUS_TEST_BINARY").unwrap_or_else(|| {
-        option_env!("ESTUS_TEST_BINARY")
-            .unwrap_or(env!("CARGO_BIN_EXE_estus"))
-            .into()
-    })
+    std::env::var_os("ESTUS_TEST_BINARY").unwrap_or_else(|| env!("CARGO_BIN_EXE_estus").into())
 }
 
 /// The catalog the tested server actually ships. A harness that installed the

@@ -56,9 +56,9 @@ Initialize MCP, then call `record_identity` with `{"host":"target"}`. The caller
 Build the `deployment-fixture-image` flake package for `aarch64-linux` or `x86_64-linux`. Its output contains `image.tar.gz`, `image-ref` and `image-id`. In `nix develop`, point `ESTUS_TEST_FIXTURE` at that output and set `DOCKER_HOST` to the explicit `unix:///…` endpoint of a dedicated Docker-compatible daemon you control. See [acceptance testing](development/acceptance.md) for fixture setup. You do not need host sudo.
 
 ```sh
-cargo test --test deployment_boundary -- --ignored --nocapture
+nix run .#workflow-files-acceptance
 ```
 
-The separated-account test runs the client probes and actual SSH transport as UID `1200`, the packaged Estus process as UID `1201`, and the fixed operation as UID `1202`. It checks denial of direct access to service credentials and the control socket, denial of forwarding and PTYs, rejection of generic exec and caller-supplied overrides, and the target-side UID file. It checks process and socket cleanup after EOF. Only fixture root performs setup and independent observation. The suite also tests configuration replacement with a dedicated chrooted SFTP identity. The fixture harness verifies the image and removes both owned containers for each run, including fixture credentials and state.
+The test probes the chrooted SFTP identity directly with the service credential: it cannot run commands or read outside its jail. It then replaces a file through MCP with digest checks. The fixture harness verifies the image and removes both owned containers for each run, including fixture credentials and state.
 
 This is evidence for the fixture's account and SSH authorization rules, not a production isolation claim or a qualification of container or OpenSSH sandboxing. The fixture omits OpenSSH's pre-authentication syscall sandbox because guest seccomp does not work under cross-CPU Docker emulation and the portable rlimit fallback is rejected there. It retains privilege separation, the real UID drops and the authorization checks. Do not carry that fixture exception into production.

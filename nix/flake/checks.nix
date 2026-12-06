@@ -2,7 +2,7 @@
 {
   perSystem = { pkgs, estusBuild, estusDev, ... }:
     let
-      inherit (estusBuild) package craneLib commonArgs cargoArtifacts acceptance;
+      inherit (estusBuild) package tests craneLib commonArgs cargoArtifacts;
       inherit (estusDev) msrvCheck wheel;
       sourceRoot = ../..;
       hmModule = import ../tests/hm-module.nix {
@@ -13,6 +13,7 @@
     in
     {
       checks.package = package;
+      checks.tests = tests;
       checks.hm-module = hmModule.hm-module;
       checks.hm-module-validation = hmModule.hm-module-validation;
       # The crate and every test target compile on the MSRV. Its own
@@ -138,7 +139,5 @@
         PY
         touch "$out"
       '';
-      # Compilation only: SSH listeners and containers stay outside sandboxes.
-      checks.ssh-acceptance-build = acceptance;
     };
 }

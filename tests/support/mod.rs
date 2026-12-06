@@ -148,9 +148,7 @@ pub fn find_program(name: &str) -> Result<PathBuf> {
 pub fn raw_server_command() -> Result<Command> {
     let binary = match std::env::var_os("ESTUS_TEST_BINARY") {
         Some(path) => executable(Path::new(&path))?,
-        None => executable(Path::new(
-            option_env!("ESTUS_TEST_BINARY").unwrap_or(env!("CARGO_BIN_EXE_estus")),
-        ))?,
+        None => executable(Path::new(env!("CARGO_BIN_EXE_estus")))?,
     };
     let mut command = Command::new(binary);
     for (name, _) in std::env::vars_os() {

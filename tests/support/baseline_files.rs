@@ -8,10 +8,11 @@ use tokio::{
     time::{Duration, sleep, timeout},
 };
 
-use crate::{
-    command_succeeded, fixture_fingerprints, isolated, observed_authentications,
-    observed_master_count, private_boundary, support,
+use super::{
+    command_succeeded, fixture_fingerprints, observed_authentications, observed_master_count,
+    private_boundary,
 };
+use crate::{isolated, support};
 
 const ROOT: &str = "/tmp/v03-files";
 const FILE_MARKER: &str = "V03_FILE_PAYLOAD_SECRET";

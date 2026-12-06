@@ -1,13 +1,20 @@
-{ pkgs, craneLib, commonArgs, depsArgs, cargoTestExtraArgs ? "" }:
+{ pkgs, craneLib, commonArgs, depsArgs }:
 let
   controllerTestPrograms = [ pkgs.bash pkgs.coreutils ]
     ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.procps ];
-  cargoArtifacts = craneLib.buildDepsOnly (commonArgs // depsArgs);
+  # The release dependency build serves the package and the lints. It keeps
+  # `cargo check --all-targets`, which Clippy reuses for the dev-dependencies,
+  # and skips the release build of them: the tests are built once, in the dev
+  # profile, below.
+  cargoArtifacts = craneLib.buildDepsOnly (commonArgs // depsArgs // {
+    doCheck = false;
+    cargoCheckExtraArgs = "--all-targets";
+  });
   package = craneLib.buildPackage (commonArgs // {
-    inherit cargoArtifacts cargoTestExtraArgs;
+    inherit cargoArtifacts;
+    # The tests run once, in `tests`, not again in a release build.
+    doCheck = false;
     nativeBuildInputs = [ pkgs.makeWrapper pkgs.jq ];
-    # Parser and shim tests use isolated stdlib Python, not Ansible.
-    nativeCheckInputs = controllerTestPrograms ++ [ pkgs.openssh pkgs.python314 ];
     postInstall = ''
       catalog="$out/share/estus/catalog"
       mkdir -p "$catalog/payloads"
@@ -78,9 +85,78 @@ let
         --set ESTUS_CATALOG_ROOT "$out/share/estus/catalog"
     '';
   });
+  # Tests are built once, in the dev profile: it compiles in a fraction of the
+  # release profile's time. Debug info is off, which makes the build and the
+  # artifacts smaller; backtraces keep function names, not line numbers. Both
+  # builds below and their shared dependency build take these arguments, so the
+  # dependencies compile once.
+  testArgs = {
+    CARGO_PROFILE = "dev";
+    CARGO_PROFILE_DEV_DEBUG = "0";
+  };
+  # Only what the tests link against: no `cargo check` pass, which only
+  # Clippy needs, and no release build.
+  testCargoArtifacts = craneLib.buildDepsOnly (commonArgs // depsArgs // testArgs // {
+    doCheck = false;
+    buildPhaseCargoCommand = "cargoWithProfile test --locked --no-run";
+  });
+  # Builds the test target `name`, with whatever else `targets` selects, and
+  # installs its executable to `$out/libexec/<name>`.
+  mkTests = { pnameSuffix, name, targets, doCheck, nativeCheckInputs ? [ ], checkPhaseCargoCommand ? "" }:
+    craneLib.mkCargoDerivation (commonArgs // testArgs // {
+      inherit pnameSuffix doCheck nativeCheckInputs checkPhaseCargoCommand;
+      cargoArtifacts = testCargoArtifacts;
+      doInstallCargoArtifacts = false;
+      nativeBuildInputs = [ pkgs.jq pkgs.cargo-nextest ];
+      buildPhaseCargoCommand = ''
+        cargoWithProfile test --locked --no-run ${targets} \
+          --message-format=json-render-diagnostics > test-artifacts.json
+      '';
+      installPhaseCommand = ''
+        mkdir -p "$out/libexec"
+        executable=$(jq -ers '
+          [.[] | select(.reason == "compiler-artifact" and .profile.test
+            and .target.name == "${name}" and .executable != null)]
+          | if length == 1 then .[0].executable
+            else error("expected one compiled ${name} executable") end
+        ' test-artifacts.json)
+        install -m755 "$executable" "$out/libexec/${name}"
+      '';
+    });
+  testTargets = "--lib --bins --test it";
+  # Every test but the catalog guest suites. The check phase runs the ones that
+  # aren't ignored, one process each; `$out/libexec/it` is the same executable
+  # for the acceptance apps, which run the ignored ones. Nextest, not
+  # `cargo test`, so that a hung test is killed and the tests run in parallel
+  # across binaries as well as within them.
+  tests = mkTests {
+    pnameSuffix = "-tests";
+    name = "it";
+    targets = testTargets;
+    doCheck = true;
+    # Parser and shim tests use isolated stdlib Python, not Ansible.
+    nativeCheckInputs = controllerTestPrograms ++ [ pkgs.openssh pkgs.python314 ];
+    # Against the release binary, not one built here: an unoptimised server
+    # takes seconds over each of the 16 MiB wire-limit cases, past their
+    # per-response deadlines. The binary wrapProgram wrapped, as cargo would
+    # build it: some tests copy it elsewhere, and the wrapper's
+    # ESTUS_CATALOG_ROOT would follow it.
+    checkPhaseCargoCommand = ''
+      export ESTUS_TEST_BINARY=${package}/bin/.estus-wrapped
+      cargo nextest run --cargo-profile "$CARGO_PROFILE" --locked ${testTargets} \
+        --config-file ${../../.config/nextest.toml} --profile nix
+    '';
+  };
+  # The catalog guest suites need EFI-booted VMs, so they stay out of `tests`
+  # and every check; only their acceptance apps build and run them.
+  catalogTests = mkTests {
+    pnameSuffix = "-catalog-tests";
+    name = "catalog";
+    targets = "--test catalog";
+    doCheck = false;
+  };
   acceptance = import ../tests/ssh/ssh-acceptance.nix {
-    inherit pkgs craneLib commonArgs cargoArtifacts package;
-    inherit controllerTestPrograms;
+    inherit pkgs package tests controllerTestPrograms;
   };
   # `cargo build --timings` of the release binary from scratch, dependencies
   # included: cargo-timing.html (timeline and concurrency) and summary.md (the
@@ -99,5 +175,5 @@ let
   });
 in
 {
-  inherit cargoArtifacts package acceptance buildTimings controllerTestPrograms;
+  inherit cargoArtifacts package tests testCargoArtifacts catalogTests acceptance buildTimings controllerTestPrograms;
 }

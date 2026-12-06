@@ -1,7 +1,4 @@
-#![cfg(unix)]
-// This CLI-only consumer shares the broader native/MCP fixture module.
-#[allow(dead_code)]
-mod support;
+use crate::support;
 
 use std::{
     fs,
@@ -844,9 +841,7 @@ async fn doctor_explicit_ssh_config_errors_never_fall_back_to_environment() -> R
 
 #[tokio::test]
 async fn doctor_reports_ssh_executable_and_effective_policy_warnings() -> Result<()> {
-    let Some(ssh) = support::find_program("ssh").ok() else {
-        return Ok(());
-    };
+    let ssh = support::find_program("ssh").context("ssh must be on PATH")?;
     let directory = tempfile::tempdir()?;
     let ssh_config = directory.path().join("ssh_config");
     fs::write(
@@ -887,9 +882,7 @@ async fn doctor_reports_ssh_executable_and_effective_policy_warnings() -> Result
 
 #[tokio::test]
 async fn doctor_reports_effective_policy_when_the_connection_times_out() -> Result<()> {
-    let Some(ssh) = support::find_program("ssh").ok() else {
-        return Ok(());
-    };
+    let ssh = support::find_program("ssh").context("ssh must be on PATH")?;
     let directory = tempfile::tempdir()?;
     let ssh_config = directory.path().join("ssh_config");
     // A proxy that never speaks: the connection always uses up the deadline.
@@ -926,9 +919,7 @@ async fn doctor_reports_effective_policy_when_the_connection_times_out() -> Resu
 
 #[tokio::test]
 async fn doctor_warns_when_using_ambient_ssh_config() -> Result<()> {
-    let Some(ssh) = support::find_program("ssh").ok() else {
-        return Ok(());
-    };
+    let ssh = support::find_program("ssh").context("ssh must be on PATH")?;
     let directory = tempfile::tempdir()?;
     let config = directory.path().join("estus.toml");
     fs::write(

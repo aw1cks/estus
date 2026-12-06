@@ -1,14 +1,7 @@
 //! Real SFTP file operations: read, stat, list, write, mkdir, rename, remove, replace.
-#![cfg(unix)]
-#[path = "support/replace_relay.rs"]
-mod replace_relay;
-#[path = "support/ssh_local.rs"]
-#[allow(dead_code)]
-mod sshl;
-#[path = "support/core.rs"]
-#[allow(dead_code)]
-// Shared support items used by other suites are inert here.
-mod support;
+use crate::replace_relay;
+use crate::sshl;
+use crate::support;
 use sshl::*;
 
 use anyhow::Context;

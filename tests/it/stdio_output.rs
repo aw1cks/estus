@@ -1,9 +1,5 @@
 //! Command output read contracts, retained handles and budgets. No SSH.
-#![cfg(unix)]
-#[path = "support/stdio.rs"]
-#[allow(dead_code)]
-// Shared helpers used by other suites are inert here.
-mod stdio;
+use crate::stdio;
 use stdio::*;
 
 use anyhow::Context;

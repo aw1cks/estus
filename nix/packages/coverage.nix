@@ -21,6 +21,8 @@ coverageLib.cargoNextest (commonArgs // {
   cargoArtifacts = coverageLib.buildDepsOnly (commonArgs // depsArgs);
   nativeCheckInputs = controllerTestPrograms ++ [ pkgs.openssh pkgs.python314 ];
   withLlvmCov = true;
+  # The unit tests and the `it` suite, not the manual-only catalog guest suites.
+  cargoExtraArgs = "--locked --lib --bins --test it";
   cargoLlvmCovExtraArgs = "--ignore-run-fail --lcov --output-path $out/lcov.info";
   cargoNextestExtraArgs = "--config-file ${../../.config/nextest.toml} --profile ci";
   doInstallCargoArtifacts = false;
