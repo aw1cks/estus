@@ -23,7 +23,10 @@ mod validation;
 #[cfg(unix)]
 pub(crate) use discovery::CleanupDiagnostics;
 pub(crate) use discovery::TargetDiscovery;
-pub(crate) use loading::{AuthArgs, AuthCommand, Cli, CliCommand, DoctorArgs, RuntimeKind};
+pub(crate) use loading::{
+    AuthArgs, AuthCommand, Cli, CliCommand, ConfigArgs, ConfigCommand, DoctorArgs, PathChecks,
+    RuntimeKind,
+};
 pub(crate) use policy::{risk_tier_for_binding, risk_tier_for_builtin};
 pub(crate) use validation::{account_name, destination};
 #[cfg(test)]
@@ -327,6 +330,8 @@ pub(crate) struct Config {
     automation: Automation,
     policy: profiles::PolicyEngine,
     yolo: bool,
+    /// Paths `PathChecks::Skip` left unchecked, by configuration key.
+    unchecked_paths: Vec<&'static str>,
 }
 
 #[derive(Deserialize)]
@@ -398,7 +403,7 @@ pub(crate) struct ResolvedAutomation<'a> {
     pub(crate) dynamic_python: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Limits {
     pub(crate) connect_timeout_secs: u64,

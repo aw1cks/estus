@@ -57,6 +57,8 @@ pub(crate) enum CliCommand {
     Bundle(crate::bundle::BundleArgs),
     /// Discover the bundled catalog and export selected definitions offline.
     Catalog(crate::catalog::cli::CatalogArgs),
+    /// Validate the configuration offline, without connecting to any host.
+    Config(ConfigArgs),
 }
 
 #[derive(Args)]
@@ -86,6 +88,52 @@ pub(crate) enum AuthCommand {
         json: bool,
     },
 }
+
+#[derive(Args)]
+pub(crate) struct ConfigArgs {
+    #[command(subcommand)]
+    pub command: ConfigCommand,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum ConfigCommand {
+    /// Load and validate the configuration as the server does at startup, without
+    /// activating automation or connecting to any host.
+    Check {
+        /// Don't check that the SSH config file and SSH executable the configuration
+        /// selects exist, for a machine that lacks them, such as a build sandbox.
+        /// Drop-in directories and the catalog are still read.
+        #[arg(long)]
+        no_path_checks: bool,
+        /// Emit structured JSON instead of human-readable text.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+impl ConfigArgs {
+    pub(crate) fn path_checks(&self) -> PathChecks {
+        match self.command {
+            ConfigCommand::Check {
+                no_path_checks: true,
+                ..
+            } => PathChecks::Skip,
+            ConfigCommand::Check { .. } => PathChecks::Enforce,
+        }
+    }
+}
+
+/// Whether loading checks that the SSH config file and SSH executable the
+/// configuration selects exist. Drop-in directories and the catalog are
+/// configuration content, so they are always read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PathChecks {
+    Enforce,
+    /// For validating a configuration where those files don't exist; the
+    /// result must never run tools.
+    Skip,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum RuntimeKind {
@@ -501,18 +549,29 @@ struct Ssh {
 }
 
 impl Config {
-    pub(crate) fn load(cli: Cli) -> Result<Self, ConfigError> {
+    pub(crate) fn load(cli: Cli, path_checks: PathChecks) -> Result<Self, ConfigError> {
         let cwd = std::env::current_dir()
             .map_err(|_| invalid("config", "cannot determine launch directory"))?;
-        Self::load_with(cli, &cwd, |key| std::env::var_os(key))
+        Self::load_checking(cli, &cwd, |key| std::env::var_os(key), path_checks)
     }
 
-    // Inject environment and launch directory so tests never mutate process state.
+    #[cfg(test)]
     pub(super) fn load_with(
         cli: Cli,
         cwd: &Path,
         env: impl Fn(&str) -> Option<OsString>,
     ) -> Result<Self, ConfigError> {
+        Self::load_checking(cli, cwd, env, PathChecks::Enforce)
+    }
+
+    // Inject environment and launch directory so tests never mutate process state.
+    pub(super) fn load_checking(
+        cli: Cli,
+        cwd: &Path,
+        env: impl Fn(&str) -> Option<OsString>,
+        path_checks: PathChecks,
+    ) -> Result<Self, ConfigError> {
+        let mut unchecked_paths = Vec::new();
         let config_path = cli
             .config
             .or_else(|| env("ESTUS_CONFIG").map(PathBuf::from));
@@ -609,7 +668,9 @@ impl Config {
                 .map(|path| resolve_path(path, &base, "ssh.config_file"))
                 .transpose()?,
         };
-        if let Some(path) = &ssh_config {
+        if path_checks == PathChecks::Skip && ssh_config.is_some() {
+            unchecked_paths.push("ssh.config_file");
+        } else if let Some(path) = &ssh_config {
             // An explicit replacement must be readable now; never silently fall back
             // to the invoking user's normal SSH configuration.
             let mut options = std::fs::OpenOptions::new();
@@ -791,7 +852,13 @@ impl Config {
                 .map(|path| resolve_path(path, &base, "ssh.executable"))
                 .transpose()?,
         };
-        let ssh_executable = resolve_ssh_executable(selected, || env("PATH"))?;
+        let ssh_executable = match (path_checks, selected) {
+            (PathChecks::Skip, Some(selected)) => {
+                unchecked_paths.push("ssh.executable");
+                selected
+            }
+            (_, selected) => resolve_ssh_executable(selected, || env("PATH"))?,
+        };
         let quarantine_state_dir = document
             .quarantine
             .state_dir
@@ -813,6 +880,7 @@ impl Config {
             automation: document.automation,
             policy,
             yolo,
+            unchecked_paths,
         })
     }
 }
@@ -1471,6 +1539,75 @@ mod tests {
             .unwrap();
             assert_eq!(error.field, "ssh.executable");
         }
+    }
+
+    #[test]
+    fn config_check_selects_path_checks() {
+        for (argv, expected) in [
+            (&["estus", "config", "check"][..], PathChecks::Enforce),
+            (
+                &["estus", "config", "check", "--no-path-checks", "--json"][..],
+                PathChecks::Skip,
+            ),
+        ] {
+            let parsed = Cli::try_parse_from(argv).unwrap();
+            let Some(CliCommand::Config(args)) = parsed.command else {
+                panic!("config subcommand expected");
+            };
+            assert_eq!(args.path_checks(), expected);
+        }
+    }
+
+    #[test]
+    fn skipped_path_checks_skip_only_selected_ssh_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path();
+        let load = |text: &str, path_checks| {
+            let file = cwd.join("estus.toml");
+            std::fs::write(&file, text).unwrap();
+            let mut args = cli();
+            args.ssh = None;
+            args.config = Some(file);
+            Config::load_checking(
+                args,
+                cwd,
+                |key| (key == "PATH").then(|| OsString::from("/nonexistent")),
+                path_checks,
+            )
+        };
+        let missing = "[ssh]\nconfig_file = 'missing/config'\nexecutable = '/nonexistent/ssh'\n";
+        let error = load(missing, PathChecks::Enforce).err().unwrap();
+        assert_eq!(error.field, "ssh.config_file");
+        let config = load(missing, PathChecks::Skip).unwrap();
+        assert_eq!(
+            config.unchecked_paths(),
+            ["ssh.config_file", "ssh.executable"]
+        );
+        assert_eq!(
+            config.ssh_config(),
+            Some(cwd.join("missing/config").as_path())
+        );
+        assert_eq!(config.ssh_executable(), Path::new("/nonexistent/ssh"));
+
+        // Content is still validated, and drop-in directories still read.
+        let executable = "[ssh]\nexecutable = '/nonexistent/ssh'\n";
+        let error = load(
+            &format!("unknown_key = true\n{executable}"),
+            PathChecks::Skip,
+        )
+        .err()
+        .unwrap();
+        assert_eq!(error.field, "config");
+        let error = load(
+            &format!("targets_dir = 'missing.d'\n{executable}"),
+            PathChecks::Skip,
+        )
+        .err()
+        .unwrap();
+        assert_eq!(error.field, "targets_dir");
+        // Without a selected executable, ssh must still be found on PATH.
+        let error = load("", PathChecks::Skip).err().unwrap();
+        assert_eq!(error.field, "ssh.executable");
     }
 
     #[test]

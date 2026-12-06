@@ -98,10 +98,12 @@ that has [`programs.mcp`](https://github.com/nix-community/home-manager/blob/rel
 ```
 
 `settings` is the [configuration](configuration.md) as Nix, written to
-`$XDG_CONFIG_HOME/estus/estus.toml`. With a target declared, Home Manager loads
-it with Estus at build time, so a rejected config fails `home-manager switch`
-rather than the client's startup. Set `programs.estus.validate = false` if it
-names a file the build sandbox cannot see, such as `ssh.config_file`.
+`$XDG_CONFIG_HOME/estus/estus.toml`. Home Manager checks it with
+`estus config check --no-path-checks` at build time, so a rejected config
+fails `home-manager switch` rather than the client's startup. The build can't
+see files outside the Nix store, so it doesn't check that `ssh.config_file`
+and `ssh.executable` exist. Set `programs.estus.validate = false` to skip the
+check.
 
 The module adds an `estus` entry to `programs.mcp.servers` with the absolute
 config path and enables `programs.mcp`. Clients that support it pick the entry

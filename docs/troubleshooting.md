@@ -11,7 +11,7 @@ estus --version
 estus --config ./estus.toml
 ```
 
-Replace the example command with the one in your client configuration. A healthy stdio server can sit silently while waiting for an MCP handshake; press Ctrl-C to stop the manual run. If it exits, check stderr for `code`, `phase`, `schema_path`, and any line and column. Check executable and config paths first. Estus does not search for a config file on its own. See [client setup](clients.md) and [configuration](configuration.md).
+Replace the example command with the one in your client configuration. A healthy stdio server can sit silently while waiting for an MCP handshake; press Ctrl-C to stop the manual run. If it exits, check stderr for `code`, `phase`, `schema_path`, and any line and column. Check executable and config paths first. Estus does not search for a config file on its own. `estus --config ./estus.toml config check` reports configuration errors and exits instead of waiting for a client; it doesn't activate the Ansible runtime, so it can't catch a broken bundle. See [client setup](clients.md) and [configuration](configuration.md).
 
 ## SSH or SFTP fails
 

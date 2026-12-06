@@ -27,12 +27,21 @@ The `[automation.targets]` entry gives the catalog collectors their SSH
 destination. These two collectors default to `/usr/bin/python3` on the remote
 host; they do not need an Ansible bundle.
 
-Check the policy without connecting, then pass `--config estus.toml` in your
-[MCP client's launch arguments](clients.md).
+Check the file and the policy without connecting, then pass
+`--config estus.toml` in your [MCP client's launch arguments](clients.md).
 
 ```sh
+estus --config estus.toml config check
 estus --config estus.toml auth can-i observe_cpu web-1
 ```
+
+`config check` runs the validation the server runs when it loads the file, and
+exits `0` if the file is valid or `2` with the error on stderr. It doesn't
+connect anywhere or activate the Ansible runtime. Add `--json` for structured
+output, including the effective limits. `--no-path-checks` skips checking that
+`ssh.config_file` and `ssh.executable` exist, for a machine that doesn't have
+them, such as a build sandbox; it still reads drop-in directories and the
+catalog.
 
 ## Production and development hosts
 
