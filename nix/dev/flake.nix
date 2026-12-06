@@ -15,6 +15,8 @@
       url = "github:rustsec/advisory-db";
       flake = false;
     };
+    # For the Home Manager module's checks; it needs `programs.mcp` (26.05).
+    home-manager.url = "github:nix-community/home-manager";
   };
 
   outputs = _: { };
