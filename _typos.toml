@@ -8,6 +8,9 @@ extend-exclude = [
 extend-ignore-re = [
     # Exact byte literals for checksum mismatch and base64 padding tests.
     '\bb"(?:abd|fo)"',
+    # release-please's CHANGELOG.md links each entry to its commit by short and
+    # full hash, and a short hash can read as a misspelling (`4caf530`).
+    '\[[0-9a-f]{7,40}\]\(https://github\.com/[^)]+/commit/[0-9a-f]{40}\)',
 ]
 
 [default.extend-identifiers]
