@@ -2,7 +2,8 @@
 { pkgs, home-manager, homeModule }:
 let
   inherit (pkgs) lib;
-  homeDirectory = if pkgs.stdenv.hostPlatform.isDarwin then "/Users/estus" else "/home/estus";
+  isDarwin = pkgs.stdenv.hostPlatform.isDarwin;
+  homeDirectory = if isDarwin then "/Users/estus" else "/home/estus";
 
   # The evaluated Home Manager configuration of `modules`, with Estus enabled
   # and `settings` as its config.
@@ -15,6 +16,9 @@ let
             username = "estus";
             inherit homeDirectory;
             stateVersion = "26.05";
+            # Home Manager and nixpkgs are locked independently; the module
+            # only needs `programs.mcp`, so a release mismatch doesn't matter.
+            enableNixpkgsReleaseCheck = false;
           };
           programs.estus = { enable = true; inherit settings; } // estus;
         }
@@ -34,6 +38,9 @@ let
   # configuration library would.
   twice = home { inherit settings; modules = [ homeModule { imports = [ homeModule ]; } ]; };
   noMcp = home { inherit settings; estus.mcp.enable = false; };
+  ownSsh = home { settings = settings // { ssh.executable = "/opt/ssh/bin/ssh"; }; };
+  # What estus.toml holds: `settings` and the module's own defaults.
+  generatedSettings = lib.recursiveUpdate settings (lib.optionalAttrs isDarwin { ssh.executable = "/usr/bin/ssh"; });
 
   # Evaluation-time expectations: name => holds.
   expectations = {
@@ -45,6 +52,10 @@ let
     "a double import evaluates" = twice.programs.mcp.servers.estus.args == base.programs.mcp.servers.estus.args;
     "mcp.enable = false leaves programs.mcp off" = !noMcp.programs.mcp.enable;
     "mcp.enable = false adds no server" = noMcp.programs.mcp.servers == { };
+    "macOS defaults ssh.executable to Apple's ssh, elsewhere it's unset" =
+      (base.programs.estus.settings.ssh.executable or null) == (if isDarwin then "/usr/bin/ssh" else null);
+    "settings.ssh.executable overrides that default" =
+      ownSsh.programs.estus.settings.ssh.executable == "/opt/ssh/bin/ssh";
   };
   failed = lib.attrNames (lib.filterAttrs (_: holds: !holds) expectations);
 
@@ -76,8 +87,9 @@ in
     pkgs.runCommand "estus-hm-module" {
       nativeBuildInputs = [ pkgs.python3 ];
     } ''
-      # The generated file is the settings as TOML, unchanged.
-      python3 - ${configFile base} ${pkgs.writeText "expected.json" (builtins.toJSON settings)} <<'EOF'
+      # The generated file is the settings as TOML, unchanged apart from the
+      # module's defaults.
+      python3 - ${configFile base} ${pkgs.writeText "expected.json" (builtins.toJSON generatedSettings)} <<'EOF'
       import json, sys, tomllib
       with open(sys.argv[1], "rb") as generated, open(sys.argv[2]) as expected:
           if tomllib.load(generated) != json.load(expected):

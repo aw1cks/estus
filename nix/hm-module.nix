@@ -36,9 +36,9 @@ in
         The Estus package. It includes the tool catalog. Use the `automation`
         package for a build that also ships an Ansible bundle.
 
-        The package puts its own OpenSSH first on `PATH`. To use a different
-        `ssh`, for example Apple's on macOS for Keychain support, set
-        `settings.ssh.executable`.
+        The package puts its own OpenSSH first on `PATH`. On macOS this module
+        sets `settings.ssh.executable` to Apple's {file}`/usr/bin/ssh` by
+        default instead, so Keychain-backed keys and `UseKeychain` work.
       '';
     };
 
@@ -91,6 +91,13 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    # Apple's ssh reads Keychain-backed keys and `UseKeychain`; OpenSSH from
+    # nixpkgs doesn't. nixpkgs needs macOS 14 or later, whose ssh supports
+    # every option Estus passes.
+    programs.estus.settings = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
+      ssh.executable = lib.mkDefault "/usr/bin/ssh";
+    };
+
     xdg.configFile."estus/estus.toml".source = configFile;
 
     programs.mcp = lib.mkIf cfg.mcp.enable {
