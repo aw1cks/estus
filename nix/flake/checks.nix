@@ -3,7 +3,7 @@
   perSystem = { pkgs, estusBuild, estusDev, ... }:
     let
       inherit (estusBuild) package craneLib commonArgs cargoArtifacts acceptance;
-      inherit (estusDev) msrvBuild wheel;
+      inherit (estusDev) msrvCheck wheel;
       sourceRoot = ../..;
       hmModule = import ../tests/hm-module.nix {
         inherit pkgs;
@@ -15,9 +15,9 @@
       checks.package = package;
       checks.hm-module = hmModule.hm-module;
       checks.hm-module-validation = hmModule.hm-module-validation;
-      # Compile every test target and run the network-free suite on the MSRV.
-      # Never reuse artifacts produced by the default (newer) compiler.
-      checks.msrv = msrvBuild.package;
+      # The crate and every test target compile on the MSRV. Its own
+      # dependency build: never reuse the default (newer) compiler's artifacts.
+      checks.msrv = msrvCheck;
       checks.formatting = craneLib.cargoFmt {
         src = commonArgs.src;
       };
@@ -136,6 +136,5 @@
       '';
       # Compilation only: SSH listeners and containers stay outside sandboxes.
       checks.ssh-acceptance-build = acceptance;
-      checks.ssh-acceptance-msrv-build = msrvBuild.acceptance;
     };
 }

@@ -2,12 +2,12 @@
 {
   # Development and CI builds, in the `dev` partition. They are
   # `legacyPackages`, not `packages`, because `packages` comes from the default
-  # partition; `nix build .#msrv` and `nix run .#ssh-native-msrv` find them
-  # there all the same.
+  # partition; `nix build .#wheel` and `nix run .#ssh-native` find them there
+  # all the same.
   perSystem = { pkgs, estusBuild, ... }:
     let
       sourceRoot = ../..;
-      inherit (estusBuild) craneLib commonArgs defaultBuild withAutomation package acceptance buildTimings;
+      inherit (estusBuild) craneLib commonArgs defaultBuild package acceptance buildTimings;
       msrvToolchain = (pkgs.extend inputs.rust-overlay.overlays.default).rust-bin.stable."1.88.0".minimal;
       msrvLib = craneLib.overrideToolchain msrvToolchain;
       fuzzLib = craneLib.overrideToolchain (p:
@@ -21,12 +21,19 @@
           extensions = [ "llvm-tools-preview" ];
         }
       );
-      msrvBuild = import ../packages/rust-build.nix {
-        inherit pkgs;
-        craneLib = msrvLib;
-        commonArgs = commonArgs // { preBuild = "rustc --version"; };
-        cargoTestExtraArgs = "--all-targets";
+      # The MSRV promise is that the crate and every test target compile; the
+      # tests themselves run once, on the default toolchain.
+      msrvCheckArgs = commonArgs // {
+        preBuild = "rustc --version";
+        buildPhaseCargoCommand = "cargoWithProfile check --locked --all-targets";
+        doCheck = false;
       };
+      msrvCheck = msrvLib.mkCargoDerivation (msrvCheckArgs // {
+        pnameSuffix = "-msrv-check";
+        cargoArtifacts = msrvLib.buildDepsOnly msrvCheckArgs;
+        doInstallCargoArtifacts = false;
+        installPhaseCommand = "mkdir -p $out";
+      });
       coverage = import ../packages/coverage.nix {
         inherit pkgs commonArgs;
         craneLib = coverageLib;
@@ -34,21 +41,17 @@
       };
       wheel = import ../packages/wheel.nix { inherit pkgs sourceRoot; craneLib = msrvLib; };
       cargoVendor = msrvLib.vendorCargoDeps commonArgs;
-      automationMsrv = withAutomation msrvBuild.package;
       catalogVm = import ../tests/catalog/catalog-vm.nix { inherit inputs sourceRoot; hostPkgs = pkgs; };
       catalogLabVm = import ../tests/catalog/catalog-vm.nix { inherit inputs sourceRoot; hostPkgs = pkgs; lab = true; };
     in
     {
       _module.args.estusDev = {
-        inherit fuzzLib msrvBuild msrvToolchain cargoVendor wheel automationMsrv catalogVm catalogLabVm;
+        inherit fuzzLib msrvCheck msrvToolchain cargoVendor wheel catalogVm catalogLabVm;
       };
       legacyPackages = {
-        msrv = msrvBuild.package;
         ssh-acceptance = acceptance;
-        ssh-acceptance-msrv = msrvBuild.acceptance;
         inherit wheel coverage;
         build-timings = buildTimings;
-        automation-msrv = automationMsrv;
         catalog-vm = catalogVm;
         catalog-lab-vm = catalogLabVm;
       } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
@@ -61,10 +64,6 @@
           inherit pkgs sourceRoot;
           servicePackage = package;
         };
-      };
-      apps.automation-msrv = {
-        type = "app";
-        program = "${automationMsrv}/bin/estus";
       };
     };
 }

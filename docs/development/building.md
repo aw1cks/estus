@@ -17,17 +17,16 @@ The package is named `estus-mcp` (the name `estus` is taken on crates.io), while
 
 ## Build with Nix
 
-With flakes enabled, run the checkout's default build or the build pinned to the minimum supported Rust version (MSRV):
+With flakes enabled, run the checkout's default build, or the build that also ships an Ansible bundle:
 
 ```sh
 nix run . -- --help
-nix run .#msrv -- --help
-nix run .#automation-msrv -- --help
+nix run .#automation -- --help
 ```
 
-The native packages put Nix-provided OpenSSH first on `PATH`. `.#automation-msrv` wraps the MSRV build with a prebuilt [Ansible bundle](../ansible-bundles.md). Use `nix develop` for a shell with the build and test tools. Nix only sees files included in the Git checkout: add new source files to Git before building the flake.
+The native packages put Nix-provided OpenSSH first on `PATH`. `.#automation` wraps the default build with a prebuilt [Ansible bundle](../ansible-bundles.md). `nix flake check` checks that the crate and every test target compile with the minimum supported Rust version (MSRV, `rust-version` in `Cargo.toml`); the tests run on the default toolchain only. Use `nix develop` for a shell with the build and test tools. Nix only sees files included in the Git checkout: add new source files to Git before building the flake.
 
-`flake.nix` declares only the inputs that the published packages, the overlay and the Home Manager module need, so a flake that uses Estus as an input locks nothing else. Checks, dev shells, apps and the development builds such as `.#msrv`, `.#wheel` and `.#coverage` (the flake's `legacyPackages`) come from a flake-parts partition that adds the inputs in `nix/dev/flake.nix` (`rust-overlay`, `advisory-db`, and `home-manager` for the module's checks), locked in `nix/dev/flake.lock`. Run `nix flake update` in `nix/dev` to update those. Don't give an input there the name of one in `flake.nix`: inside the partition it would replace that input, and the development builds would stop matching the cached packages.
+`flake.nix` declares only the inputs that the published packages, the overlay and the Home Manager module need, so a flake that uses Estus as an input locks nothing else. Checks, dev shells, apps and the development builds such as `.#wheel` and `.#coverage` (the flake's `legacyPackages`) come from a flake-parts partition that adds the inputs in `nix/dev/flake.nix` (`rust-overlay`, `advisory-db`, and `home-manager` for the module's checks), locked in `nix/dev/flake.lock`. Run `nix flake update` in `nix/dev` to update those. Don't give an input there the name of one in `flake.nix`: inside the partition it would replace that input, and the development builds would stop matching the cached packages.
 
 ## Run the development MCP server
 
@@ -45,13 +44,12 @@ Use `--out-link` for Nix builds you want to keep. Create the parent directory fi
 
 ```sh
 mkdir -p nix/result/native
-nix build .#msrv --out-link nix/result/native/msrv
+nix build . --out-link nix/result/native/default
 ```
 
 | Link | Output |
 | --- | --- |
 | `nix/result/native/default` | Default native package |
-| `nix/result/native/msrv` | MSRV native package |
 | `nix/result/wheel/<system>` | Portable wheel |
 | `nix/result/fixtures/<name>` | Fixture artifact |
 | `nix/result/acceptance/<name>` | Acceptance package |

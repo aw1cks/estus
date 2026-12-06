@@ -249,24 +249,24 @@
                 run = "nix flake check -L --no-update-lock-file --keep-going";
               }
               {
-                name = "Run packaged MSRV native and controller acceptance";
+                name = "Run packaged native and controller acceptance";
                 run = ''
                   runtime=$(mktemp -d "$HOME/.estus-native.XXXXXXXX")
                   trap 'rm -rf -- "$runtime"' EXIT
                   export XDG_RUNTIME_DIR="$runtime"
-                  nix run -L --no-update-lock-file .#ssh-native-msrv
-                  nix run -L --no-update-lock-file .#controller-scripts-msrv
-                  nix run -L --no-update-lock-file .#doctor-acceptance-msrv
-                  nix run -L --no-update-lock-file .#progress-acceptance-msrv
+                  nix run -L --no-update-lock-file .#ssh-native
+                  nix run -L --no-update-lock-file .#controller-scripts
+                  nix run -L --no-update-lock-file .#doctor-acceptance
+                  nix run -L --no-update-lock-file .#progress-acceptance
                   nix run -L --no-update-lock-file .#wheel-acceptance
                   nix run -L --no-update-lock-file .#sdist-acceptance
                 '';
               }
               {
-                name = "Run packaged MSRV bundle acceptance";
+                name = "Run packaged bundle acceptance";
                 shell = "bash";
                 run = ''
-                  nix run -L --no-update-lock-file .#bundle-acceptance-msrv
+                  nix run -L --no-update-lock-file .#bundle-acceptance
                 '';
               }
               {
@@ -275,15 +275,14 @@
                 env.DOCKER_HOST = "unix:///var/run/docker.sock";
                 run = ''
                   nix run -L --no-update-lock-file .#ci
-                  nix run -L --no-update-lock-file .#ci-msrv
                 '';
               }
               (warnMacosPr macosBaselinePr)
             ];
           };
           # No Nix on Windows: rustup installs the flake's rustc, so clippy's
-          # lints match checks.clippy, and the MSRV, which checks.msrv builds
-          # only for Unix and so never sees cfg(windows) code. Not a required
+          # lints match checks.clippy, and the MSRV, because checks.msrv checks
+          # only Unix and so never sees cfg(windows) code. Not a required
           # check. Its unit tests run, with coverage, in coverage.yml.
           jobs.windows = {
             name = "native-windows-x86_64";
@@ -1400,17 +1399,15 @@
           install -m644 ${generated}/* "$root/.github/workflows/"
         '';
       };
-      mkCi = name: acceptance: pkgs.writeShellApplication {
-        inherit name;
+      ci = pkgs.writeShellApplication {
+        name = "ci";
         text = ''
           : "''${DOCKER_HOST:?set DOCKER_HOST to the Docker-compatible Unix socket}"
           export ESTUS_TEST_FIXTURE=${config.legacyPackages.ssh-fixture-image}
-          ${acceptance}/bin/ssh-stdio
-          exec ${acceptance}/bin/ssh-baseline
+          ${config.legacyPackages.ssh-acceptance}/bin/ssh-stdio
+          exec ${config.legacyPackages.ssh-acceptance}/bin/ssh-baseline
         '';
       };
-      ci = mkCi "ci" config.legacyPackages.ssh-acceptance;
-      ciMsrv = mkCi "ci-msrv" config.legacyPackages.ssh-acceptance-msrv;
     in
     {
       legacyPackages.github-workflows = generated;
@@ -1440,10 +1437,6 @@
         ci = {
           type = "app";
           program = lib.getExe ci;
-        };
-        ci-msrv = {
-          type = "app";
-          program = lib.getExe ciMsrv;
         };
       };
     };

@@ -42,6 +42,6 @@ let
   '';
 in
 {
-  inherit craneLib commonArgs defaultBuild automationRuntime directModuleBundle withAutomation;
+  inherit craneLib commonArgs defaultBuild automationRuntime directModuleBundle;
   automation = withAutomation defaultBuild.package;
 }
