@@ -40,10 +40,10 @@ Two workflows report to GitHub code scanning, so findings show on the changed li
 
 | Layer | What it covers |
 | --- | --- |
-| Flake checks | Default and MSRV native builds and network-free tests, acceptance harness compilation, wheel build, formatting, Clippy, RustSec advisory checks, dependency bans, licenses and sources, documentation links, spelling, Python bootstrap and static checks, generated workflow consistency |
-| Packaged MSRV native | Loopback SSH/SFTP, controller scripts, `doctor`, and progress notifications |
-| Packaged MSRV bundle | Bundle build, inspection, digest and module execution checks |
-| Linux containers | Installed stdio suites and the SSH/SFTP/sudo baseline against the native fixture, for both the default and MSRV packages |
+| Flake checks | Default native build and network-free tests, MSRV `cargo check` of every target, acceptance harness compilation, wheel build, formatting, Clippy, RustSec advisory checks, dependency bans, licenses and sources, documentation links, spelling, Python bootstrap and static checks, generated workflow consistency |
+| Packaged native | Loopback SSH/SFTP, controller scripts, `doctor`, and progress notifications |
+| Packaged bundle | Bundle build, inspection, digest and module execution checks |
+| Linux containers | Installed stdio suites and the SSH/SFTP/sudo baseline against the native fixture |
 | Python distributions | Installed wheel acceptance and source archive round-trip on each SSH baseline platform |
 | Fuzzing | Build and replay committed corpora on relevant PRs; time-bounded mutation campaigns on scheduled and manual runs |
 | Release artifacts | Builds every release binary, wheel and the sdist, checks the glibc floor and static linkage, installs each in a distribution container or on macOS, and dry-runs the crate publish |

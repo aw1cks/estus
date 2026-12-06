@@ -7,31 +7,31 @@ Use these Nix apps to test the installed binary against real SSH servers, dispos
 The catalog app accepts libtest arguments. List scenarios, then select one by its full name:
 
 ```sh
-nix run .#catalog-acceptance-msrv -- --list
-nix run .#catalog-acceptance-msrv -- tools::observe_pressure::observe_pressure --exact
+nix run .#catalog-acceptance -- --list
+nix run .#catalog-acceptance -- tools::observe_pressure::observe_pressure --exact
 ```
 
 ## Choose an app
 
-Run an app with `nix run .#<app>`. Where the table says yes, append `-msrv` to test the minimum supported Rust build. The wheel and sdist apps already use MSRV test harnesses and have no separate `-msrv` names.
+Run an app with `nix run .#<app>`. Every app tests the default build; the source archive round-trip builds the archive with the MSRV.
 
-| App | What it exercises | `-msrv` |
-| --- | --- | --- |
-| `ssh-stdio` | Stdio protocol suites against the installed native binary | No |
-| `ssh-baseline` | Container-backed SSH, SFTP and sudo with separate accounts | No |
-| `ssh-native` | Loopback SSH and SFTP, output, collectors and quarantine | Yes |
-| `mkdir-acceptance`, `rename-acceptance`, `remove-file-acceptance`, `remove-directory-acceptance`, `replace-file-acceptance` | Individual loopback SFTP mutations | Yes |
-| `output-acceptance` | Output retention and range reads over native and controller routes | Yes |
-| `progress-acceptance` | Progress on native, controller and SFTP routes | Yes |
-| `controller-scripts` | Hostless controller scripts and local process handling | Yes |
-| `doctor-acceptance` | Startup checks and target SSH resolution | Yes |
-| `bundle-acceptance` | Bundle build, inspection, digest verification and module execution | Yes |
-| `catalog-acceptance` | Shipped catalog tools against EFI-booted Linux guests | Yes |
-| `workflow-catalog-acceptance` | Health, service diagnosis and service restart examples in the catalog guest | Yes |
-| `workflow-files-acceptance` | Configuration-replacement example in the deployment container | Yes |
-| `workflow-acceptance` | Both workflow apps, catalog first | Yes |
-| `wheel-acceptance` | Wheel portability and installed behavior through `uvx`, `uv tool install` and `uv run` | No |
-| `sdist-acceptance` | Source archive round-trip; see [Packaging](packaging.md#test-the-source-archive) | No |
+| App | What it exercises |
+| --- | --- |
+| `ssh-stdio` | Stdio protocol suites against the installed native binary |
+| `ssh-baseline` | Container-backed SSH, SFTP and sudo with separate accounts |
+| `ssh-native` | Loopback SSH and SFTP, output, collectors and quarantine |
+| `mkdir-acceptance`, `rename-acceptance`, `remove-file-acceptance`, `remove-directory-acceptance`, `replace-file-acceptance` | Individual loopback SFTP mutations |
+| `output-acceptance` | Output retention and range reads over native and controller routes |
+| `progress-acceptance` | Progress on native, controller and SFTP routes |
+| `controller-scripts` | Hostless controller scripts and local process handling |
+| `doctor-acceptance` | Startup checks and target SSH resolution |
+| `bundle-acceptance` | Bundle build, inspection, digest verification and module execution |
+| `catalog-acceptance` | Shipped catalog tools against EFI-booted Linux guests |
+| `workflow-catalog-acceptance` | Health, service diagnosis and service restart examples in the catalog guest |
+| `workflow-files-acceptance` | Configuration-replacement example in the deployment container |
+| `workflow-acceptance` | Both workflow apps, catalog first |
+| `wheel-acceptance` | Wheel portability and installed behavior through `uvx`, `uv tool install` and `uv run` |
+| `sdist-acceptance` | Source archive round-trip; see [Packaging](packaging.md#test-the-source-archive) |
 
 ## Fixture and runtime inputs
 

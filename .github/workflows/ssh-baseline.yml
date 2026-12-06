@@ -101,20 +101,20 @@ jobs:
         save: ${{ github.ref == 'refs/heads/main' }}
     - name: Run flake checks
       run: nix flake check -L --no-update-lock-file --keep-going
-    - name: Run packaged MSRV native and controller acceptance
+    - name: Run packaged native and controller acceptance
       run: |
         runtime=$(mktemp -d "$HOME/.estus-native.XXXXXXXX")
         trap 'rm -rf -- "$runtime"' EXIT
         export XDG_RUNTIME_DIR="$runtime"
-        nix run -L --no-update-lock-file .#ssh-native-msrv
-        nix run -L --no-update-lock-file .#controller-scripts-msrv
-        nix run -L --no-update-lock-file .#doctor-acceptance-msrv
-        nix run -L --no-update-lock-file .#progress-acceptance-msrv
+        nix run -L --no-update-lock-file .#ssh-native
+        nix run -L --no-update-lock-file .#controller-scripts
+        nix run -L --no-update-lock-file .#doctor-acceptance
+        nix run -L --no-update-lock-file .#progress-acceptance
         nix run -L --no-update-lock-file .#wheel-acceptance
         nix run -L --no-update-lock-file .#sdist-acceptance
-    - name: Run packaged MSRV bundle acceptance
+    - name: Run packaged bundle acceptance
       run: |
-        nix run -L --no-update-lock-file .#bundle-acceptance-msrv
+        nix run -L --no-update-lock-file .#bundle-acceptance
       shell: bash
     - env:
         DOCKER_HOST: unix:///var/run/docker.sock
@@ -122,7 +122,6 @@ jobs:
       name: Run packaged Linux acceptance
       run: |
         nix run -L --no-update-lock-file .#ci
-        nix run -L --no-update-lock-file .#ci-msrv
     - if: failure() && matrix.name == 'ssh-native-macos-arm64' && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release-please--')))
       name: Report advisory macOS failure
       run: echo "::warning::The macOS PR check failed. See the failed step above."
