@@ -7,7 +7,7 @@
   perSystem = { pkgs, estusBuild, ... }:
     let
       sourceRoot = ../..;
-      inherit (estusBuild) craneLib commonArgs defaultBuild package acceptance buildTimings;
+      inherit (estusBuild) craneLib commonArgs depsArgs defaultBuild package acceptance buildTimings;
       msrvToolchain = (pkgs.extend inputs.rust-overlay.overlays.default).rust-bin.stable."1.88.0".minimal;
       msrvLib = craneLib.overrideToolchain msrvToolchain;
       fuzzLib = craneLib.overrideToolchain (p:
@@ -30,12 +30,12 @@
       };
       msrvCheck = msrvLib.mkCargoDerivation (msrvCheckArgs // {
         pnameSuffix = "-msrv-check";
-        cargoArtifacts = msrvLib.buildDepsOnly msrvCheckArgs;
+        cargoArtifacts = msrvLib.buildDepsOnly (msrvCheckArgs // depsArgs);
         doInstallCargoArtifacts = false;
         installPhaseCommand = "mkdir -p $out";
       });
       coverage = import ../packages/coverage.nix {
-        inherit pkgs commonArgs;
+        inherit pkgs commonArgs depsArgs;
         craneLib = coverageLib;
         inherit (defaultBuild) controllerTestPrograms;
       };

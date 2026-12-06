@@ -1,8 +1,8 @@
-{ pkgs, craneLib, commonArgs, cargoTestExtraArgs ? "" }:
+{ pkgs, craneLib, commonArgs, depsArgs, cargoTestExtraArgs ? "" }:
 let
   controllerTestPrograms = [ pkgs.bash pkgs.coreutils ]
     ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.procps ];
-  cargoArtifacts = craneLib.buildDepsOnly commonArgs;
+  cargoArtifacts = craneLib.buildDepsOnly (commonArgs // depsArgs);
   package = craneLib.buildPackage (commonArgs // {
     inherit cargoArtifacts cargoTestExtraArgs;
     nativeBuildInputs = [ pkgs.makeWrapper pkgs.jq ];

@@ -7,7 +7,7 @@
 #
 # `craneLib` must use an official Rust toolchain with llvm-tools-preview:
 # instrumented build scripts crash at exit with nixpkgs' rustc.
-{ pkgs, craneLib, commonArgs, controllerTestPrograms }:
+{ pkgs, craneLib, commonArgs, depsArgs, controllerTestPrograms }:
 let
   # nixpkgs builds cargo-llvm-cov against a newer LLVM than its rustc, and the
   # package's own tests fail for that, so it isn't in the binary cache. The tool
@@ -18,7 +18,7 @@ let
 in
 coverageLib.cargoNextest (commonArgs // {
   pname = "estus-coverage";
-  cargoArtifacts = coverageLib.buildDepsOnly commonArgs;
+  cargoArtifacts = coverageLib.buildDepsOnly (commonArgs // depsArgs);
   nativeCheckInputs = controllerTestPrograms ++ [ pkgs.openssh pkgs.python314 ];
   withLlvmCov = true;
   cargoLlvmCovExtraArgs = "--ignore-run-fail --lcov --output-path $out/lcov.info";
