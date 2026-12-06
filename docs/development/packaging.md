@@ -60,5 +60,5 @@ The app sets the archive, build interpreter and catalog paths. If you run the ha
 With those inputs and `uv`, `tar` and a Rust toolchain available, run:
 
 ```sh
-cargo test --locked --test wheel source_distribution_roundtrip_preserves_manifest_selected_assets -- --ignored --exact
+cargo test --locked --test it -- --ignored --exact wheel::source_distribution_roundtrip_preserves_manifest_selected_assets
 ```

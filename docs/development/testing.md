@@ -8,7 +8,7 @@ Unit tests and the stdio protocol tests run without a network connection. The st
 
 ```sh
 cargo test --locked --lib
-cargo test --locked --test stdio_protocol --test stdio_catalog --test stdio_policy --test stdio_auth
+cargo test --locked --test it -- stdio_
 ```
 
 For changes to the Python bootstrap used by collectors, run its framing, execution and package prestate tests from the repository root:
@@ -19,9 +19,9 @@ python3 -I -m unittest discover -s src/native_payload -p 'test_bootstrap.py' -v
 
 ## Pick a suite
 
-Pass the suite name to `cargo test --test`. Tests that need extra setup are marked ignored; use the [acceptance apps](acceptance.md) rather than turning on all ignored tests at once.
+The integration suites are modules of one test target, `it` (`tests/it/`); pick them with a filter, for example `cargo test --locked --test it -- stdio_policy::`. The catalog guest suites and the Windows suite are targets of their own. Tests that need extra setup are marked ignored; use the [acceptance apps](acceptance.md) rather than turning on all ignored tests at once.
 
-| Suite | What it exercises |
+| Module or target | What it exercises |
 | --- | --- |
 | `stdio_protocol` | MCP framing, lifecycle, malformed input and shutdown |
 | `stdio_catalog`, `stdio_tools` | Discovery, schemas, resources and configured tool routes |
@@ -33,10 +33,12 @@ Pass the suite name to `cargo test --test`. Tests that need extra setup are mark
 | `bundle_cli` | Bundle inspection, verification and, with a pinned runtime, building and execution |
 | `doctor`, `progress` | Diagnostics and progress notifications, including real process and transport tests |
 | `ssh_local_exec`, `ssh_local_files`, `ssh_local_output`, `ssh_local_payload`, `ssh_local_quarantine` | Real loopback SSH, SFTP, output retention, collectors and write quarantine |
-| `ssh_e2e`, `sftp_protocol`, `deployment_boundary` | Container-backed transport, filename fidelity and isolated service accounts; `sftp_protocol` also has a network-free check |
-| `catalog` | Operational catalog tools and workflows against disposable QEMU guests |
-| `windows_e2e` | Windows only: `estus.exe` over MCP stdio and Windows' own `ssh.exe` against a Linux target in WSL2 |
+| `ssh_e2e`, `sftp_protocol`, `deployment_boundary` | Container-backed transport and the configuration-replacement workflow; `sftp_protocol` is network-free |
 | `wheel` | Installed wheel behavior, portability and the source archive round-trip |
+| `catalog` (target) | Operational catalog tools and workflows against disposable QEMU guests |
+| `windows_e2e` (target) | Windows only: `estus.exe` over MCP stdio and Windows' own `ssh.exe` against a Linux target in WSL2 |
+
+`nix flake check` builds the `it` target and the unit tests once, in the dev profile, and runs those that aren't ignored with nextest (`checks.tests`, nextest profile `nix`) against the release package. The acceptance apps run the ignored ones from that same build.
 
 ## Run a loopback SSH suite
 
@@ -48,7 +50,7 @@ nix develop --command bash -c '
   XDG_RUNTIME_DIR=$(mktemp -d "$HOME/.estus-test.XXXXXXXX")
   export XDG_RUNTIME_DIR
   trap '\''rm -rf -- "$XDG_RUNTIME_DIR"'\'' EXIT
-  cargo test --locked --test ssh_local_exec -- --ignored
+  cargo test --locked --test it -- --ignored ssh_local_exec::
 '
 ```
 

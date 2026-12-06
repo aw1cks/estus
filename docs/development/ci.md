@@ -24,7 +24,7 @@ Generation copies that tag onto each `uses:` line of the generated workflows (`n
 
 ## What runs on GitHub
 
-The SSH baseline workflow splits its work by platform. A `lint` job runs the checks that give the same answer everywhere once, on Linux x86-64: formatting, Clippy, the MSRV, advisories, licenses, docs, spelling and the workflows (`.#ci-checks.lint`; every flake check not in `.#ci-checks.platform` lands there). A test job per platform (`tests-linux-x86_64`, `tests-linux-arm64`, `tests-macos-arm64`) builds that platform's checks (`.#ci-checks.platform`: the package and its tests, the acceptance harness, the wheel, the Home Manager module, and Clippy on macOS), then runs the packaged acceptance suites. The container step runs only on Linux. The `native-windows-x86_64` job runs without Nix: it installs the flake's rustc and the MSRV with rustup, runs clippy on every target and builds with the MSRV. The fuzz workflow runs on Linux x86-64.
+The SSH baseline workflow splits its work by platform. A `lint` job runs the checks that give the same answer everywhere once, on Linux x86-64: formatting, Clippy, the MSRV, advisories, licenses, docs, spelling and the workflows (`.#ci-checks.lint`; every flake check not in `.#ci-checks.platform` lands there). A test job per platform (`tests-linux-x86_64`, `tests-linux-arm64`, `tests-macos-arm64`) builds that platform's checks (`.#ci-checks.platform`: the package, the tests (built once, in the dev profile; the acceptance apps reuse them), the wheel, the Home Manager module, and Clippy on macOS), then runs the packaged acceptance suites. The container step runs only on Linux. The `native-windows-x86_64` job runs without Nix: it installs the flake's rustc and the MSRV with rustup, runs clippy on every target and builds with the MSRV. The fuzz workflow runs on Linux x86-64.
 
 The SSH baseline workflow runs on every pull request and every push to `main`. A push to a branch other than `main` does not run it; open a pull request. Each push to `main` runs in its own concurrency group, so every commit gets a result and runs of consecutive pushes overlap. A pull request's runs share one group, so a new push to the PR cancels the previous run. The fuzz workflow runs only on pull requests that change `src/`, `fuzz/`, `Cargo.toml` or `Cargo.lock`, and weekly.
 
@@ -40,10 +40,10 @@ Two workflows report to GitHub code scanning, so findings show on the changed li
 
 | Layer | What it covers |
 | --- | --- |
-| Flake checks | Default native build and network-free tests, MSRV `cargo check` of every target, acceptance harness compilation, wheel build, formatting, Clippy, RustSec advisory checks, dependency bans, licenses and sources, documentation links, spelling, Python bootstrap and static checks, generated workflow consistency. CI splits them into `.#ci-checks.lint` and `.#ci-checks.platform`; `nix flake check` runs all of them |
+| Flake checks | Default native build, the tests built once in the dev profile with the network-free ones run by nextest, MSRV `cargo check` of every target, wheel build, formatting, Clippy, RustSec advisory checks, dependency bans, licenses and sources, documentation links, spelling, Python bootstrap and static checks, generated workflow consistency. CI splits them into `.#ci-checks.lint` and `.#ci-checks.platform`; `nix flake check` runs all of them |
 | Packaged native | Loopback SSH/SFTP, controller scripts, `doctor`, and progress notifications |
 | Packaged bundle | Bundle build, inspection, digest and module execution checks |
-| Linux containers | Installed stdio suites and the SSH/SFTP/sudo baseline against the native fixture |
+| Linux containers | The SSH/SFTP/sudo baseline against the native fixture |
 | Python distributions | Installed wheel acceptance and source archive round-trip on each SSH baseline platform |
 | Fuzzing | Build and replay committed corpora on relevant PRs; time-bounded mutation campaigns on scheduled and manual runs |
 | Release artifacts | Builds every release binary, wheel and the sdist, checks the glibc floor and static linkage, installs each in a distribution container or on macOS, and dry-runs the crate publish |
