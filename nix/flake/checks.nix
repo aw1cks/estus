@@ -1,8 +1,9 @@
 { inputs, ... }:
 {
-  perSystem = { pkgs, estusBuild, ... }:
+  perSystem = { pkgs, estusBuild, estusDev, ... }:
     let
-      inherit (estusBuild) package msrvBuild craneLib commonArgs cargoArtifacts acceptance wheel;
+      inherit (estusBuild) package craneLib commonArgs cargoArtifacts acceptance;
+      inherit (estusDev) msrvBuild wheel;
       sourceRoot = ../..;
     in
     {

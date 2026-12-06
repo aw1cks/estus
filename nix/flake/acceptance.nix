@@ -1,9 +1,9 @@
 { ... }:
 {
-  perSystem = { pkgs, estusBuild, ... }:
+  perSystem = { pkgs, estusBuild, estusDev, ... }:
     let
-      inherit (estusBuild) package acceptance msrvBuild msrvToolchain cargoVendor automationRuntime
-        directModuleBundle wheel automation automationMsrv commonArgs catalogVm catalogLabVm;
+      inherit (estusBuild) package acceptance automationRuntime directModuleBundle automation commonArgs;
+      inherit (estusDev) msrvBuild msrvToolchain cargoVendor wheel automationMsrv catalogVm catalogLabVm;
       inherit (import ../tests/libtest.nix { inherit pkgs; }) mkTestScript;
       runExactTest = { name, harness, scenario, extraFlags ? [ "--nocapture" ], extraSetup ? "" }:
         mkTestScript {
@@ -169,7 +169,7 @@
         in { inherit catalog files all; };
     in
     {
-      packages = {
+      legacyPackages = {
         catalog-acceptance = catalogAcceptance package acceptance;
         catalog-acceptance-msrv = catalogAcceptance msrvBuild.package msrvBuild.acceptance;
         bundle-acceptance = bundleAcceptance package acceptance automation;

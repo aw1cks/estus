@@ -1,8 +1,9 @@
 { ... }:
 {
-  perSystem = { pkgs, estusBuild, ... }:
+  perSystem = { pkgs, estusBuild, estusDev, ... }:
     let
-      inherit (estusBuild) craneLib fuzzLib package directModuleBundle;
+      inherit (estusBuild) craneLib package directModuleBundle;
+      inherit (estusDev) fuzzLib;
       devMcp = pkgs.writeShellScriptBin "estus-dev-mcp" ''
         unset ESTUS_CONFIG ESTUS_SSH_CONFIG ESTUS_SSH ESTUS_CATALOG_ROOT \
           ESTUS_ANSIBLE_BUNDLE
@@ -13,7 +14,7 @@
       '';
     in
     {
-      packages.dev-mcp = devMcp;
+      legacyPackages.dev-mcp = devMcp;
       apps.dev-mcp = {
         type = "app";
         program = "${devMcp}/bin/estus-dev-mcp";

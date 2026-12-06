@@ -47,7 +47,7 @@
         uses = nixCache;
         "with" = {
           # Rust changes must refresh immutable caches, not just Nix changes.
-          primary-key = prefix + "\${{ hashFiles('**/*.nix', 'flake.lock', '**/Cargo.toml', 'Cargo.lock', '**/*.rs') }}";
+          primary-key = prefix + "\${{ hashFiles('**/*.nix', '**/flake.lock', '**/Cargo.toml', 'Cargo.lock', '**/*.rs') }}";
           restore-prefixes-first-match = prefix;
           save = true;
           # Fork tokens are read-only; builds still restore/save PR caches.
@@ -96,7 +96,7 @@
           "if" = "\${{ !startsWith(github.ref, 'refs/tags/') }}";
           uses = nixCache;
           "with" = {
-            primary-key = releaseCachePrefix + "\${{ hashFiles('**/*.nix', 'flake.lock') }}";
+            primary-key = releaseCachePrefix + "\${{ hashFiles('**/*.nix', '**/flake.lock') }}";
             restore-prefixes-first-match = releaseCachePrefix;
             save = true;
             purge = "\${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}";
@@ -494,7 +494,7 @@
               {
                 uses = nixCache;
                 "with" = {
-                  primary-key = cachePrefix + "fuzz-\${{ hashFiles('**/*.nix', 'flake.lock', '**/Cargo.toml', '**/Cargo.lock', '**/*.rs') }}";
+                  primary-key = cachePrefix + "fuzz-\${{ hashFiles('**/*.nix', '**/flake.lock', '**/Cargo.toml', '**/Cargo.lock', '**/*.rs') }}";
                   restore-prefixes-first-match = cachePrefix + "fuzz-";
                   save = true;
                   purge = "\${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}";
@@ -560,7 +560,7 @@
               {
                 uses = nixCache;
                 "with" = {
-                  primary-key = cachePrefix + "fuzz-\${{ hashFiles('**/*.nix', 'flake.lock', '**/Cargo.toml', '**/Cargo.lock', '**/*.rs') }}";
+                  primary-key = cachePrefix + "fuzz-\${{ hashFiles('**/*.nix', '**/flake.lock', '**/Cargo.toml', '**/Cargo.lock', '**/*.rs') }}";
                   restore-prefixes-first-match = cachePrefix + "fuzz-";
                   save = true;
                   purge = "\${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}";
@@ -605,6 +605,8 @@
               "nix/flake/release.nix"
               "nix/ci.nix"
               "flake.lock"
+              # The release dev shell's Rust toolchain comes from rust-overlay.
+              "nix/dev/flake.lock"
               "setup.py"
               "pyproject.toml"
               "MANIFEST.in"
@@ -1477,16 +1479,16 @@
         inherit name;
         text = ''
           : "''${DOCKER_HOST:?set DOCKER_HOST to the Docker-compatible Unix socket}"
-          export ESTUS_TEST_FIXTURE=${config.packages.ssh-fixture-image}
+          export ESTUS_TEST_FIXTURE=${config.legacyPackages.ssh-fixture-image}
           ${acceptance}/bin/ssh-stdio
           exec ${acceptance}/bin/ssh-baseline
         '';
       };
-      ci = mkCi "ci" config.packages.ssh-acceptance;
-      ciMsrv = mkCi "ci-msrv" config.packages.ssh-acceptance-msrv;
+      ci = mkCi "ci" config.legacyPackages.ssh-acceptance;
+      ciMsrv = mkCi "ci-msrv" config.legacyPackages.ssh-acceptance-msrv;
     in
     {
-      packages.github-workflows = generated;
+      legacyPackages.github-workflows = generated;
       checks.workflows = pkgs.runCommand "github-workflows-current" {
         nativeBuildInputs = [ pkgs.diffutils ];
       } ''

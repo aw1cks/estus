@@ -27,6 +27,8 @@ nix run .#automation-msrv -- --help
 
 The native packages put Nix-provided OpenSSH first on `PATH`. `.#automation-msrv` wraps the MSRV build with a prebuilt [Ansible bundle](../ansible-bundles.md). Use `nix develop` for a shell with the build and test tools. Nix only sees files included in the Git checkout: add new source files to Git before building the flake.
 
+`flake.nix` declares only the inputs that the published packages, the overlay and the Home Manager module need, so a flake that uses Estus as an input locks nothing else. Checks, dev shells, apps and the development builds such as `.#msrv`, `.#wheel` and `.#coverage` (the flake's `legacyPackages`) come from a flake-parts partition that adds the inputs in `nix/dev/flake.nix`, such as `rust-overlay` and `advisory-db`, locked in `nix/dev/flake.lock`. Run `nix flake update` in `nix/dev` to update those. Don't give an input there the name of one in `flake.nix`: inside the partition it would replace that input, and the development builds would stop matching the cached packages.
+
 ## Run the development MCP server
 
 ```sh

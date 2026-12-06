@@ -22,7 +22,7 @@ jobs:
       with:
         gc-max-store-size-linux: 2G
         gc-max-store-size-macos: 2G
-        primary-key: nix-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/*.nix', 'flake.lock') }}
+        primary-key: nix-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/*.nix', '**/flake.lock') }}
         purge: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
         purge-created: 0
         purge-prefixes: nix-release-${{ runner.os }}-${{ runner.arch }}-
@@ -67,7 +67,7 @@ jobs:
       with:
         gc-max-store-size-linux: 2G
         gc-max-store-size-macos: 2G
-        primary-key: nix-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/*.nix', 'flake.lock') }}
+        primary-key: nix-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/*.nix', '**/flake.lock') }}
         purge: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
         purge-created: 0
         purge-prefixes: nix-release-${{ runner.os }}-${{ runner.arch }}-
@@ -186,7 +186,7 @@ jobs:
       with:
         gc-max-store-size-linux: 2G
         gc-max-store-size-macos: 2G
-        primary-key: nix-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/*.nix', 'flake.lock') }}
+        primary-key: nix-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/*.nix', '**/flake.lock') }}
         purge: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
         purge-created: 0
         purge-prefixes: nix-release-${{ runner.os }}-${{ runner.arch }}-
@@ -253,6 +253,7 @@ name: Release artifacts
     - nix/flake/release.nix
     - nix/ci.nix
     - flake.lock
+    - nix/dev/flake.lock
     - setup.py
     - pyproject.toml
     - MANIFEST.in
