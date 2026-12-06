@@ -19,7 +19,13 @@ let
     else
       pkgs.runCommand "estus.toml" { nativeBuildInputs = [ cfg.package ]; } ''
         cp ${generated} estus.toml
-        estus --config estus.toml config check --no-path-checks
+        # Estus's error gives a line and column but never the offending key or
+        # value; show the generated file they refer to. It holds no secrets.
+        estus --config estus.toml config check --no-path-checks || {
+          echo "programs.estus.settings as estus.toml, which Estus rejected:" >&2
+          cat -n estus.toml >&2
+          exit 1
+        }
         cp estus.toml "$out"
       '';
 

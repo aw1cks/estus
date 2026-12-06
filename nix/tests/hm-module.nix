@@ -113,11 +113,19 @@ in
     '';
   hm-module-validation = pkgs.runCommand "estus-hm-module-validation" { } ''
     ${lib.concatMapAttrsStringSep "\n" (name: file: ": ${name} validated: ${file}") validated}
-    # Estus reports a structural error without naming the key.
+    # Estus reports a structural error without naming the key; the module then
+    # prints the numbered file, so the reported line shows the key.
     ${lib.concatMapAttrsStringSep "\n" (name: failure: ''
-      grep -q 'invalid configuration structure' ${failure}/testBuildFailure.log || {
+      log=${failure}/testBuildFailure.log
+      grep -q 'invalid configuration structure' "$log" || {
         echo "${name}: expected an unknown-key error in the validation log:" >&2
-        cat ${failure}/testBuildFailure.log >&2
+        cat "$log" >&2
+        exit 1
+      }
+      line=$(grep -o '"line":[0-9]*' "$log" | head -n 1 | cut -d: -f2)
+      grep -qE "^ *$line"$'\t'"unknown_key = true$" "$log" || {
+        echo "${name}: expected line $line of the numbered estus.toml to be the unknown key:" >&2
+        cat "$log" >&2
         exit 1
       }
     '') rejected}
