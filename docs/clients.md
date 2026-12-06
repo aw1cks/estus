@@ -114,10 +114,11 @@ Approval rules and the skill are not part of `programs.mcp`; set them on the
 client, as in the sections above.
 
 Use `programs.estus.package = inputs.estus.packages.${pkgs.stdenv.hostPlatform.system}.automation`
-for the build that ships an Ansible bundle. The default package puts its own
-OpenSSH first on `PATH`. On macOS that replaces Apple's `ssh`, which can break
-Keychain-backed keys and `UseKeychain` lines in `~/.ssh/config`; set
-`settings.ssh.executable = "/usr/bin/ssh"` to keep Apple's.
+for the build that ships an Ansible bundle. The package puts its own OpenSSH
+first on `PATH`, but on macOS the module sets `settings.ssh.executable` to
+Apple's `/usr/bin/ssh` by default, which reads Keychain-backed keys and
+`UseKeychain` lines in `~/.ssh/config`. To use OpenSSH from nixpkgs instead, set
+`settings.ssh.executable = "${pkgs.openssh}/bin/ssh"`.
 
 ### Overlay
 
