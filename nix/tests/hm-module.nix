@@ -41,6 +41,9 @@ let
   ownSsh = home { settings = settings // { ssh.executable = "/opt/ssh/bin/ssh"; }; };
   # What estus.toml holds: `settings` and the module's own defaults.
   generatedSettings = lib.recursiveUpdate settings (lib.optionalAttrs isDarwin { ssh.executable = "/usr/bin/ssh"; });
+  # Home Manager throws on a failed assertion when `config` is read.
+  evaluates = config: (builtins.tryEval config.programs.estus.enable).success;
+  relativeDropIn = settings // { targets_dir = "targets.d"; };
 
   # Evaluation-time expectations: name => holds.
   expectations = {
@@ -56,6 +59,9 @@ let
       (base.programs.estus.settings.ssh.executable or null) == (if isDarwin then "/usr/bin/ssh" else null);
     "settings.ssh.executable overrides that default" =
       ownSsh.programs.estus.settings.ssh.executable == "/opt/ssh/bin/ssh";
+    "a relative drop-in directory fails an assertion" = !evaluates (home { settings = relativeDropIn; });
+    "a relative drop-in directory is allowed with validate = false" =
+      evaluates (home { settings = relativeDropIn; estus.validate = false; });
   };
   failed = lib.attrNames (lib.filterAttrs (_: holds: !holds) expectations);
 

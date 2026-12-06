@@ -22,6 +22,12 @@ let
         estus --config estus.toml config check --no-path-checks
         cp estus.toml "$out"
       '';
+
+  # Drop-in directories named relative to estus.toml. The build-time check has
+  # only estus.toml, so it can't read them.
+  relativeDropIns = lib.filter
+    (key: cfg.settings ? ${key} && !lib.hasPrefix "/" (toString cfg.settings.${key}))
+    [ "profiles_dir" "groups_dir" "targets_dir" ];
 in
 {
   options.programs.estus = {
@@ -97,6 +103,20 @@ in
     programs.estus.settings = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
       ssh.executable = lib.mkDefault "/usr/bin/ssh";
     };
+
+    assertions = [
+      {
+        assertion = !cfg.validate || relativeDropIns == [ ];
+        message = ''
+          programs.estus.settings: ${lib.concatStringsSep ", " relativeDropIns} names a
+          directory relative to estus.toml, which the build-time check can't
+          read. Put those profiles, groups or targets in programs.estus.settings
+          itself (`profiles`, `groups`, `targets`), which merges across modules;
+          use an absolute path, such as a directory in the Nix store; or set
+          programs.estus.validate = false.
+        '';
+      }
+    ];
 
     xdg.configFile."estus/estus.toml".source = configFile;
 
