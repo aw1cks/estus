@@ -35,7 +35,7 @@ The native packages put Nix-provided OpenSSH first on `PATH`. `.#automation-msrv
 nix run --no-write-lock-file .#dev-mcp
 ```
 
-The tracked `.omp/mcp.json` starts this app with a five-minute client timeout. Without extra arguments the wrapper clears inherited Estus config and path overrides, pins the prebuilt bundle, and starts Estus with `--workstation` and no config. Run it directly if you need to see startup diagnostics on stderr.
+The tracked `.omp/mcp.json` starts this app with a 630-second client timeout, enough for the default `max_timeout_secs`. Without extra arguments the wrapper clears inherited Estus config and path overrides, pins the prebuilt bundle, and starts Estus with `--workstation` and no config. Run it directly if you need to see startup diagnostics on stderr.
 
 This app exposes the catalog's ordinary workstation overlays, such as `inspect_journal`, through your ordinary SSH identity. It leaves named-authority overlays hidden in this default setup. For those overlays, use a reviewed workstation config with a matching [authority](../concepts.md#authority) or an explicit unrestricted root sudo route. Use a [headless config](../configuration.md) instead when testing a fixed target policy.
 

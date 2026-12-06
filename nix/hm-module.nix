@@ -82,6 +82,27 @@ in
       '';
     };
 
+    mcp.recommendedTimeoutMs = lib.mkOption {
+      type = lib.types.ints.positive;
+      readOnly = true;
+      # Estus's default `limits.max_timeout_secs`; checks.hm-module compares it
+      # with what the package reports.
+      default = (((cfg.settings.limits or { }).max_timeout_secs or 600) + 30) * 1000;
+      defaultText = lib.literalExpression "(settings.limits.max_timeout_secs + 30) * 1000";
+      description = ''
+        A request timeout, in milliseconds, for MCP clients that have one, such
+        as OMP's `timeout`. Estus ends every call by its deadline, at most
+        `limits.max_timeout_secs` (600 by default) after the request arrives,
+        connection setup included; this adds 30 seconds for cleanup and the
+        reply. A client that gives up sooner reports a timeout while the
+        operation may still be running.
+
+        The module doesn't add it to {option}`programs.mcp.servers`, because
+        clients read that entry's fields differently; pass it to your client's
+        own setting. It doesn't see an `ESTUS_MAX_TIMEOUT_SECS` override.
+      '';
+    };
+
     validate = lib.mkOption {
       type = lib.types.bool;
       default = true;

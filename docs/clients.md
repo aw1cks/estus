@@ -10,6 +10,12 @@ stdout; diagnostics go to stderr.
 Always pass an **absolute path** to the config file. The client's working
 directory is not yours.
 
+If your client has a request timeout, set it to at least `max_timeout_secs + 30`
+seconds (630 seconds, or 630000 ms, with the default limits). Estus ends every
+call by its deadline: at most `[limits].max_timeout_secs` after the request
+arrives, connection setup included, plus a few seconds of cleanup. A client that
+gives up sooner reports a timeout while the operation may still be running.
+
 ## Claude Code
 
 ```sh
@@ -111,7 +117,11 @@ up through their own switch, for example
 `programs.claude-code.enableMcpIntegration = true`. Set
 `programs.estus.mcp.enable = false` to skip this and wire the client yourself.
 Approval rules and the skill are not part of `programs.mcp`; set them on the
-client, as in the sections above.
+client, as in the sections above. The module doesn't set a client timeout,
+because clients read that field differently;
+`programs.estus.mcp.recommendedTimeoutMs` holds the value from
+[above](#connecting-a-client), computed from `settings.limits`, for your
+client's own setting.
 
 Use `programs.estus.package = inputs.estus.packages.${pkgs.stdenv.hostPlatform.system}.automation`
 for the build that ships an Ansible bundle. The package puts its own OpenSSH
@@ -171,17 +181,16 @@ OMP reads project MCP servers from `.omp/mcp.json`:
       "type": "stdio",
       "command": "estus",
       "args": ["--config", "/absolute/path/to/estus.toml"],
-      "timeout": 300000
+      "timeout": 630000
     }
   }
 }
 ```
 
-`timeout` is the client's own limit in milliseconds. It is separate from the
-limits in your Estus config (`operation_timeout_secs`, `max_timeout_secs`; see
-[configuration](configuration.md)), so set it at least as high as the longest
-operation you allow. OMP hides the server's stderr and reports a failed start as
-a generic EOF; see [troubleshooting](troubleshooting.md).
+`timeout` is the client's own limit in milliseconds. Set it from your Estus
+config's `max_timeout_secs`, as [above](#connecting-a-client); 630000 fits the
+default limits. OMP hides the server's stderr and reports a failed start as a
+generic EOF; see [troubleshooting](troubleshooting.md).
 
 ## Choosing approvals
 

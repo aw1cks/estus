@@ -62,6 +62,8 @@ let
     "a relative drop-in directory fails an assertion" = !evaluates (home { settings = relativeDropIn; });
     "a relative drop-in directory is allowed with validate = false" =
       evaluates (home { settings = relativeDropIn; estus.validate = false; });
+    "recommendedTimeoutMs follows limits.max_timeout_secs" =
+      (home { settings = settings // { limits.max_timeout_secs = 900; }; }).programs.estus.mcp.recommendedTimeoutMs == 930000;
   };
   failed = lib.attrNames (lib.filterAttrs (_: holds: !holds) expectations);
 
@@ -91,7 +93,7 @@ in
   hm-module =
     assert lib.assertMsg (failed == [ ]) "Home Manager module expectations failed: ${lib.concatStringsSep "; " failed}";
     pkgs.runCommand "estus-hm-module" {
-      nativeBuildInputs = [ pkgs.python3 ];
+      nativeBuildInputs = [ pkgs.python3 pkgs.jq base.programs.estus.package ];
     } ''
       # The generated file is the settings as TOML, unchanged apart from the
       # module's defaults.
@@ -101,6 +103,13 @@ in
           if tomllib.load(generated) != json.load(expected):
               sys.exit("estus.toml does not match programs.estus.settings")
       EOF
+      # The module's copy of Estus's default max_timeout_secs matches the package.
+      max=$(estus --config ${configFile base} config check --no-path-checks --json | jq .limits.max_timeout_secs)
+      expected=$(( (max + 30) * 1000 ))
+      [ "$expected" = ${toString base.programs.estus.mcp.recommendedTimeoutMs} ] || {
+        echo "recommendedTimeoutMs is ${toString base.programs.estus.mcp.recommendedTimeoutMs}, expected $expected" >&2
+        exit 1
+      }
       touch "$out"
     '';
   hm-module-validation = pkgs.runCommand "estus-hm-module-validation" { } ''
