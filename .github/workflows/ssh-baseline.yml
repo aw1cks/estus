@@ -9,7 +9,9 @@ jobs:
     environment: binary-cache
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs:
-    - verify
+    - tests-linux
+    - tests-linux-arm64
+    - tests-macos
     permissions:
       contents: read
     runs-on: ${{ matrix.runner }}
@@ -46,19 +48,109 @@ jobs:
       fail-fast: false
       matrix:
         include:
-        - name: ssh-baseline-linux
-          runner: ubuntu-26.04
-        - name: ssh-baseline-linux-arm64
-          runner: ubuntu-26.04-arm
-        - name: ssh-native-macos-arm64
-          runner: macos-26
+        - runner: ubuntu-26.04
+        - runner: ubuntu-26.04-arm
+        - runner: macos-26
     timeout-minutes: 75
+  lint:
+    if: ${{ !startsWith(github.head_ref || github.ref_name, 'release-please--') }}
+    name: lint
+    permissions:
+      actions: write
+      contents: read
+    runs-on: ubuntu-26.04
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - uses: samueldr/lix-gha-installer-action@a0fee77b2a98bb7c5c0ed7ae6d6ad4903dbdad0d # v2026-06-15
+      with:
+        extra_nix_config: |
+          auto-optimise-store = false
+        github_access_token: ${{ secrets.GITHUB_TOKEN }}
+    - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+      with:
+        primary-key: nix-lint-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/*.nix', '**/flake.lock', '**/Cargo.toml', '**/Cargo.lock', '**/*.rs') }}
+        purge: ${{ github.ref == 'refs/heads/main' }}
+        purge-created: 0
+        purge-prefixes: nix-lint-${{ runner.os }}-${{ runner.arch }}-
+        purge-primary-key: never
+        restore-prefixes-first-match: nix-lint-${{ runner.os }}-${{ runner.arch }}-
+        save: ${{ github.ref == 'refs/heads/main' }}
+    - name: Run the platform-independent checks
+      run: nix build -L --no-update-lock-file --no-link --keep-going .#ci-checks.lint
+    - name: Evaluate the flake
+      run: nix flake check --no-build --no-update-lock-file
+    - if: github.ref == 'refs/heads/main'
+      name: Trim the store to what the next run reuses
+      run: |
+        nix build --no-update-lock-file --out-link "$RUNNER_TEMP/store-roots" .#ci-store-roots.lint
+        nix store gc
+    timeout-minutes: 45
+  release-check:
+    if: ${{ startsWith(github.head_ref || github.ref_name, 'release-please--') }}
+    name: release-check
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ubuntu-26.04
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        fetch-depth: 0
+        persist-credentials: false
+    - id: diff
+      name: Require a version bump and release notes only
+      run: |
+        set -euo pipefail
+        base=$(git merge-base origin/main HEAD)
+        echo "base=$base" >> "$GITHUB_OUTPUT"
+        others=$(git diff --name-only "$base" HEAD | grep -vxF \
+          -e CHANGELOG.md -e .github/release-please-manifest.json \
+          -e Cargo.toml -e Cargo.lock -e pyproject.toml | paste -sd ' ' - || true)
+        if [ -n "$others" ]; then
+          echo "::error::The release branch changes more than the release files: $others"
+          exit 1
+        fi
+        # Each manifest, with the crate's own version masked, must
+        # be unchanged.
+        mask() {
+          case "$1" in
+            Cargo.lock) sed '/^name = "estus-mcp"$/{n;s/^version = .*/version = ?/;}' ;;
+            *) sed '0,/^version = /s/^version = .*/version = ?/' ;;
+          esac
+        }
+        for file in Cargo.toml Cargo.lock pyproject.toml; do
+          if ! cmp -s <(git show "$base:$file" | mask "$file") <(git show "HEAD:$file" | mask "$file"); then
+            echo "::error::$file changes more than the crate's version."
+            exit 1
+          fi
+        done
+    - env:
+        BASE: ${{ steps.diff.outputs.base }}
+        GH_REPO: ${{ github.repository }}
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      name: Require the base to have passed the suite on main
+      run: |
+        set -euo pipefail
+        passed=$(gh api "repos/$GH_REPO/actions/workflows/ssh-baseline.yml/runs?head_sha=$BASE&event=push&status=success" --jq .total_count)
+        if [ "$passed" -eq 0 ]; then
+          echo "::error::$BASE has no successful SSH baseline run on main. release-please.yml runs this check again after the next one."
+          exit 1
+        fi
+    timeout-minutes: 5
   retry:
     if: ${{ always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && true }}
     name: Request a retry of infrastructure failures
     needs:
-    - verify
+    - lint
+    - release-check
     - windows
+    - tests-linux
+    - tests-linux-arm64
+    - tests-macos
+    - ssh-baseline-linux
+    - ssh-baseline-linux-arm64
     permissions:
       actions: write
     runs-on: ubuntu-26.04
@@ -70,13 +162,55 @@ jobs:
       name: Dispatch ci-retry.yml for this run
       run: gh workflow run ci-retry.yml --ref main -f run_id="$RUN_ID"
     timeout-minutes: 5
-  verify:
-    continue-on-error: ${{ matrix.name == 'ssh-native-macos-arm64' && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release-please--'))) }}
-    name: ${{ matrix.name }}
+  ssh-baseline-linux:
+    if: ${{ !cancelled() }}
+    name: ssh-baseline-linux
+    needs:
+    - lint
+    - release-check
+    - tests-linux
+    permissions: {}
+    runs-on: ubuntu-26.04
+    steps:
+    - env:
+        NEEDS: ${{ toJSON(needs) }}
+        RELEASE: ${{ startsWith(github.head_ref || github.ref_name, 'release-please--') }}
+      name: Require the jobs this check stands for
+      run: |
+        if [ "$RELEASE" = true ]; then jobs='["release-check"]'; else jobs='["lint", "tests-linux"]'; fi
+        if ! jq -e --argjson jobs "$jobs" '[.[$jobs[]].result] | all(. == "success")' <<<"$NEEDS" >/dev/null; then
+          echo "::error::A job this check stands for did not succeed: $(jq -rc --argjson jobs "$jobs" 'with_entries(select(.key | IN($jobs[]))) | map_values(.result)' <<<"$NEEDS")"
+          exit 1
+        fi
+    timeout-minutes: 5
+  ssh-baseline-linux-arm64:
+    if: ${{ !cancelled() }}
+    name: ssh-baseline-linux-arm64
+    needs:
+    - lint
+    - release-check
+    - tests-linux-arm64
+    permissions: {}
+    runs-on: ubuntu-26.04
+    steps:
+    - env:
+        NEEDS: ${{ toJSON(needs) }}
+        RELEASE: ${{ startsWith(github.head_ref || github.ref_name, 'release-please--') }}
+      name: Require the jobs this check stands for
+      run: |
+        if [ "$RELEASE" = true ]; then jobs='["release-check"]'; else jobs='["lint", "tests-linux-arm64"]'; fi
+        if ! jq -e --argjson jobs "$jobs" '[.[$jobs[]].result] | all(. == "success")' <<<"$NEEDS" >/dev/null; then
+          echo "::error::A job this check stands for did not succeed: $(jq -rc --argjson jobs "$jobs" 'with_entries(select(.key | IN($jobs[]))) | map_values(.result)' <<<"$NEEDS")"
+          exit 1
+        fi
+    timeout-minutes: 5
+  tests-linux:
+    if: ${{ !startsWith(github.head_ref || github.ref_name, 'release-please--') }}
+    name: tests-linux-x86_64
     permissions:
       actions: write
       contents: read
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-26.04
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
@@ -95,8 +229,8 @@ jobs:
         purge-primary-key: never
         restore-prefixes-first-match: nix-${{ runner.os }}-${{ runner.arch }}-
         save: ${{ github.ref == 'refs/heads/main' }}
-    - name: Run flake checks
-      run: nix flake check -L --no-update-lock-file --keep-going
+    - name: Run the platform's checks
+      run: nix build -L --no-update-lock-file --no-link --keep-going .#ci-checks.platform
     - name: Run packaged native and controller acceptance
       run: |
         runtime=$(mktemp -d "$HOME/.estus-native.XXXXXXXX")
@@ -114,11 +248,112 @@ jobs:
       shell: bash
     - env:
         DOCKER_HOST: unix:///var/run/docker.sock
-      if: runner.os == 'Linux'
       name: Run packaged Linux acceptance
       run: |
         nix run -L --no-update-lock-file .#ci
-    - if: failure() && matrix.name == 'ssh-native-macos-arm64' && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release-please--')))
+    - if: github.ref == 'refs/heads/main'
+      name: Trim the store to what the next run reuses
+      run: |
+        nix build --no-update-lock-file --out-link "$RUNNER_TEMP/store-roots" .#ci-store-roots.baseline
+        nix store gc
+    timeout-minutes: 75
+  tests-linux-arm64:
+    if: ${{ !startsWith(github.head_ref || github.ref_name, 'release-please--') }}
+    name: tests-linux-arm64
+    permissions:
+      actions: write
+      contents: read
+    runs-on: ubuntu-26.04-arm
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - uses: samueldr/lix-gha-installer-action@a0fee77b2a98bb7c5c0ed7ae6d6ad4903dbdad0d # v2026-06-15
+      with:
+        extra_nix_config: |
+          auto-optimise-store = false
+        github_access_token: ${{ secrets.GITHUB_TOKEN }}
+    - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+      with:
+        primary-key: nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/*.nix', '**/flake.lock', '**/Cargo.toml', '**/Cargo.lock', '**/*.rs') }}
+        purge: ${{ github.ref == 'refs/heads/main' }}
+        purge-created: 0
+        purge-prefixes: nix-${{ runner.os }}-${{ runner.arch }}-
+        purge-primary-key: never
+        restore-prefixes-first-match: nix-${{ runner.os }}-${{ runner.arch }}-
+        save: ${{ github.ref == 'refs/heads/main' }}
+    - name: Run the platform's checks
+      run: nix build -L --no-update-lock-file --no-link --keep-going .#ci-checks.platform
+    - name: Run packaged native and controller acceptance
+      run: |
+        runtime=$(mktemp -d "$HOME/.estus-native.XXXXXXXX")
+        trap 'rm -rf -- "$runtime"' EXIT
+        export XDG_RUNTIME_DIR="$runtime"
+        nix run -L --no-update-lock-file .#ssh-native
+        nix run -L --no-update-lock-file .#controller-scripts
+        nix run -L --no-update-lock-file .#doctor-acceptance
+        nix run -L --no-update-lock-file .#progress-acceptance
+        nix run -L --no-update-lock-file .#wheel-acceptance
+        nix run -L --no-update-lock-file .#sdist-acceptance
+    - name: Run packaged bundle acceptance
+      run: |
+        nix run -L --no-update-lock-file .#bundle-acceptance
+      shell: bash
+    - env:
+        DOCKER_HOST: unix:///var/run/docker.sock
+      name: Run packaged Linux acceptance
+      run: |
+        nix run -L --no-update-lock-file .#ci
+    - if: github.ref == 'refs/heads/main'
+      name: Trim the store to what the next run reuses
+      run: |
+        nix build --no-update-lock-file --out-link "$RUNNER_TEMP/store-roots" .#ci-store-roots.baseline
+        nix store gc
+    timeout-minutes: 75
+  tests-macos:
+    continue-on-error: ${{ github.event_name == 'pull_request' }}
+    if: ${{ !startsWith(github.head_ref || github.ref_name, 'release-please--') }}
+    name: tests-macos-arm64
+    permissions:
+      actions: write
+      contents: read
+    runs-on: macos-26
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - uses: samueldr/lix-gha-installer-action@a0fee77b2a98bb7c5c0ed7ae6d6ad4903dbdad0d # v2026-06-15
+      with:
+        extra_nix_config: |
+          auto-optimise-store = false
+        github_access_token: ${{ secrets.GITHUB_TOKEN }}
+    - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
+      with:
+        primary-key: nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/*.nix', '**/flake.lock', '**/Cargo.toml', '**/Cargo.lock', '**/*.rs') }}
+        purge: ${{ github.ref == 'refs/heads/main' }}
+        purge-created: 0
+        purge-prefixes: nix-${{ runner.os }}-${{ runner.arch }}-
+        purge-primary-key: never
+        restore-prefixes-first-match: nix-${{ runner.os }}-${{ runner.arch }}-
+        save: ${{ github.ref == 'refs/heads/main' }}
+    - name: Run the platform's checks
+      run: nix build -L --no-update-lock-file --no-link --keep-going .#ci-checks.platform
+    - name: Run packaged native and controller acceptance
+      run: |
+        runtime=$(mktemp -d "$HOME/.estus-native.XXXXXXXX")
+        trap 'rm -rf -- "$runtime"' EXIT
+        export XDG_RUNTIME_DIR="$runtime"
+        nix run -L --no-update-lock-file .#ssh-native
+        nix run -L --no-update-lock-file .#controller-scripts
+        nix run -L --no-update-lock-file .#doctor-acceptance
+        nix run -L --no-update-lock-file .#progress-acceptance
+        nix run -L --no-update-lock-file .#wheel-acceptance
+        nix run -L --no-update-lock-file .#sdist-acceptance
+    - name: Run packaged bundle acceptance
+      run: |
+        nix run -L --no-update-lock-file .#bundle-acceptance
+      shell: bash
+    - if: failure() && github.event_name == 'pull_request'
       name: Report advisory macOS failure
       run: echo "::warning::The macOS PR check failed. See the failed step above."
     - if: github.ref == 'refs/heads/main'
@@ -126,21 +361,12 @@ jobs:
       run: |
         nix build --no-update-lock-file --out-link "$RUNNER_TEMP/store-roots" .#ci-store-roots.baseline
         nix store gc
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-        - name: ssh-baseline-linux
-          runner: ubuntu-26.04
-        - name: ssh-baseline-linux-arm64
-          runner: ubuntu-26.04-arm
-        - name: ssh-native-macos-arm64
-          runner: macos-26
     timeout-minutes: 75
   windows:
     defaults:
       run:
         shell: bash
+    if: ${{ !startsWith(github.head_ref || github.ref_name, 'release-please--') }}
     name: native-windows-x86_64
     permissions:
       contents: read

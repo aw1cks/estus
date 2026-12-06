@@ -20,6 +20,10 @@ INFRASTRUCTURE=(
   "lost communication with the server"
   "runner has received a shutdown signal"
 )
+# What a required-check gate job reports when a job it stands for failed: the
+# gate's failure follows from that job's, so only that job is judged. Keep in
+# sync with gateFailure in nix/ci.nix.
+DERIVED="A job this check stands for did not succeed"
 
 # A run cannot be re-run while any of it is still in progress.
 status=
@@ -54,6 +58,10 @@ genuine=()
 while IFS=$'\t' read -r id name; do
   messages=$(gh api "repos/$GH_REPO/check-runs/$id/annotations" --jq '.[].message')
   cause=
+  if grep -qF -- "$DERIVED" <<<"$messages"; then
+    echo "follows another job: $name"
+    continue
+  fi
   for pattern in "${INFRASTRUCTURE[@]}"; do
     if grep -qF -- "$pattern" <<<"$messages"; then cause=$pattern; break; fi
   done
