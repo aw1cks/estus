@@ -1,9 +1,6 @@
 //! Network-free acceptance tests against the real stdio server and real POSIX children.
-#![cfg(unix)]
 
-#[allow(dead_code)]
-#[path = "support/mod.rs"]
-mod support;
+use crate::support;
 
 use std::{
     collections::BTreeMap,

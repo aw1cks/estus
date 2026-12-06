@@ -13,7 +13,7 @@
     {
       _module.args.estusBuild = {
         inherit (native) craneLib commonArgs depsArgs defaultBuild;
-        inherit (native.defaultBuild) cargoArtifacts acceptance buildTimings;
+        inherit (native.defaultBuild) cargoArtifacts testCargoArtifacts tests catalogTests acceptance buildTimings;
         inherit package automationRuntime directModuleBundle automation;
       };
       packages = {

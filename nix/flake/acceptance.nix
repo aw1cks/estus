@@ -2,7 +2,7 @@
 {
   perSystem = { pkgs, estusBuild, estusDev, ... }:
     let
-      inherit (estusBuild) package acceptance automationRuntime directModuleBundle automation commonArgs;
+      inherit (estusBuild) package tests catalogTests acceptance automationRuntime directModuleBundle automation commonArgs;
       inherit (estusDev) msrvToolchain cargoVendor wheel catalogVm catalogLabVm;
       inherit (import ../tests/libtest.nix { inherit pkgs; }) mkTestScript;
       runExactTest = { name, harness, scenario, extraFlags ? [ "--nocapture" ], extraSetup ? "" }:
@@ -18,12 +18,13 @@
         };
       wheelFlags = [
         "--ignored"
+        "wheel::"
         "--skip"
         "source_distribution_roundtrip_preserves_manifest_selected_assets"
       ];
       wheelRunner = runFilteredTest {
         name = "wheel-acceptance";
-        harness = "${acceptance}/libexec/wheel";
+        harness = "${tests}/libexec/it";
         listArgs = wheelFlags;
         runArgs = wheelFlags ++ [ "--nocapture" "--test-threads=1" ];
       };
@@ -33,15 +34,7 @@
         mkdir -p "$out/bin"
         makeWrapper ${wheelRunner} "$out/bin/wheel-acceptance" \
           --set ESTUS_TEST_WHEEL ${wheel}/${wheel.wheelName} \
-          --set ESTUS_TEST_STDIO_PROTOCOL ${acceptance}/libexec/stdio_protocol \
-          --set ESTUS_TEST_STDIO_CATALOG ${acceptance}/libexec/stdio_catalog \
-          --set ESTUS_TEST_STDIO_FILES ${acceptance}/libexec/stdio_files \
-          --set ESTUS_TEST_STDIO_OUTPUT ${acceptance}/libexec/stdio_output \
-          --set ESTUS_TEST_STDIO_EXEC ${acceptance}/libexec/stdio_exec \
-          --set ESTUS_TEST_STDIO_POLICY ${acceptance}/libexec/stdio_policy \
-          --set ESTUS_TEST_STDIO_TOOLS ${acceptance}/libexec/stdio_tools \
-          --set ESTUS_TEST_STDIO_CONTROLLER ${acceptance}/libexec/stdio_controller \
-          --set ESTUS_TEST_CONTROLLER_SUITE ${acceptance}/libexec/controller \
+          --set ESTUS_TEST_SUITE ${tests}/libexec/it \
           --set ESTUS_TEST_BINARY ${package}/bin/estus \
           --set ESTUS_TEST_ANSIBLE_BUNDLE ${directModuleBundle} \
           --set ESTUS_TEST_CATALOG_ASSETS ${package}/share/estus/catalog \
@@ -57,8 +50,8 @@
       '';
       sdistRunner = runExactTest {
         name = "sdist-acceptance";
-        harness = "${acceptance}/libexec/wheel";
-        scenario = "source_distribution_roundtrip_preserves_manifest_selected_assets";
+        harness = "${tests}/libexec/it";
+        scenario = "wheel::source_distribution_roundtrip_preserves_manifest_selected_assets";
         extraFlags = [ "--nocapture" "--test-threads=1" ];
         extraSetup = ''
           ESTUS_CLEANUP_DIR=$(${pkgs.coreutils}/bin/mktemp -d)
@@ -79,15 +72,6 @@
           --set ESTUS_TEST_BUILD_PYTHON ${wheel.buildPython}/bin/python \
           --set ESTUS_TEST_NATIVE_CATALOG ${package}/share/estus/catalog \
           --set ESTUS_TEST_WHEEL ${wheel}/${wheel.wheelName} \
-          --set ESTUS_TEST_STDIO_PROTOCOL ${acceptance}/libexec/stdio_protocol \
-          --set ESTUS_TEST_STDIO_CATALOG ${acceptance}/libexec/stdio_catalog \
-          --set ESTUS_TEST_STDIO_FILES ${acceptance}/libexec/stdio_files \
-          --set ESTUS_TEST_STDIO_OUTPUT ${acceptance}/libexec/stdio_output \
-          --set ESTUS_TEST_STDIO_EXEC ${acceptance}/libexec/stdio_exec \
-          --set ESTUS_TEST_STDIO_POLICY ${acceptance}/libexec/stdio_policy \
-          --set ESTUS_TEST_STDIO_TOOLS ${acceptance}/libexec/stdio_tools \
-          --set ESTUS_TEST_STDIO_CONTROLLER ${acceptance}/libexec/stdio_controller \
-          --set ESTUS_TEST_CONTROLLER_SUITE ${acceptance}/libexec/controller \
           --set ESTUS_TEST_BINARY ${package}/bin/estus \
           --set ESTUS_TEST_ANSIBLE_BUNDLE ${directModuleBundle} \
           --set ESTUS_TEST_CATALOG_ASSETS ${package}/share/estus/catalog \
@@ -101,24 +85,29 @@
             # Nix build environment, and this test builds the sdist outside one.
             "--prefix LIBRARY_PATH : ${pkgs.libiconv}/lib"}
       '';
+      bundleRunner = runFilteredTest {
+        name = "bundle-acceptance";
+        harness = "${tests}/libexec/it";
+        listArgs = [ "--ignored" "bundle_cli::" ];
+        runArgs = [ "--ignored" "--nocapture" "--test-threads=2" "bundle_cli::" ];
+      };
       bundleAcceptance = pkgs.runCommand "estus-bundle-acceptance" {
         nativeBuildInputs = [ pkgs.makeWrapper ];
       } ''
         mkdir -p "$out/bin"
-        makeWrapper ${acceptance}/libexec/bundle_cli "$out/bin/bundle-acceptance" \
+        makeWrapper ${bundleRunner} "$out/bin/bundle-acceptance" \
           --set ESTUS_TEST_BINARY ${package}/bin/estus \
           --set ESTUS_TEST_AUTOMATION_BINARY ${automation}/bin/estus \
           --set ESTUS_TEST_ANSIBLE_PYTHON ${automationRuntime}/bin/python3 \
           --set ESTUS_TEST_ANSIBLE_BUNDLE ${directModuleBundle} \
           --set ANSIBLE_COLLECTIONS_PATH ${automationRuntime}/collections \
-          --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.openssh pkgs.coreutils ]} \
-          --add-flags '--include-ignored --nocapture --test-threads=2'
+          --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.openssh pkgs.coreutils ]}
       '';
       catalogAcceptance = pkgs.runCommand "estus-catalog-acceptance" {
         nativeBuildInputs = [ pkgs.makeWrapper ];
       } ''
         mkdir -p "$out/bin"
-        makeWrapper ${acceptance}/libexec/catalog "$out/bin/catalog-acceptance" \
+        makeWrapper ${catalogTests}/libexec/catalog "$out/bin/catalog-acceptance" \
           --set ESTUS_TEST_BINARY ${package}/bin/estus \
           --set ESTUS_TEST_ANSIBLE_BUNDLE ${directModuleBundle} \
           --set ESTUS_TEST_CATALOG_ASSETS ${commonArgs.src}/catalog \
@@ -130,7 +119,7 @@
       '';
       workflowCatalogRunner = runFilteredTest {
         name = "workflow-catalog-acceptance";
-        harness = "${acceptance}/libexec/catalog";
+        harness = "${catalogTests}/libexec/catalog";
         listArgs = [ "--ignored" "workflows::" ];
         runArgs = [ "--ignored" "--nocapture" "--test-threads=2" "workflows::" ];
       };
@@ -149,8 +138,8 @@
       '';
       workflowFilesRunner = runExactTest {
         name = "workflow-files-acceptance";
-        harness = "${acceptance}/libexec/deployment_boundary";
-        scenario = "configuration_replacement_workflow";
+        harness = "${tests}/libexec/it";
+        scenario = "deployment_boundary::configuration_replacement_workflow";
       };
       workflowFilesAcceptance = pkgs.runCommand "estus-workflow-files-acceptance" {
         nativeBuildInputs = [ pkgs.makeWrapper ];
@@ -184,19 +173,6 @@
         bundle-acceptance = app "${bundleAcceptance}/bin/bundle-acceptance";
         wheel-acceptance = app "${wheelAcceptance}/bin/wheel-acceptance";
         sdist-acceptance = app "${sdistAcceptance}/bin/sdist-acceptance";
-      } // pkgs.lib.genAttrs [
-        "ssh-baseline"
-        "ssh-stdio"
-        "ssh-native"
-        "mkdir-acceptance"
-        "rename-acceptance"
-        "remove-file-acceptance"
-        "remove-directory-acceptance"
-        "replace-file-acceptance"
-        "output-acceptance"
-        "progress-acceptance"
-        "controller-scripts"
-        "doctor-acceptance"
-      ] (name: app "${acceptance}/bin/${name}");
+      } // pkgs.lib.genAttrs acceptance.appNames (name: app "${acceptance}/bin/${name}");
     };
 }

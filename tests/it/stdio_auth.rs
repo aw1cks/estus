@@ -1,4 +1,3 @@
-#![cfg(unix)]
 use std::{
     path::{Path, PathBuf},
     process::Command,

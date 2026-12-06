@@ -1,6 +1,5 @@
 //! Offline AnsiballZ bundle CLI acceptance: verification never needs Python or SSH,
 //! and building is delegated to an explicitly selected external interpreter.
-#![cfg(unix)]
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::{
@@ -129,7 +128,7 @@ fn inspect_rejects_missing_tampered_and_oversized_bundle_entries() -> Result<()>
 }
 
 #[test]
-fn build_rejects_relative_missing_python_and_existing_output_before_spawning() -> Result<()> {
+fn build_rejects_relative_and_missing_python_before_spawning() -> Result<()> {
     let work = tempfile::tempdir()?;
     for (label, python, expected) in [
         (
@@ -167,13 +166,26 @@ fn build_rejects_relative_missing_python_and_existing_output_before_spawning() -
         ensure!(!output_dir.exists(), "{label}: retained a partial bundle");
     }
 
-    // An existing output path is never replaced, even when the interpreter is valid.
-    let python = std::env::var_os("ESTUS_TEST_ANSIBLE_PYTHON")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute());
-    let Some(python) = python else {
-        return Ok(());
-    };
+    Ok(())
+}
+
+/// The external interpreter the bundle-acceptance runner pins.
+fn ansible_python() -> Result<PathBuf> {
+    let python = PathBuf::from(
+        std::env::var_os("ESTUS_TEST_ANSIBLE_PYTHON").context("set ESTUS_TEST_ANSIBLE_PYTHON")?,
+    );
+    ensure!(
+        python.is_absolute() && python.is_file(),
+        "ESTUS_TEST_ANSIBLE_PYTHON must name an absolute interpreter"
+    );
+    Ok(python)
+}
+
+#[test]
+#[ignore = "requires ESTUS_TEST_ANSIBLE_PYTHON"]
+fn build_never_replaces_an_existing_output_path() -> Result<()> {
+    let python = ansible_python()?;
+    let work = tempfile::tempdir()?;
     let output_dir = work.path().join("out-existing");
     fs::create_dir(&output_dir)?;
     fs::write(output_dir.join("sentinel"), b"keep")?;
@@ -202,15 +214,9 @@ fn build_rejects_relative_missing_python_and_existing_output_before_spawning() -
 }
 
 #[test]
+#[ignore = "requires ESTUS_TEST_ANSIBLE_PYTHON"]
 fn build_and_inspect_round_trip_with_the_selected_external_interpreter() -> Result<()> {
-    let Some(python) = std::env::var_os("ESTUS_TEST_ANSIBLE_PYTHON") else {
-        return Ok(());
-    };
-    let python = PathBuf::from(python);
-    ensure!(
-        python.is_absolute() && python.is_file(),
-        "ESTUS_TEST_ANSIBLE_PYTHON must name an absolute interpreter"
-    );
+    let python = ansible_python()?;
     let work = tempfile::tempdir()?;
     let bundle = work.path().join("bundle");
     let build = invoke(

@@ -1,9 +1,6 @@
 //! Consumer-visible progress acceptance against the installed server and real children.
-#![cfg(unix)]
 
-#[allow(dead_code)]
-#[path = "support/mod.rs"]
-mod support;
+use crate::support;
 
 use std::{
     fs,

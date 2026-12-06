@@ -237,7 +237,6 @@ jobs:
         trap 'rm -rf -- "$runtime"' EXIT
         export XDG_RUNTIME_DIR="$runtime"
         nix run -L --no-update-lock-file .#ssh-native
-        nix run -L --no-update-lock-file .#controller-scripts
         nix run -L --no-update-lock-file .#doctor-acceptance
         nix run -L --no-update-lock-file .#progress-acceptance
         nix run -L --no-update-lock-file .#wheel-acceptance
@@ -290,7 +289,6 @@ jobs:
         trap 'rm -rf -- "$runtime"' EXIT
         export XDG_RUNTIME_DIR="$runtime"
         nix run -L --no-update-lock-file .#ssh-native
-        nix run -L --no-update-lock-file .#controller-scripts
         nix run -L --no-update-lock-file .#doctor-acceptance
         nix run -L --no-update-lock-file .#progress-acceptance
         nix run -L --no-update-lock-file .#wheel-acceptance
@@ -344,6 +342,8 @@ jobs:
         trap 'rm -rf -- "$runtime"' EXIT
         export XDG_RUNTIME_DIR="$runtime"
         nix run -L --no-update-lock-file .#ssh-native
+        # The Darwin build sandbox hides the process table, so `tests`
+        # skips these there; on Linux they ran in `tests`.
         nix run -L --no-update-lock-file .#controller-scripts
         nix run -L --no-update-lock-file .#doctor-acceptance
         nix run -L --no-update-lock-file .#progress-acceptance

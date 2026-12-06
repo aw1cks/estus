@@ -18,9 +18,8 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-use crate::{
-    command_succeeded, isolated, observed_master_count, private_boundary, support, wire_tool,
-};
+use super::{command_succeeded, observed_master_count, private_boundary, wire_tool};
+use crate::{isolated, support};
 use support::{Client, Log, WireServer, assert_masters_gone, masters, quote};
 
 fn combined(results: impl IntoIterator<Item = (&'static str, Result<()>)>) -> Result<()> {
@@ -192,8 +191,8 @@ async fn ssh_packaged_config_environment_and_privacy() -> Result<()> {
             let jump = client.call("exec_command", json!({"host":"viajump","command":"/usr/bin/id -u"})).await?;
             command_succeeded(&jump, "1000\n")?;
             private_boundary(&jump.to_string(), &markers)?;
-            let keys = crate::fixture_fingerprints(&fixture).await?;
-            crate::observed_authentications(&fixture, &keys, &[
+            let keys = super::fixture_fingerprints(&fixture).await?;
+            super::observed_authentications(&fixture, &keys, &[
                 ("mcp", 7), ("mcp-sudo", 3), ("mcp-admin", 2),
                 ("mcp-password", 0), ("mcp-tty", 0),
             ]).await?;
@@ -822,8 +821,8 @@ async fn ssh_packaged_channel_loss_preserves_healthy_master() -> Result<()> {
                 .context("channel-loss transport")?;
             ensure!(transport.split_ascii_whitespace().count() == 4);
             let owned = observed_master_count(&client.log, 1).await?;
-            let keys = crate::fixture_fingerprints(&fixture).await?;
-            crate::observed_authentications(
+            let keys = super::fixture_fingerprints(&fixture).await?;
+            super::observed_authentications(
                 &fixture,
                 &keys,
                 &[

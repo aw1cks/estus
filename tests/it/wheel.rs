@@ -1,8 +1,6 @@
 //! Explicit, network-enabled acceptance of the portable artifact through real uv channels.
-#![cfg(unix)]
 
-#[allow(dead_code)]
-mod support;
+use crate::support;
 
 use estus::internal::catalog_assets as assets;
 
@@ -21,6 +19,18 @@ use tempfile::TempDir;
 use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 
 const SETUP: Duration = Duration::from_secs(900);
+
+// The stdio modules of the `it` suite, run again against the installed launcher.
+const STDIO_MODULES: [&str; 8] = [
+    "stdio_protocol::",
+    "stdio_catalog::",
+    "stdio_files::",
+    "stdio_output::",
+    "stdio_exec::",
+    "stdio_policy::",
+    "stdio_tools::",
+    "stdio_controller::",
+];
 
 fn selection_metadata(output: &Path, canonical: &Value, selected: &[&str]) -> Result<()> {
     let path = output.join("catalog-selection.json");
@@ -395,7 +405,7 @@ async fn ordinary_ssh(installed: &Installed) -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "downloads managed Python/Ansible; requires portable wheel, installed suites, Nix OpenSSH/coreutils, trusted temporary ancestry and non-root account"]
+#[ignore = "downloads managed Python/Ansible; requires portable wheel, ESTUS_TEST_SUITE, Nix OpenSSH/coreutils, trusted temporary ancestry and non-root account"]
 async fn installed_wheel_channels() -> Result<()> {
     let wheel = input("ESTUS_TEST_WHEEL")?;
     ensure!(
@@ -404,23 +414,7 @@ async fn installed_wheel_channels() -> Result<()> {
             .is_some_and(|extension| extension == "whl"),
         "expected an actual wheel file"
     );
-    let stdio_suites = [
-        "protocol",
-        "catalog",
-        "files",
-        "output",
-        "exec",
-        "policy",
-        "tools",
-        "controller",
-    ]
-    .iter()
-    .map(|suffix| {
-        let var = format!("ESTUS_TEST_STDIO_{}", suffix.to_ascii_uppercase());
-        executable(&input(&var)?).with_context(|| format!("failed to resolve {var}"))
-    })
-    .collect::<std::result::Result<Vec<_>, _>>()?;
-    let controller = executable(&input("ESTUS_TEST_CONTROLLER_SUITE")?)?;
+    let suite = executable(&input("ESTUS_TEST_SUITE")?)?;
     let bundle = PathBuf::from(
         std::env::var_os("ESTUS_TEST_ANSIBLE_BUNDLE").context("set ESTUS_TEST_ANSIBLE_BUNDLE")?,
     );
@@ -789,23 +783,24 @@ async fn installed_wheel_channels() -> Result<()> {
             "{channel} extra registered tools"
         );
     }
-    for suite in stdio_suites {
-        checked_suite(
-            installed
-                .command(&suite)
-                .args(["--nocapture", "--test-threads=1"])
-                .env("ESTUS_TEST_BINARY", installed.launcher(false))
-                .env("ESTUS_TEST_CATALOG", &direct_catalog),
-        )
-        .await?;
-    }
+    // The stdio modules against the installed launcher, then the controller
+    // cases that cannot run in the Darwin build sandbox against the extra one.
+    checked_suite(
+        installed
+            .command(&suite)
+            .args(["--nocapture", "--test-threads=1"])
+            .args(STDIO_MODULES)
+            .env("ESTUS_TEST_BINARY", installed.launcher(false))
+            .env("ESTUS_TEST_CATALOG", &direct_catalog),
+    )
+    .await?;
     for case in [
-        "real_stream_capture_nonzero_and_signal_are_distinct",
-        "normal_exit_timeout_cancel_eof_and_sigterm_clean_actual_group_children",
+        "controller::real_stream_capture_nonzero_and_signal_are_distinct",
+        "controller::normal_exit_timeout_cancel_eof_and_sigterm_clean_actual_group_children",
     ] {
         checked_suite(
             installed
-                .command(&controller)
+                .command(&suite)
                 .args(["--include-ignored", "--exact", case, "--nocapture"])
                 .env("ESTUS_TEST_BINARY", installed.launcher(true)),
         )

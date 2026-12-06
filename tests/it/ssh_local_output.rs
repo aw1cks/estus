@@ -1,12 +1,6 @@
 //! Command output retention: ranges, permissions, quotas and argv/native routes.
-#![cfg(unix)]
-#[path = "support/ssh_local.rs"]
-#[allow(dead_code)]
-mod sshl;
-#[path = "support/core.rs"]
-#[allow(dead_code)]
-// Shared support items used by other suites are inert here.
-mod support;
+use crate::sshl;
+use crate::support;
 use sshl::*;
 
 use anyhow::Context;
