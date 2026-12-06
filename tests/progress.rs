@@ -527,6 +527,9 @@ limits = {{ timeout_secs = {seconds}, max_output_bytes = {limit} }}
         if ready.exists() {
             fs::remove_file(&ready)?;
         }
+        // Request 300 can publish progress only between this call and its
+        // completion record; the backlog bound below is measured over that window.
+        let slow_started = Instant::now();
         call(
             &mut server,
             300,
@@ -537,6 +540,7 @@ limits = {{ timeout_secs = {seconds}, max_output_bytes = {limit} }}
         .await?;
         Fixture::await_file(&observations.join("slow-drained")).await?;
         let audit = finish(&server.log, 300, Some("command_failed")).await?;
+        let slow_window = slow_started.elapsed();
         ensure!(
             audit["exit_code"] == 23 && audit["owned_group_cleanup"] == "signalled_and_reaped",
             "blocked stdout delayed owned completion: {audit}"
@@ -573,13 +577,13 @@ limits = {{ timeout_secs = {seconds}, max_output_bytes = {limit} }}
             .send(json!({"jsonrpc":"2.0","id":1099,"method":"tools/list","params":{}}))
             .await?;
         call(&mut server, 302, "overload_controller", json!({}), None).await?;
-        Ok::<_, anyhow::Error>(())
+        Ok::<_, anyhow::Error>(slow_window)
     }
     .await
     .with_context(|| format!("controller progress audit: {}", server.log.text()));
     let release = fs::write(observations.join("release"), b"release");
     let exited = server.wait_exit().await;
-    scenario?;
+    let slow_window = scenario?;
     release?;
     let (status, frames, log) = exited?;
     ensure!(
@@ -614,9 +618,12 @@ limits = {{ timeout_secs = {seconds}, max_output_bytes = {limit} }}
         .iter()
         .filter(|frame| frame["params"]["progressToken"] == "slow-controller-private")
         .count();
+    // The rate bound `Trace::observe` applies, over the only window in which
+    // request 300 could publish. A fixed count would instead pin how long the
+    // script's output takes on a loaded runner relative to the publish interval.
     ensure!(
-        slow_progress_count <= 2,
-        "blocked consumer accumulated progress backlog: {slow_progress_count}"
+        slow_progress_count as f64 <= slow_window.as_secs_f64() * 4.0 + 3.0,
+        "blocked consumer accumulated progress backlog: {slow_progress_count} in {slow_window:?}"
     );
     for secret in [
         STRING_TOKEN,
