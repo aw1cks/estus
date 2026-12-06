@@ -17,13 +17,12 @@ Run an app with `nix run .#<app>`. Every app tests the default build; the source
 
 | App | What it exercises |
 | --- | --- |
-| `ssh-stdio` | Stdio protocol suites against the installed native binary |
 | `ssh-baseline` | Container-backed SSH, SFTP and sudo with separate accounts |
 | `ssh-native` | Loopback SSH and SFTP, output, collectors and quarantine |
 | `mkdir-acceptance`, `rename-acceptance`, `remove-file-acceptance`, `remove-directory-acceptance`, `replace-file-acceptance` | Individual loopback SFTP mutations |
-| `output-acceptance` | Output retention and range reads over native and controller routes |
+| `output-acceptance` | Output retention and range reads over native SSH |
 | `progress-acceptance` | Progress on native, controller and SFTP routes |
-| `controller-scripts` | Hostless controller scripts and local process handling |
+| `controller-scripts` | macOS only: the controller tests the Darwin build sandbox can't run |
 | `doctor-acceptance` | Startup checks and target SSH resolution |
 | `bundle-acceptance` | Bundle build, inspection, digest verification and module execution |
 | `catalog-acceptance` | Shipped catalog tools against EFI-booted Linux guests |
