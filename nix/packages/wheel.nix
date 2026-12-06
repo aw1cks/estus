@@ -30,7 +30,7 @@ let
     src = sourceRoot;
     filter = path: type:
       let relative = lib.removePrefix "${toString sourceRoot}/" path;
-      in !builtins.elem relative [ "fuzz" "tests" "nix/result" ]
+      in !builtins.elem relative [ "fuzz" "tests" "nix/result" "nix/dev" ]
       && !lib.hasPrefix "nix/result/" relative
       && !lib.hasPrefix "tests/" relative && (
         craneLib.filterCargoSources path type

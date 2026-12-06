@@ -7,8 +7,11 @@ let
   commonArgs = {
     src = pkgs.lib.cleanSourceWith {
       src = sourceRoot;
+      # Filters keep every directory, even one left empty, so name the ones
+      # that hold nothing a build reads.
       filter = path: type:
         path != "${toString sourceRoot}/fuzz"
+        && path != "${toString sourceRoot}/nix/dev"
         && path != "${toString sourceRoot}/nix/result"
         && !pkgs.lib.hasPrefix "${toString sourceRoot}/nix/result/" path
         && (craneLib.filterCargoSources path type

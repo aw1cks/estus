@@ -9,6 +9,8 @@
     extra-trusted-public-keys = [ "aw1cks-estus.cachix.org-1:J4jI1cSMiSkNNjHbyA1wyavdwMeqT2EHAwuboKZ/jNk=" ];
   };
 
+  # Only what a flake that uses Estus as an input needs. Development and CI
+  # inputs are in nix/dev/flake.nix; see `partitions` below.
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     crane.url = "github:ipetkov/crane";
@@ -16,27 +18,36 @@
       url = "github:hercules-ci/flake-parts";
       inputs.nixpkgs-lib.follows = "nixpkgs";
     };
-    rust-overlay = {
-      url = "github:oxalica/rust-overlay";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
-    advisory-db = {
-      url = "github:rustsec/advisory-db";
-      flake = false;
-    };
   };
 
   outputs = inputs: inputs.flake-parts.lib.mkFlake { inherit inputs; } {
     imports = [
-      ./nix/ci.nix
+      inputs.flake-parts.flakeModules.partitions
       ./nix/flake/packages.nix
       ./nix/flake/overlays.nix
-      ./nix/flake/acceptance.nix
-      ./nix/flake/checks.nix
-      ./nix/flake/devshells.nix
-      ./nix/flake/release.nix
       ./nix/flake/modules.nix
     ];
+
+    # Checks, dev shells, apps and the development builds (`legacyPackages`)
+    # come from the `dev` partition, which adds the inputs locked in
+    # nix/dev/flake.lock. Consumers' lock files never include them.
+    partitionedAttrs = {
+      apps = "dev";
+      checks = "dev";
+      devShells = "dev";
+      legacyPackages = "dev";
+    };
+    partitions.dev = {
+      extraInputsFlake = ./nix/dev;
+      module.imports = [
+        ./nix/ci.nix
+        ./nix/flake/dev-packages.nix
+        ./nix/flake/acceptance.nix
+        ./nix/flake/checks.nix
+        ./nix/flake/devshells.nix
+        ./nix/flake/release.nix
+      ];
+    };
 
     systems = [
       "aarch64-darwin"
