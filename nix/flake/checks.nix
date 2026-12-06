@@ -14,7 +14,7 @@
     {
       checks.package = package;
       checks.hm-module = hmModule.hm-module;
-      checks.hm-module-rejects-unknown-key = hmModule.hm-module-rejects-unknown-key;
+      checks.hm-module-validation = hmModule.hm-module-validation;
       # Compile every test target and run the network-free suite on the MSRV.
       # Never reuse artifacts produced by the default (newer) compiler.
       checks.msrv = msrvBuild.package;

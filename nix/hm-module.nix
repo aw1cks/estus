@@ -10,18 +10,16 @@ let
   configPath = "${config.xdg.configHome}/estus/estus.toml";
 
   # Fail the build, not the MCP client's startup, on a config Estus rejects.
-  # `auth explain` loads and validates the whole file offline, so it needs a
-  # declared target to run against. Loading also checks that configured file
-  # paths exist, which they may not inside the build sandbox.
+  # The build sandbox can't see the SSH config file or SSH executable the
+  # config may select, so those two aren't checked; everything else is.
   generated = tomlFormat.generate "estus.toml" cfg.settings;
-  targets = lib.attrNames (cfg.settings.targets or { });
   configFile =
-    if !cfg.validate || targets == [ ] then
+    if !cfg.validate then
       generated
     else
       pkgs.runCommand "estus.toml" { nativeBuildInputs = [ cfg.package ]; } ''
         cp ${generated} estus.toml
-        estus --config estus.toml auth explain ${lib.escapeShellArg (lib.head targets)} > /dev/null
+        estus --config estus.toml config check --no-path-checks
         cp estus.toml "$out"
       '';
 in
@@ -61,9 +59,9 @@ in
       description = ''
         Contents of {file}`$XDG_CONFIG_HOME/estus/estus.toml`. See
         <https://github.com/aw1cks/estus/blob/main/docs/configuration.md>
-        for every key. Unknown keys fail the build when at least one target is
-        declared. Estus does not expand `~` or environment variables, so use
-        absolute paths.
+        for every key. Unknown keys fail the build unless
+        {option}`validate` is off. Estus does not expand `~` or environment
+        variables, so use absolute paths.
       '';
     };
 
@@ -84,10 +82,10 @@ in
       description = ''
         Whether to load {option}`settings` with Estus at build time, so a
         rejected config fails `home-manager switch` instead of the MCP client's
-        startup. Only runs when `settings.targets` declares a target. Estus also
-        checks that files named in the config exist, so turn this off if
-        {option}`settings` names a file outside the Nix store, such as
-        `ssh.config_file`, that the build sandbox cannot see.
+        startup. The build sandbox can't see files outside the Nix store, so
+        it doesn't check that the SSH config file and SSH executable you set
+        (`ssh.config_file`, `ssh.executable`) exist; it does read drop-in
+        directories and the catalog.
       '';
     };
   };

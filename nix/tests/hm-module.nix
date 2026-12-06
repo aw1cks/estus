@@ -48,17 +48,27 @@ let
   };
   failed = lib.attrNames (lib.filterAttrs (_: holds: !holds) expectations);
 
-  # Estus rejects the file, so the build that writes it must fail, and say why.
-  expectRejected = name: settings: pattern:
-    let failure = pkgs.testers.testBuildFailure (configFile (home { inherit settings; }));
-    in pkgs.runCommand "estus-hm-rejects-${name}" { } ''
-      grep -q -- ${lib.escapeShellArg pattern} ${failure}/testBuildFailure.log || {
-        echo "expected ${lib.escapeShellArg pattern} in the validation log:" >&2
-        cat ${failure}/testBuildFailure.log >&2
-        exit 1
-      }
-      touch "$out"
-    '';
+  # Configs the build must check, each without a target in `settings` or with
+  # files the sandbox can't see.
+  targetsDir = pkgs.writeTextDir "targets.d/web-1.toml" ''
+    ssh_host = "web-1"
+  '';
+  validationCases = {
+    targets = settings;
+    workstation = { mode = "workstation"; };
+    targets-dir = removeAttrs settings [ "targets" ] // { targets_dir = "${targetsDir}/targets.d"; };
+    ssh-files-outside-the-store = settings // {
+      ssh = {
+        config_file = "${homeDirectory}/.ssh/estus_config";
+        executable = "/usr/bin/ssh";
+      };
+    };
+  };
+  # Each case builds as is, and fails to build with an unknown key.
+  validated = lib.mapAttrs (_: settings: configFile (home { inherit settings; })) validationCases;
+  rejected = lib.mapAttrs (_: settings:
+    pkgs.testers.testBuildFailure (configFile (home { settings = settings // { unknown_key = true; }; }))
+  ) validationCases;
 in
 {
   hm-module =
@@ -75,6 +85,16 @@ in
       EOF
       touch "$out"
     '';
-  # Estus reports a structural error without naming the key.
-  hm-module-rejects-unknown-key = expectRejected "unknown-key" (settings // { unknown_key = true; }) "invalid configuration structure";
+  hm-module-validation = pkgs.runCommand "estus-hm-module-validation" { } ''
+    ${lib.concatMapAttrsStringSep "\n" (name: file: ": ${name} validated: ${file}") validated}
+    # Estus reports a structural error without naming the key.
+    ${lib.concatMapAttrsStringSep "\n" (name: failure: ''
+      grep -q 'invalid configuration structure' ${failure}/testBuildFailure.log || {
+        echo "${name}: expected an unknown-key error in the validation log:" >&2
+        cat ${failure}/testBuildFailure.log >&2
+        exit 1
+      }
+    '') rejected}
+    touch "$out"
+  '';
 }

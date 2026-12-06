@@ -681,6 +681,18 @@ impl Config {
         &self.limits
     }
 
+    pub(crate) fn unchecked_paths(&self) -> &[&'static str] {
+        &self.unchecked_paths
+    }
+
+    /// Configured logical target names, or `None` when callers name raw SSH
+    /// destinations.
+    pub(crate) fn target_names(&self) -> Option<impl Iterator<Item = &str>> {
+        self.targets
+            .as_ref()
+            .map(|targets| targets.keys().map(String::as_str))
+    }
+
     pub(crate) fn bindings(&self) -> &Bindings {
         &self.bindings
     }

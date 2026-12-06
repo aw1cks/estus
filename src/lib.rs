@@ -6,6 +6,7 @@ mod capture;
 mod catalog;
 mod command;
 mod config;
+mod config_check;
 mod contracts;
 #[cfg(unix)]
 mod controller;
@@ -200,6 +201,7 @@ pub fn run_cli() -> ExitCode {
     };
     drop(matches);
     let mut auth_args = None;
+    let mut config_args = None;
     let command = match cli.command.take() {
         Some(config::CliCommand::Catalog(args)) => {
             return standalone_catalog(args, cli, explicit_config, explicit_ssh);
@@ -208,12 +210,19 @@ pub fn run_cli() -> ExitCode {
             auth_args = Some(args);
             None
         }
+        Some(config::CliCommand::Config(args)) => {
+            config_args = Some(args);
+            None
+        }
         Some(config::CliCommand::Doctor(args)) => Some(Diagnostic::Doctor(args)),
         Some(config::CliCommand::Bundle(args)) => Some(Diagnostic::Bundle(args)),
         None => None,
     };
-    let diagnostic = command.is_some() || auth_args.is_some();
-    let config = match config::Config::load(cli) {
+    let diagnostic = command.is_some() || auth_args.is_some() || config_args.is_some();
+    let path_checks = config_args
+        .as_ref()
+        .map_or(config::PathChecks::Enforce, config::ConfigArgs::path_checks);
+    let config = match config::Config::load(cli, path_checks) {
         Ok(config) => config,
         Err(error) => {
             let status = invalid_config(&error);
@@ -226,6 +235,9 @@ pub fn run_cli() -> ExitCode {
     };
     if let Some(args) = auth_args {
         return auth::run(&config, args);
+    }
+    if let Some(args) = config_args {
+        return config_check::run(&config, args);
     }
     match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
