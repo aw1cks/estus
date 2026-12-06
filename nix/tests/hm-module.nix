@@ -110,6 +110,8 @@ in
         echo "recommendedTimeoutMs is ${toString base.programs.estus.mcp.recommendedTimeoutMs}, expected $expected" >&2
         exit 1
       }
+      # programs.estus.skills holds the skill directories.
+      test -f ${base.programs.estus.skills}/estus-sre/SKILL.md
       touch "$out"
     '';
   hm-module-validation = pkgs.runCommand "estus-hm-module-validation" { } ''
