@@ -139,13 +139,14 @@ built with your nixpkgs instead of the one this flake pins. It needs a Rust
 
 ### The skill
 
-`inputs.estus.packages.${system}.skills` holds one directory per agent skill.
-For Claude Code:
+`programs.estus.skills` holds one directory per agent skill; the module doesn't
+install them. For Claude Code:
 
 ```nix
-programs.claude-code.skills.estus-sre =
-  "${inputs.estus.packages.${pkgs.stdenv.hostPlatform.system}.skills}/estus-sre";
+programs.claude-code.skills.estus-sre = "${config.programs.estus.skills}/estus-sre";
 ```
+
+Without the module, use `inputs.estus.packages.${system}.skills`.
 
 ### Binary cache
 

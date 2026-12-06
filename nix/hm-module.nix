@@ -103,6 +103,18 @@ in
       '';
     };
 
+    skills = lib.mkOption {
+      type = lib.types.package;
+      readOnly = true;
+      default = self.packages.${pkgs.stdenv.hostPlatform.system}.skills;
+      defaultText = lib.literalExpression "estus.packages.\${pkgs.stdenv.hostPlatform.system}.skills";
+      description = ''
+        Estus's agent skills, one directory each, such as
+        `''${config.programs.estus.skills}/estus-sre`, for a client's own skill
+        option. This module installs them nowhere.
+      '';
+    };
+
     validate = lib.mkOption {
       type = lib.types.bool;
       default = true;
