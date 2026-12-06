@@ -34,7 +34,7 @@ jobs:
         retention-days: 14
     timeout-minutes: 60
   build-macos:
-    continue-on-error: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release-please--'))) }}
+    continue-on-error: ${{ github.event_name == 'pull_request' }}
     name: Build macOS binary and wheel
     permissions:
       contents: read
@@ -58,7 +58,7 @@ jobs:
         name: release-macos
         path: dist
         retention-days: 14
-    - if: failure() && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release-please--')))
+    - if: failure() && github.event_name == 'pull_request'
       name: Report advisory macOS failure
       run: echo "::warning::The macOS PR check failed. See the failed step above."
     timeout-minutes: 45
@@ -139,7 +139,7 @@ jobs:
           runner: ubuntu-26.04-arm
     timeout-minutes: 30
   smoke-macos:
-    continue-on-error: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release-please--'))) }}
+    continue-on-error: ${{ github.event_name == 'pull_request' }}
     name: Smoke test macOS
     needs: build-macos
     permissions:
@@ -160,7 +160,7 @@ jobs:
         path: dist
     - name: Install and run the artifacts
       run: nix develop --no-update-lock-file .#release --command python3 scripts/release.py smoke dist --mode native
-    - if: failure() && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release-please--')))
+    - if: failure() && github.event_name == 'pull_request'
       name: Report advisory macOS failure
       run: echo "::warning::The macOS PR check failed. See the failed step above."
     timeout-minutes: 30

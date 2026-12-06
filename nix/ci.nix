@@ -9,19 +9,31 @@
       cachixAction = "cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866"; # v17
       # Keep in sync with `nixConfig` in flake.nix.
       binaryCache = "aw1cks-estus";
+      # One SSH baseline test job per platform. Each `required` name is the
+      # repository's required check for that platform; a small gate job carries
+      # it, so that it can also stand for the lint job (or, on a release branch,
+      # the release check).
       baselineRunners = [
         {
-          # Preserve the existing required-check name.
-          name = "ssh-baseline-linux";
+          id = "tests-linux";
+          name = "tests-linux-x86_64";
           runner = "ubuntu-26.04";
+          required = "ssh-baseline-linux";
         }
         {
-          name = "ssh-baseline-linux-arm64";
+          id = "tests-linux-arm64";
+          name = "tests-linux-arm64";
           runner = "ubuntu-26.04-arm";
+          required = "ssh-baseline-linux-arm64";
         }
         {
-          name = "ssh-native-macos-arm64";
+          id = "tests-macos";
+          name = "tests-macos-arm64";
           runner = "macos-26";
+          # GitHub's macOS arm64 runners are sometimes unavailable for long
+          # enough that a queued job is cancelled, so this one is advisory on
+          # pull requests.
+          advisory = true;
         }
       ];
       uploadArtifact = "actions/upload-artifact@50769540e7f4bd5e21e526ee35c689e35e0d6874"; # v4.4.0
@@ -37,10 +49,11 @@
       scorecardAction = "ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5"; # v2.6.0
       attest = "actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6"; # v4.2.2
       codecov = "codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5"; # v7.1.1
-      # Neither starts with cachePrefix: SSH baseline restores, and purges, any
-      # key with that prefix.
+      # None starts with cachePrefix: the SSH baseline tests restore, and purge,
+      # any key with that prefix.
       coverageCachePrefix = "nix-coverage-\${{ runner.os }}-\${{ runner.arch }}-";
       fuzzCachePrefix = "nix-fuzz-\${{ runner.os }}-\${{ runner.arch }}-";
+      lintCachePrefix = "nix-lint-\${{ runner.os }}-\${{ runner.arch }}-";
       # The store cache for jobs that build the Rust code. Each job family has
       # its own prefix, so none restores, or purges, another's store. Only main
       # saves: a pull request's cache is readable only by later runs of that
@@ -106,19 +119,107 @@
           uses = lixInstaller;
           "with" = {
             github_access_token = "\${{ secrets.GITHUB_TOKEN }}";
+            # Lix's .links optimisation conflicts with store-cache restore.
             extra_nix_config = "auto-optimise-store = false\n";
           };
         }
       ];
       releaseShell = "nix develop --no-update-lock-file .#release --command";
-      # Release Please dispatches checks on its PR branch explicitly.
-      prCheck = "(github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release-please--')))";
-      macosBaselinePr = "matrix.name == 'ssh-native-macos-arm64' && ${prCheck}";
+      # macOS jobs are advisory on pull requests.
+      prCheck = "github.event_name == 'pull_request'";
       warnMacosPr = condition: {
         name = "Report advisory macOS failure";
         "if" = "failure() && ${condition}";
         run = ''echo "::warning::The macOS PR check failed. See the failed step above."'';
       };
+      # A release-please branch: the release pull request, or a check that
+      # release-please.yml dispatched on its branch.
+      releaseBranch = "startsWith(github.head_ref || github.ref_name, 'release-please--')";
+      # A platform's SSH baseline test job: the platform's own checks
+      # (`.#ci-checks.platform`), then the packaged acceptance suites.
+      baselineTests = r: {
+        name = r.name;
+        "if" = "\${{ !${releaseBranch} }}";
+        runs-on = r.runner;
+        # A run with a cold Nix store takes 35-40 minutes; leave room for a
+        # slow runner rather than failing on the clock.
+        timeout-minutes = 75;
+        permissions = {
+          contents = "read";
+          # cache-nix-action needs this for same-ref cache purging.
+          actions = "write";
+        };
+        steps = nixInstall ++ [
+          (rustStoreCache cachePrefix)
+          {
+            name = "Run the platform's checks";
+            run = "nix build -L --no-update-lock-file --no-link --keep-going .#ci-checks.platform";
+          }
+          {
+            name = "Run packaged native and controller acceptance";
+            run = ''
+              runtime=$(mktemp -d "$HOME/.estus-native.XXXXXXXX")
+              trap 'rm -rf -- "$runtime"' EXIT
+              export XDG_RUNTIME_DIR="$runtime"
+              nix run -L --no-update-lock-file .#ssh-native
+              nix run -L --no-update-lock-file .#controller-scripts
+              nix run -L --no-update-lock-file .#doctor-acceptance
+              nix run -L --no-update-lock-file .#progress-acceptance
+              nix run -L --no-update-lock-file .#wheel-acceptance
+              nix run -L --no-update-lock-file .#sdist-acceptance
+            '';
+          }
+          {
+            name = "Run packaged bundle acceptance";
+            shell = "bash";
+            run = ''
+              nix run -L --no-update-lock-file .#bundle-acceptance
+            '';
+          }
+        ]
+        ++ lib.optional (lib.hasPrefix "ubuntu" r.runner) {
+          name = "Run packaged Linux acceptance";
+          env.DOCKER_HOST = "unix:///var/run/docker.sock";
+          run = ''
+            nix run -L --no-update-lock-file .#ci
+          '';
+        }
+        ++ lib.optional (r.advisory or false) (warnMacosPr prCheck)
+        ++ [ (trimStore "baseline") ];
+      } // lib.optionalAttrs (r.advisory or false) {
+        continue-on-error = "\${{ ${prCheck} }}";
+      };
+      requiredRunners = lib.filter (r: r ? required) baselineRunners;
+      # The required check for a platform: the lint job and that platform's
+      # tests, or on a release branch the release check. A job the gate waits
+      # on is skipped, never failed, when it doesn't apply.
+      requiredGate = r: {
+        name = r.required;
+        needs = [ "lint" "release-check" r.id ];
+        "if" = "\${{ !cancelled() }}";
+        runs-on = "ubuntu-26.04";
+        timeout-minutes = 5;
+        permissions = { };
+        steps = [
+          {
+            name = "Require the jobs this check stands for";
+            env = {
+              NEEDS = "\${{ toJSON(needs) }}";
+              RELEASE = "\${{ ${releaseBranch} }}";
+            };
+            run = ''
+              if [ "$RELEASE" = true ]; then jobs='["release-check"]'; else jobs='["lint", "${r.id}"]'; fi
+              if ! jq -e --argjson jobs "$jobs" '[.[$jobs[]].result] | all(. == "success")' <<<"$NEEDS" >/dev/null; then
+                echo "::error::${gateFailure}: $(jq -rc --argjson jobs "$jobs" 'with_entries(select(.key | IN($jobs[]))) | map_values(.result)' <<<"$NEEDS")"
+                exit 1
+              fi
+            '';
+          }
+        ];
+      };
+      # ci-retry.sh recognises a gate's failure by this text: it follows from
+      # another job's failure, so it says nothing about the infrastructure.
+      gateFailure = "A job this check stands for did not succeed";
       # The last job of a workflow that GitHub sometimes fails to run (macOS
       # runners in particular). If any job it waits on failed or was cancelled,
       # it asks ci-retry.yml, from main, to look at this run once it has
@@ -234,145 +335,190 @@
             group = "\${{ github.workflow }}-\${{ github.event_name == 'push' && github.sha || github.ref }}";
             cancel-in-progress = "\${{ github.event_name != 'push' }}";
           };
-          jobs.verify = {
-            continue-on-error = "\${{ ${macosBaselinePr} }}";
-            name = "\${{ matrix.name }}";
-            runs-on = "\${{ matrix.runner }}";
-            strategy = {
-              fail-fast = false;
-              matrix.include = baselineRunners;
+          jobs = {
+            # Checks that give the same answer on every platform, once, on
+            # Linux x86-64: formatting, clippy, the MSRV, advisories, licenses,
+            # docs, spelling and the workflows (`.#ci-checks.lint`).
+            lint = {
+              name = "lint";
+              "if" = "\${{ !${releaseBranch} }}";
+              runs-on = "ubuntu-26.04";
+              timeout-minutes = 45;
+              permissions = {
+                contents = "read";
+                # cache-nix-action needs this for same-ref cache purging.
+                actions = "write";
+              };
+              steps = nixInstall ++ [
+                (rustStoreCache lintCachePrefix)
+                {
+                  name = "Run the platform-independent checks";
+                  run = "nix build -L --no-update-lock-file --no-link --keep-going .#ci-checks.lint";
+                }
+                {
+                  # Every output still evaluates, not just the checks above.
+                  # After them, not before: with --no-build, Lix only computes
+                  # the store path of the dev partition's flake (nix/dev)
+                  # without copying it there, and then fails because the path
+                  # doesn't exist. The build above has copied it.
+                  name = "Evaluate the flake";
+                  run = "nix flake check --no-build --no-update-lock-file";
+                }
+                (trimStore "lint")
+              ];
             };
-            # A run with a cold Nix store takes 35-40 minutes; leave room for a
-            # slow runner rather than failing on the clock.
-            timeout-minutes = 75;
-            permissions = {
-              contents = "read";
-              # cache-nix-action needs this for same-ref cache purging.
-              actions = "write";
+            # The release pull request, instead of the suite. Its branch is the
+            # main commit it was cut from plus release-please's version bump, so
+            # check exactly that: the base passed the suite on main, and the
+            # branch changes nothing but the version and the release notes.
+            # Merging it runs the full suite on main, and publish.yml publishes
+            # only a tag whose commit passed it.
+            release-check = {
+              name = "release-check";
+              "if" = "\${{ ${releaseBranch} }}";
+              runs-on = "ubuntu-26.04";
+              timeout-minutes = 5;
+              permissions = {
+                contents = "read";
+                actions = "read";
+              };
+              steps = [
+                {
+                  uses = checkout;
+                  "with" = {
+                    persist-credentials = false;
+                    fetch-depth = 0;
+                  };
+                }
+                {
+                  id = "diff";
+                  name = "Require a version bump and release notes only";
+                  run = ''
+                    set -euo pipefail
+                    base=$(git merge-base origin/main HEAD)
+                    echo "base=$base" >> "$GITHUB_OUTPUT"
+                    others=$(git diff --name-only "$base" HEAD | grep -vxF \
+                      -e CHANGELOG.md -e .github/release-please-manifest.json \
+                      -e Cargo.toml -e Cargo.lock -e pyproject.toml | paste -sd ' ' - || true)
+                    if [ -n "$others" ]; then
+                      echo "::error::The release branch changes more than the release files: $others"
+                      exit 1
+                    fi
+                    # Each manifest, with the crate's own version masked, must
+                    # be unchanged.
+                    mask() {
+                      case "$1" in
+                        Cargo.lock) sed '/^name = "estus-mcp"$/{n;s/^version = .*/version = ?/;}' ;;
+                        *) sed '0,/^version = /s/^version = .*/version = ?/' ;;
+                      esac
+                    }
+                    for file in Cargo.toml Cargo.lock pyproject.toml; do
+                      if ! cmp -s <(git show "$base:$file" | mask "$file") <(git show "HEAD:$file" | mask "$file"); then
+                        echo "::error::$file changes more than the crate's version."
+                        exit 1
+                      fi
+                    done
+                  '';
+                }
+                {
+                  name = "Require the base to have passed the suite on main";
+                  env = {
+                    GH_TOKEN = "\${{ secrets.GITHUB_TOKEN }}";
+                    GH_REPO = "\${{ github.repository }}";
+                    BASE = "\${{ steps.diff.outputs.base }}";
+                  };
+                  run = ''
+                    set -euo pipefail
+                    passed=$(gh api "repos/$GH_REPO/actions/workflows/ssh-baseline.yml/runs?head_sha=$BASE&event=push&status=success" --jq .total_count)
+                    if [ "$passed" -eq 0 ]; then
+                      echo "::error::$BASE has no successful SSH baseline run on main. release-please.yml runs this check again after the next one."
+                      exit 1
+                    fi
+                  '';
+                }
+              ];
             };
-            steps = [
-              {
-                uses = checkout;
-                "with".persist-credentials = false;
-              }
-              {
-                uses = lixInstaller;
-                "with" = {
-                  github_access_token = "\${{ secrets.GITHUB_TOKEN }}";
-                  # Lix's .links optimisation conflicts with store-cache restore.
-                  extra_nix_config = "auto-optimise-store = false\n";
-                };
-              }
-              (rustStoreCache cachePrefix)
-              {
-                name = "Run flake checks";
-                run = "nix flake check -L --no-update-lock-file --keep-going";
-              }
-              {
-                name = "Run packaged native and controller acceptance";
-                run = ''
-                  runtime=$(mktemp -d "$HOME/.estus-native.XXXXXXXX")
-                  trap 'rm -rf -- "$runtime"' EXIT
-                  export XDG_RUNTIME_DIR="$runtime"
-                  nix run -L --no-update-lock-file .#ssh-native
-                  nix run -L --no-update-lock-file .#controller-scripts
-                  nix run -L --no-update-lock-file .#doctor-acceptance
-                  nix run -L --no-update-lock-file .#progress-acceptance
-                  nix run -L --no-update-lock-file .#wheel-acceptance
-                  nix run -L --no-update-lock-file .#sdist-acceptance
-                '';
-              }
-              {
-                name = "Run packaged bundle acceptance";
-                shell = "bash";
-                run = ''
-                  nix run -L --no-update-lock-file .#bundle-acceptance
-                '';
-              }
-              {
-                name = "Run packaged Linux acceptance";
-                "if" = "runner.os == 'Linux'";
-                env.DOCKER_HOST = "unix:///var/run/docker.sock";
-                run = ''
-                  nix run -L --no-update-lock-file .#ci
-                '';
-              }
-              (warnMacosPr macosBaselinePr)
-              (trimStore "baseline")
-            ];
-          };
-          # No Nix on Windows: rustup installs the flake's rustc, so clippy's
-          # lints match checks.clippy, and the MSRV, because checks.msrv checks
-          # only Unix and so never sees cfg(windows) code. Not a required
-          # check. Its unit tests run, with coverage, in coverage.yml.
-          jobs.windows = {
-            name = "native-windows-x86_64";
-            runs-on = "windows-2025";
-            timeout-minutes = 45;
-            permissions.contents = "read";
-            defaults.run.shell = "bash";
-            steps = [
-              {
-                uses = checkout;
-                "with".persist-credentials = false;
-              }
-              {
-                name = "Install Rust ${windowsRust} and ${windowsMsrv}";
-                run = ''
-                  rustup toolchain install ${windowsRust} --profile minimal --component clippy
-                  rustup toolchain install ${windowsMsrv} --profile minimal
-                '';
-              }
-              {
-                name = "Run clippy";
-                run = "cargo +${windowsRust} clippy --locked --all-targets -- -D warnings";
-              }
-              {
-                name = "Build with the MSRV";
-                run = "cargo +${windowsMsrv} check --locked --all-targets";
-              }
-            ];
-          };
-          jobs.retry = retryDispatch { needs = [ "verify" "windows" ]; };
-          # Publishing is its own job so that the token lives in an environment
-          # restricted to main (Settings > Environments > binary-cache > Deployment
-          # branches). No pull-request run, and no other job, can read it. Release
-          # tags are commits on main, so they are covered. A miss in the Actions
-          # cache rebuilds the packages, which the checks above already built.
-          jobs.cache = {
-            needs = [ "verify" ];
-            "if" = "github.ref == 'refs/heads/main' && github.event_name != 'pull_request'";
-            runs-on = "\${{ matrix.runner }}";
-            strategy = {
-              fail-fast = false;
-              matrix.include = baselineRunners;
+            # No Nix on Windows: rustup installs the flake's rustc, so clippy's
+            # lints match checks.clippy, and the MSRV, because checks.msrv checks
+            # only Unix and so never sees cfg(windows) code. Not a required
+            # check. Its unit tests run, with coverage, in coverage.yml.
+            windows = {
+              name = "native-windows-x86_64";
+              "if" = "\${{ !${releaseBranch} }}";
+              runs-on = "windows-2025";
+              timeout-minutes = 45;
+              permissions.contents = "read";
+              defaults.run.shell = "bash";
+              steps = [
+                {
+                  uses = checkout;
+                  "with".persist-credentials = false;
+                }
+                {
+                  name = "Install Rust ${windowsRust} and ${windowsMsrv}";
+                  run = ''
+                    rustup toolchain install ${windowsRust} --profile minimal --component clippy
+                    rustup toolchain install ${windowsMsrv} --profile minimal
+                  '';
+                }
+                {
+                  name = "Run clippy";
+                  run = "cargo +${windowsRust} clippy --locked --all-targets -- -D warnings";
+                }
+                {
+                  name = "Build with the MSRV";
+                  run = "cargo +${windowsMsrv} check --locked --all-targets";
+                }
+              ];
             };
-            timeout-minutes = 75;
-            environment = "binary-cache";
-            permissions.contents = "read";
-            steps = nixInstall ++ [
-              {
-                # Installs the cachix client. CI itself neither pulls from the
-                # cache nor pushes every build result.
-                uses = cachixAction;
-                "with" = {
-                  name = binaryCache;
-                  skipPush = true;
-                  skipAddingSubstituter = true;
-                };
-              }
-              # Reuse the store verify saved; this job never writes the cache.
-              (restoreStoreCache cachePrefix)
-              {
-                name = "Push packages to the binary cache";
-                env.CACHIX_AUTH_TOKEN = "\${{ secrets.CACHIX_AUTH_TOKEN }}";
-                run = ''
-                  nix build -L --no-update-lock-file --no-link --print-out-paths \
-                    .#default .#automation .#skills | cachix push ${binaryCache}
-                '';
-              }
-            ];
-          };
+            retry = retryDispatch {
+              needs = [ "lint" "release-check" "windows" ]
+                ++ map (r: r.id) baselineRunners
+                ++ map (r: r.required) requiredRunners;
+            };
+            # Publishing is its own job so that the token lives in an environment
+            # restricted to main (Settings > Environments > binary-cache > Deployment
+            # branches). No pull-request run, and no other job, can read it. Release
+            # tags are commits on main, so they are covered. A miss in the Actions
+            # cache rebuilds the packages.
+            cache = {
+              needs = map (r: r.id) baselineRunners;
+              "if" = "github.ref == 'refs/heads/main' && github.event_name != 'pull_request'";
+              runs-on = "\${{ matrix.runner }}";
+              strategy = {
+                fail-fast = false;
+                matrix.include = map (r: { inherit (r) runner; }) baselineRunners;
+              };
+              timeout-minutes = 75;
+              environment = "binary-cache";
+              permissions.contents = "read";
+              steps = nixInstall ++ [
+                {
+                  # Installs the cachix client. CI itself neither pulls from the
+                  # cache nor pushes every build result.
+                  uses = cachixAction;
+                  "with" = {
+                    name = binaryCache;
+                    skipPush = true;
+                    skipAddingSubstituter = true;
+                  };
+                }
+                # Reuse the store the test job saved; this job never writes the
+                # cache.
+                (restoreStoreCache cachePrefix)
+                {
+                  name = "Push packages to the binary cache";
+                  env.CACHIX_AUTH_TOKEN = "\${{ secrets.CACHIX_AUTH_TOKEN }}";
+                  run = ''
+                    nix build -L --no-update-lock-file --no-link --print-out-paths \
+                      .#default .#automation .#skills | cachix push ${binaryCache}
+                  '';
+                }
+              ];
+            };
+          }
+          // lib.listToAttrs (map (r: lib.nameValuePair r.id (baselineTests r)) baselineRunners)
+          // lib.listToAttrs (map (r: lib.nameValuePair r.required (requiredGate r)) requiredRunners);
         };
         # Windows' own ssh.exe and estus.exe against a Linux target, through the
         # tests/windows_e2e.rs suite. Service containers need a Linux runner, so
@@ -1435,9 +1581,23 @@
     {
       legacyPackages.github-workflows = generated;
       legacyPackages.ci-store-roots = {
-        baseline = storeRoots ([ estusBuild.cargoArtifacts estusDev.msrvCheck.cargoArtifacts vendor ] ++ flakeInputs);
+        baseline = storeRoots ([ estusBuild.cargoArtifacts vendor ] ++ flakeInputs);
+        lint = storeRoots ([ estusBuild.cargoArtifacts estusDev.msrvCheck.cargoArtifacts vendor ] ++ flakeInputs);
         coverage = storeRoots ([ config.legacyPackages.coverage.cargoArtifacts vendor ] ++ flakeInputs);
       };
+      # The checks split between SSH baseline's jobs. `platform` runs on every
+      # platform; `lint`, every other check, runs once, on Linux x86-64. clippy
+      # also runs on macOS, which has code of its own; the Windows job lints
+      # Windows.
+      legacyPackages.ci-checks =
+        let
+          platformNames = [ "package" "ssh-acceptance-build" "wheel" "hm-module" "hm-module-validation" ]
+            ++ lib.optional pkgs.stdenv.hostPlatform.isDarwin "clippy";
+        in
+        {
+          platform = pkgs.linkFarm "estus-platform-checks" (lib.getAttrs platformNames config.checks);
+          lint = pkgs.linkFarm "estus-lint-checks" (removeAttrs config.checks platformNames);
+        };
       checks.workflows = pkgs.runCommand "github-workflows-current" {
         nativeBuildInputs = [ pkgs.diffutils ];
       } ''
