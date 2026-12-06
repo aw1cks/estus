@@ -29,8 +29,6 @@ jobs:
         skipPush: true
     - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
       with:
-        gc-max-store-size-linux: 2G
-        gc-max-store-size-macos: 2G
         primary-key: nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/*.nix', '**/flake.lock', '**/Cargo.toml', '**/Cargo.lock', '**/*.rs') }}
         purge: false
         purge-created: 0
@@ -90,8 +88,6 @@ jobs:
         github_access_token: ${{ secrets.GITHUB_TOKEN }}
     - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
       with:
-        gc-max-store-size-linux: 2G
-        gc-max-store-size-macos: 2G
         primary-key: nix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/*.nix', '**/flake.lock', '**/Cargo.toml', '**/Cargo.lock', '**/*.rs') }}
         purge: ${{ github.ref == 'refs/heads/main' }}
         purge-created: 0
@@ -125,6 +121,11 @@ jobs:
     - if: failure() && matrix.name == 'ssh-native-macos-arm64' && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release-please--')))
       name: Report advisory macOS failure
       run: echo "::warning::The macOS PR check failed. See the failed step above."
+    - if: github.ref == 'refs/heads/main'
+      name: Trim the store to what the next run reuses
+      run: |
+        nix build --no-update-lock-file --out-link "$RUNNER_TEMP/store-roots" .#ci-store-roots.baseline
+        nix store gc
     strategy:
       fail-fast: false
       matrix:

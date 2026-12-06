@@ -1,6 +1,6 @@
-{ ... }:
+{ inputs, ... }:
 {
-  perSystem = { config, pkgs, lib, ... }:
+  perSystem = { config, pkgs, lib, estusBuild, estusDev, ... }:
     let
       # Latest stable releases, pinned to their full commit IDs.
       checkout = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"; # v7.0.1
@@ -45,7 +45,8 @@
       # its own prefix, so none restores, or purges, another's store. Only main
       # saves: a pull request's cache is readable only by later runs of that
       # same pull request, and pull requests already restore main's. Saving
-      # them filled the 10 GB cache quota and evicted main's.
+      # them filled the 10 GB cache quota and evicted main's. A job that saves
+      # ends with trimStore.
       rustStoreCache = prefix: {
         uses = nixCache;
         "with" = {
@@ -57,11 +58,30 @@
           purge-prefixes = prefix;
           purge-created = 0;
           purge-primary-key = "never";
-          gc-max-store-size-linux = "2G";
-          gc-max-store-size-macos = "2G";
+        };
+      };
+      # For jobs that reuse another job's cache and never write one.
+      restoreStoreCache = prefix: lib.recursiveUpdate (rustStoreCache prefix) {
+        "with" = {
+          save = false;
+          purge = false;
         };
       };
       onMain = "\${{ github.ref == 'refs/heads/main' }}";
+      # Before main saves a store cache, delete everything but the named
+      # ci-store-roots entry: what is slow to rebuild and isn't in a binary
+      # cache. cache-nix-action's own size limit never applies: it measures the
+      # store with a `nix path-info` flag Lix doesn't have, reads 0 bytes and
+      # so saved the whole store, over 3 GB compressed
+      # (nix-community/cache-nix-action#293).
+      trimStore = roots: {
+        name = "Trim the store to what the next run reuses";
+        "if" = "github.ref == 'refs/heads/main'";
+        run = ''
+          nix build --no-update-lock-file --out-link "$RUNNER_TEMP/store-roots" .#ci-store-roots.${roots}
+          nix store gc
+        '';
+      };
       # Every target a release ships: one SBOM attestation each. Publish checks
       # this against the SBOMs `release.py sbom` actually wrote.
       releaseTargets = [
@@ -278,6 +298,7 @@
                 '';
               }
               (warnMacosPr macosBaselinePr)
+              (trimStore "baseline")
             ];
           };
           # No Nix on Windows: rustup installs the flake's rustc, so clippy's
@@ -341,12 +362,7 @@
                 };
               }
               # Reuse the store verify saved; this job never writes the cache.
-              (lib.recursiveUpdate (rustStoreCache cachePrefix) {
-                "with" = {
-                  save = false;
-                  purge = false;
-                };
-              })
+              (restoreStoreCache cachePrefix)
               {
                 name = "Push packages to the binary cache";
                 env.CACHIX_AUTH_TOKEN = "\${{ secrets.CACHIX_AUTH_TOKEN }}";
@@ -1121,7 +1137,10 @@
                 lcov = "coverage/lcov.info";
                 junit = "coverage/junit.xml";
               }
-              ++ [ (failOnJunit { python = "python3"; junit = "coverage/junit.xml"; }) ];
+              ++ [
+                (failOnJunit { python = "python3"; junit = "coverage/junit.xml"; })
+                (trimStore "coverage")
+              ];
             };
             # Windows-only code is compiled out of the Linux run above. No Nix
             # on Windows, so rustup and prebuilt cargo-llvm-cov and nextest run
@@ -1173,12 +1192,10 @@
               "if" = "github.event_name != 'pull_request'";
               runs-on = "ubuntu-26.04";
               timeout-minutes = 45;
-              permissions = {
-                contents = "read";
-                actions = "write";
-              };
+              permissions.contents = "read";
               steps = nixInstall ++ [
-                (rustStoreCache coverageCachePrefix)
+                # From scratch anyway; saving would replace coverage's cache.
+                (restoreStoreCache coverageCachePrefix)
                 {
                   name = "Build with cargo --timings";
                   run = ''
@@ -1408,9 +1425,19 @@
           exec ${config.legacyPackages.ssh-acceptance}/bin/ssh-baseline
         '';
       };
+      # What a store cache keeps: dependency builds, the vendored crate sources
+      # and the flake inputs. Everything else is either rebuilt from the
+      # change's own source anyway or fetched from a binary cache.
+      storeRoots = paths: pkgs.writeText "estus-ci-store-roots" (lib.concatLines (map toString paths));
+      flakeInputs = lib.mapAttrsToList (_: input: input.outPath) (removeAttrs inputs [ "self" ]);
+      vendor = estusBuild.depsArgs.cargoVendorDir;
     in
     {
       legacyPackages.github-workflows = generated;
+      legacyPackages.ci-store-roots = {
+        baseline = storeRoots ([ estusBuild.cargoArtifacts estusDev.msrvCheck.cargoArtifacts vendor ] ++ flakeInputs);
+        coverage = storeRoots ([ config.legacyPackages.coverage.cargoArtifacts vendor ] ++ flakeInputs);
+      };
       checks.workflows = pkgs.runCommand "github-workflows-current" {
         nativeBuildInputs = [ pkgs.diffutils ];
       } ''

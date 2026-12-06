@@ -26,6 +26,10 @@
         inherit cargoArtifacts;
         cargoExtraArgs = "--locked";
         cargoClippyExtraArgs = "--all-targets --all-features -- -D warnings";
+        # Its build directory changes with every commit; storing it only
+        # bloats the store cache.
+        doInstallCargoArtifacts = false;
+        installPhaseCommand = "mkdir -p $out";
       });
       checks.audit = craneLib.cargoAudit {
         inherit (inputs) advisory-db;
