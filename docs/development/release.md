@@ -6,11 +6,13 @@ Releases are automatic once set up. [release-please](https://github.com/googleap
 
 ```mermaid
 flowchart TD
-    A[Push to main] --> B[release-please.yml opens or updates the release PR]
-    B --> C[CI and the artifact build run on the PR branch]
+    A[Push to main] --> S[SSH baseline passes on main]
+    S --> B[release-please.yml opens or updates the release PR]
+    B --> C[Release check on the PR: version bump only, base passed SSH baseline]
     C --> D[You merge the release PR]
-    D --> E[release-please.yml tags a draft release and starts publish.yml on the tag]
-    E --> V[Check: version tag, on main, draft release exists]
+    D --> S2[SSH baseline passes on the release commit]
+    S2 --> E[release-please.yml tags a draft release and starts publish.yml on the tag]
+    E --> V[Check: version tag, on main, passed SSH baseline, draft release exists]
     V --> F[Build every artifact and smoke test it]
     F --> G[Attach to the GitHub release]
     F --> H[Publish to PyPI]
@@ -20,7 +22,11 @@ flowchart TD
     I --> J
 ```
 
-Two workflows split the work. `release-please.yml` runs on every push to `main` and only manages the release pull request and the tag. `publish.yml` builds and publishes, and only for an unpublished release on a `v*` tag that is on `main`; run anywhere else, its first job stops it. The release stays a draft until every channel has published, so nobody sees a release with missing files.
+Two workflows split the work. `release-please.yml` runs each time SSH baseline passes on a push to `main`, and only manages the release pull request and the tag. `publish.yml` builds and publishes, and only for an unpublished release on a `v*` tag that is on `main` and whose commit passed SSH baseline; run anywhere else, its first job stops it. The release stays a draft until every channel has published, so nobody sees a release with missing files.
+
+The release pull request doesn't run the test suite again. Its branch is a `main` commit that already passed it, plus release-please's changes, so SSH baseline runs only `release-check` there: the branch may change only `CHANGELOG.md`, the release-please manifest and the crate's version in `Cargo.toml`, `Cargo.lock` and `pyproject.toml`, and the commit it was cut from must have passed SSH baseline on `main`. release-please.yml reruns that check after every successful `main` run, so a release pull request cut from a commit whose suite was still running turns green once it passes. The release artifacts are built and smoke-tested when publishing, before anything is published; a pull request that touches the release files builds them too.
+
+release-please reads `main` when it runs, which can be newer than the commit that just passed. That is why `publish.yml` checks the tag's own commit: if it hasn't passed SSH baseline, publishing stops, and `gh workflow run publish.yml --ref v<version>` starts it again once it has.
 
 A tag that release-please creates with the workflow's `GITHUB_TOKEN` does not start other workflows, so an `on: push: tags` trigger alone would never fire. `release-please.yml` therefore starts `publish.yml` on the new tag itself. `publish.yml` also runs on a `v*` tag push, which covers a tag you push yourself.
 
@@ -110,7 +116,7 @@ By default each command builds the targets for the machine it runs on: all four 
 
 The Windows smoke job also runs the [Windows end-to-end suite](testing.md#run-the-windows-suite) against the released `estus.exe`, through Windows' own `ssh.exe` to a Linux target in WSL2.
 
-The **Release artifacts** workflow runs the same commands. It runs on pull requests that touch the release files, on demand from the Actions tab, and on the release pull request itself. Use it to find a broken build before the day you need it.
+The **Release artifacts** workflow runs the same commands. It runs on pull requests that touch the release files, on demand from the Actions tab, and as the first stage of publishing. Use it to find a broken build before the day you need it.
 
 ## When a release run fails
 

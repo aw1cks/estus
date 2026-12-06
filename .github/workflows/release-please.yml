@@ -6,6 +6,7 @@ concurrency:
   group: release
 jobs:
   release-please:
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository)
     name: Release pull request
     permissions:
       actions: write
@@ -22,13 +23,12 @@ jobs:
     - env:
         GH_REPO: ${{ github.repository }}
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        PR_JSON: ${{ steps.release.outputs.pr }}
-      if: steps.release.outputs.prs_created == 'true'
-      name: Run CI on the release pull request
+      name: Check the release pull request
       run: |
-        branch=$(jq -r .headBranchName <<<"$PR_JSON")
-        gh workflow run ssh-baseline.yml --ref "$branch"
-        gh workflow run release-artifacts.yml --ref "$branch"
+        gh pr list --state open --label "autorelease: pending" --json headRefName --jq '.[].headRefName' |
+          while read -r branch; do
+            gh workflow run ssh-baseline.yml --ref "$branch"
+          done
     - env:
         GH_REPO: ${{ github.repository }}
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -39,9 +39,13 @@ jobs:
     timeout-minutes: 10
 name: Release Please
 'on':
-  push:
+  workflow_dispatch: {}
+  workflow_run:
     branches:
     - main
-  workflow_dispatch: {}
+    types:
+    - completed
+    workflows:
+    - SSH baseline
 permissions:
   contents: read

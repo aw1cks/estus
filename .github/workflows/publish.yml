@@ -181,6 +181,7 @@ jobs:
   verify:
     name: Check the release
     permissions:
+      actions: read
       contents: write
     runs-on: ubuntu-26.04
     steps:
@@ -190,7 +191,7 @@ jobs:
         REF_TYPE: ${{ github.ref_type }}
         SHA: ${{ github.sha }}
         TAG: ${{ github.ref_name }}
-      name: Require an unpublished release on a tag on main
+      name: Require an unpublished release on a tag on main that passed the suite
       run: |
         set -euo pipefail
         if [ "$REF_TYPE" != tag ]; then
@@ -212,6 +213,14 @@ jobs:
           identical|behind) ;;
           *) echo "::error::$TAG is not on main."; exit 1 ;;
         esac
+        # The suite on main, for this commit. release-please.yml only
+        # runs after a successful run, but not necessarily one for
+        # the commit it tags.
+        passed=$(gh api "repos/$GH_REPO/actions/workflows/ssh-baseline.yml/runs?head_sha=$SHA&event=push&status=success" --jq .total_count)
+        if [ "$passed" -eq 0 ]; then
+          echo "::error::$SHA has no successful SSH baseline run on main. Publish again once it has: gh workflow run publish.yml --ref $TAG"
+          exit 1
+        fi
     timeout-minutes: 5
 name: Publish
 'on':
