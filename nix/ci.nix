@@ -29,9 +29,6 @@
       setupWsl = "Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4"; # v7.2.0
       setupUv = "astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d"; # v10.4.0
       cachePrefix = "nix-\${{ runner.os }}-\${{ runner.arch }}-";
-      # Must not start with cachePrefix: SSH baseline restores, and purges, any key
-      # with that prefix, and would otherwise pick up the release toolchain store.
-      releaseCachePrefix = "nix-release-\${{ runner.os }}-\${{ runner.arch }}-";
       releasePlease = "googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7"; # v5.0.0
       downloadArtifact = "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333"; # v8.0.2
       pypiPublish = "pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086"; # v1.14.3
@@ -40,18 +37,23 @@
       scorecardAction = "ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5"; # v2.6.0
       attest = "actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6"; # v4.2.2
       codecov = "codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5"; # v7.1.1
+      # Neither starts with cachePrefix: SSH baseline restores, and purges, any
+      # key with that prefix.
       coverageCachePrefix = "nix-coverage-\${{ runner.os }}-\${{ runner.arch }}-";
+      fuzzCachePrefix = "nix-fuzz-\${{ runner.os }}-\${{ runner.arch }}-";
       # The store cache for jobs that build the Rust code. Each job family has
-      # its own prefix, so none restores, or purges, another's store.
+      # its own prefix, so none restores, or purges, another's store. Only main
+      # saves: a pull request's cache is readable only by later runs of that
+      # same pull request, and pull requests already restore main's. Saving
+      # them filled the 10 GB cache quota and evicted main's.
       rustStoreCache = prefix: {
         uses = nixCache;
         "with" = {
           # Rust changes must refresh immutable caches, not just Nix changes.
-          primary-key = prefix + "\${{ hashFiles('**/*.nix', '**/flake.lock', '**/Cargo.toml', 'Cargo.lock', '**/*.rs') }}";
+          primary-key = prefix + "\${{ hashFiles('**/*.nix', '**/flake.lock', '**/Cargo.toml', '**/Cargo.lock', '**/*.rs') }}";
           restore-prefixes-first-match = prefix;
-          save = true;
-          # Fork tokens are read-only; builds still restore/save PR caches.
-          purge = "\${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}";
+          save = onMain;
+          purge = onMain;
           purge-prefixes = prefix;
           purge-created = 0;
           purge-primary-key = "never";
@@ -59,6 +61,7 @@
           gc-max-store-size-macos = "2G";
         };
       };
+      onMain = "\${{ github.ref == 'refs/heads/main' }}";
       # Every target a release ships: one SBOM attestation each. Publish checks
       # this against the SBOMs `release.py sbom` actually wrote.
       releaseTargets = [
@@ -71,8 +74,9 @@
       ];
       # A fork's token can't write security events, and fork PRs must not get one.
       sameRepository = "github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository";
-      # Checkout and Nix: the start of every job that runs inside the release dev
-      # shell. Jobs that publish use this alone, never the Actions cache.
+      # Checkout and Nix: the start of every job that uses Nix. Release jobs use
+      # this alone: they never run on main, so a store cache would never be
+      # saved for them, and they fetch from the binary caches instead.
       nixInstall = [
         {
           uses = checkout;
@@ -83,28 +87,6 @@
           "with" = {
             github_access_token = "\${{ secrets.GITHUB_TOKEN }}";
             extra_nix_config = "auto-optimise-store = false\n";
-          };
-        }
-      ];
-      # nixInstall plus the shared store cache, for jobs that only build.
-      nixSetup = nixInstall ++ [
-        {
-          # Never restore build state from the Actions cache when building a
-          # release. Publishing runs on a tag, and so does release-artifacts.yml
-          # when publish.yml calls it, so a cache any other run wrote cannot reach
-          # a published artifact; Nix fetches from the signed binary cache instead.
-          "if" = "\${{ !startsWith(github.ref, 'refs/tags/') }}";
-          uses = nixCache;
-          "with" = {
-            primary-key = releaseCachePrefix + "\${{ hashFiles('**/*.nix', '**/flake.lock') }}";
-            restore-prefixes-first-match = releaseCachePrefix;
-            save = true;
-            purge = "\${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}";
-            purge-prefixes = releaseCachePrefix;
-            purge-created = 0;
-            purge-primary-key = "never";
-            gc-max-store-size-linux = "2G";
-            gc-max-store-size-macos = "2G";
           };
         }
       ];
@@ -479,32 +461,8 @@
               contents = "read";
               actions = "write";
             };
-            steps = [
-              {
-                uses = checkout;
-                "with".persist-credentials = false;
-              }
-              {
-                uses = lixInstaller;
-                "with" = {
-                  github_access_token = "\${{ secrets.GITHUB_TOKEN }}";
-                  extra_nix_config = "auto-optimise-store = false\n";
-                };
-              }
-              {
-                uses = nixCache;
-                "with" = {
-                  primary-key = cachePrefix + "fuzz-\${{ hashFiles('**/*.nix', '**/flake.lock', '**/Cargo.toml', '**/Cargo.lock', '**/*.rs') }}";
-                  restore-prefixes-first-match = cachePrefix + "fuzz-";
-                  save = true;
-                  purge = "\${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}";
-                  purge-prefixes = cachePrefix + "fuzz-";
-                  purge-created = 0;
-                  purge-primary-key = "never";
-                  gc-max-store-size-linux = "2G";
-                  gc-max-store-size-macos = "2G";
-                };
-              }
+            steps = nixInstall ++ [
+              (rustStoreCache fuzzCachePrefix)
               {
                 name = "Build fuzz targets";
                 run = "nix develop --no-update-lock-file .#fuzz --command cargo fuzz build";
@@ -545,32 +503,8 @@
               contents = "read";
               actions = "write";
             };
-            steps = [
-              {
-                uses = checkout;
-                "with".persist-credentials = false;
-              }
-              {
-                uses = lixInstaller;
-                "with" = {
-                  github_access_token = "\${{ secrets.GITHUB_TOKEN }}";
-                  extra_nix_config = "auto-optimise-store = false\n";
-                };
-              }
-              {
-                uses = nixCache;
-                "with" = {
-                  primary-key = cachePrefix + "fuzz-\${{ hashFiles('**/*.nix', '**/flake.lock', '**/Cargo.toml', '**/Cargo.lock', '**/*.rs') }}";
-                  restore-prefixes-first-match = cachePrefix + "fuzz-";
-                  save = true;
-                  purge = "\${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}";
-                  purge-prefixes = cachePrefix + "fuzz-";
-                  purge-created = 0;
-                  purge-primary-key = "never";
-                  gc-max-store-size-linux = "2G";
-                  gc-max-store-size-macos = "2G";
-                };
-              }
+            steps = nixInstall ++ [
+              (rustStoreCache fuzzCachePrefix)
               {
                 name = "Build fuzz targets";
                 run = "nix develop --no-update-lock-file .#fuzz --command cargo fuzz build";
@@ -628,11 +562,8 @@
               name = "Build Linux binaries, wheels and sdist";
               runs-on = "ubuntu-26.04";
               timeout-minutes = 60;
-              permissions = {
-                contents = "read";
-                actions = "write";
-              };
-              steps = nixSetup ++ [
+              permissions.contents = "read";
+              steps = nixInstall ++ [
                 {
                   name = "Build binaries (glibc 2.34 floor and static musl, x86_64 and aarch64)";
                   run = "${releaseShell} python3 scripts/release.py binaries --out dist";
@@ -671,11 +602,8 @@
               name = "Build macOS binary and wheel";
               runs-on = "macos-26";
               timeout-minutes = 45;
-              permissions = {
-                contents = "read";
-                actions = "write";
-              };
-              steps = nixSetup ++ [
+              permissions.contents = "read";
+              steps = nixInstall ++ [
                 {
                   name = "Build binary";
                   run = "${releaseShell} python3 scripts/release.py binaries --out dist";
@@ -740,11 +668,8 @@
               needs = "build-macos";
               runs-on = "macos-26";
               timeout-minutes = 30;
-              permissions = {
-                contents = "read";
-                actions = "write";
-              };
-              steps = nixSetup ++ [
+              permissions.contents = "read";
+              steps = nixInstall ++ [
                 {
                   uses = downloadArtifact;
                   "with" = {

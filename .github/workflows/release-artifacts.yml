@@ -5,7 +5,6 @@ jobs:
   build-linux:
     name: Build Linux binaries, wheels and sdist
     permissions:
-      actions: write
       contents: read
     runs-on: ubuntu-26.04
     steps:
@@ -17,18 +16,6 @@ jobs:
         extra_nix_config: |
           auto-optimise-store = false
         github_access_token: ${{ secrets.GITHUB_TOKEN }}
-    - if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-      uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
-      with:
-        gc-max-store-size-linux: 2G
-        gc-max-store-size-macos: 2G
-        primary-key: nix-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/*.nix', '**/flake.lock') }}
-        purge: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-        purge-created: 0
-        purge-prefixes: nix-release-${{ runner.os }}-${{ runner.arch }}-
-        purge-primary-key: never
-        restore-prefixes-first-match: nix-release-${{ runner.os }}-${{ runner.arch }}-
-        save: true
     - name: Build binaries (glibc 2.34 floor and static musl, x86_64 and aarch64)
       run: nix develop --no-update-lock-file .#release --command python3 scripts/release.py binaries --out dist
     - name: Build wheels
@@ -50,7 +37,6 @@ jobs:
     continue-on-error: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release-please--'))) }}
     name: Build macOS binary and wheel
     permissions:
-      actions: write
       contents: read
     runs-on: macos-26
     steps:
@@ -62,18 +48,6 @@ jobs:
         extra_nix_config: |
           auto-optimise-store = false
         github_access_token: ${{ secrets.GITHUB_TOKEN }}
-    - if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-      uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
-      with:
-        gc-max-store-size-linux: 2G
-        gc-max-store-size-macos: 2G
-        primary-key: nix-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/*.nix', '**/flake.lock') }}
-        purge: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-        purge-created: 0
-        purge-prefixes: nix-release-${{ runner.os }}-${{ runner.arch }}-
-        purge-primary-key: never
-        restore-prefixes-first-match: nix-release-${{ runner.os }}-${{ runner.arch }}-
-        save: true
     - name: Build binary
       run: nix develop --no-update-lock-file .#release --command python3 scripts/release.py binaries --out dist
     - name: Build wheel
@@ -169,7 +143,6 @@ jobs:
     name: Smoke test macOS
     needs: build-macos
     permissions:
-      actions: write
       contents: read
     runs-on: macos-26
     steps:
@@ -181,18 +154,6 @@ jobs:
         extra_nix_config: |
           auto-optimise-store = false
         github_access_token: ${{ secrets.GITHUB_TOKEN }}
-    - if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-      uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7.0.2
-      with:
-        gc-max-store-size-linux: 2G
-        gc-max-store-size-macos: 2G
-        primary-key: nix-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/*.nix', '**/flake.lock') }}
-        purge: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-        purge-created: 0
-        purge-prefixes: nix-release-${{ runner.os }}-${{ runner.arch }}-
-        purge-primary-key: never
-        restore-prefixes-first-match: nix-release-${{ runner.os }}-${{ runner.arch }}-
-        save: true
     - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         name: release-macos
