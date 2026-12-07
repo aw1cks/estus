@@ -733,6 +733,9 @@ impl ServerHandler for Estus {
             );
             return Err(ErrorData::invalid_params("Tool is not registered", None));
         }
+        if let Some(response) = self.confirm_call(&request, &context).await? {
+            return Ok(response);
+        }
         let scope = self
             .state
             .progress

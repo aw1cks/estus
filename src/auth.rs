@@ -46,6 +46,8 @@ struct EffectiveSummary {
     max_tier_source: Option<String>,
     require_preview: bool,
     require_preview_source: Option<String>,
+    require_confirmation_above: Option<RiskTier>,
+    require_confirmation_source: Option<String>,
     capabilities: Capabilities,
     sudo_mode: SudoMode,
 }
@@ -64,6 +66,7 @@ struct CanIReport {
     host: String,
     tier: Option<RiskTier>,
     requires_preview: bool,
+    requires_confirmation: bool,
     reason: String,
     resolved_ssh_hostname: Option<String>,
     matched: Vec<PolicyMatch>,
@@ -108,10 +111,10 @@ fn run_can_i(config: &Config, tool: &str, host: &str, json: bool) -> ExitCode {
             Err(_) => return ExitCode::from(2),
         }
     } else if report.allowed {
-        if report.requires_preview {
-            println!("yes  ({})", report.reason);
-        } else {
-            println!("yes");
+        match (report.requires_preview, report.requires_confirmation) {
+            (false, false) => println!("yes"),
+            (true, _) => println!("yes  ({})", report.reason),
+            (false, true) => println!("yes  (requires user confirmation in the client)"),
         }
     } else {
         println!("no   ({})", report.reason);
@@ -225,6 +228,8 @@ fn build_explain(config: &Config, host: &str) -> ExplainReport {
             max_tier_source,
             require_preview,
             require_preview_source,
+            require_confirmation_above: effective.require_confirmation_above,
+            require_confirmation_source: effective.require_confirmation_source.clone(),
             capabilities: effective_caps,
             sudo_mode,
         },
@@ -246,6 +251,7 @@ fn build_can_i(config: &Config, tool_name: &str, host: &str) -> CanIReport {
             host: host.to_owned(),
             tier: lookup_tier(config, tool_name),
             requires_preview: false,
+            requires_confirmation: false,
             reason: host_reason.unwrap_or_else(|| "host is not authorized".to_owned()),
             resolved_ssh_hostname: effective.resolved_ssh_hostname,
             matched: effective.matched,
@@ -285,6 +291,10 @@ fn build_can_i(config: &Config, tool_name: &str, host: &str) -> CanIReport {
         host: host.to_owned(),
         tier: decision.tier,
         requires_preview: decision.requires_preview,
+        requires_confirmation: decision.allowed
+            && decision
+                .tier
+                .is_some_and(|tier| effective.requires_confirmation(tier)),
         reason: decision.reason,
         resolved_ssh_hostname: effective.resolved_ssh_hostname,
         matched: effective.matched,
@@ -820,6 +830,17 @@ fn print_explain_text(report: &ExplainReport) {
             report.effective.require_preview
         ),
         None => println!("  require_preview: {}", report.effective.require_preview),
+    }
+    if let Some(threshold) = report.effective.require_confirmation_above {
+        println!(
+            "  confirmation:    above {:<4} ({})",
+            tier_name(threshold),
+            report
+                .effective
+                .require_confirmation_source
+                .as_deref()
+                .unwrap_or("profile policy")
+        );
     }
     println!(
         "  capabilities:    {}",

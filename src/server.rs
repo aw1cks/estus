@@ -12,6 +12,7 @@ use crate::{
 
 mod admission;
 mod command_execution;
+mod confirmation;
 mod file_execution;
 mod guidance;
 mod handlers;
@@ -48,6 +49,7 @@ struct State {
     #[cfg(unix)]
     cleanup_quarantine: Arc<crate::controller::CleanupQuarantine>,
     previews: preview::PreviewStore,
+    confirmations: confirmation::Store,
 }
 
 impl Estus {
@@ -115,6 +117,7 @@ impl Estus {
                 #[cfg(unix)]
                 cleanup_quarantine: Arc::new(crate::controller::CleanupQuarantine::new()),
                 previews: preview::PreviewStore::new(),
+                confirmations: confirmation::Store::default(),
                 progress: crate::progress::Registry::default(),
                 pending_replies,
             }),

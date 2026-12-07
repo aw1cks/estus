@@ -306,7 +306,8 @@ capability. The built-in profiles have no additional selection filter.
 
 In `[profiles.<name>]`, `extends` names a parent profile. Without it, a custom
 profile starts from `prod`. Set `max_tier`, `require_preview`, `capabilities`,
-`sudo`, `selection` or `allow_ip_literals` to override inherited settings.
+`sudo`, `selection`, `allow_ip_literals` or `require_confirmation_above` to
+override inherited settings.
 Capability keys override individually; `sudo` and `selection` replace their
 inherited settings. Estus rejects inheritance cycles and bounds recursive
 inheritance resolution to eight levels. You cannot redefine built-in profiles.
@@ -358,6 +359,40 @@ matches `match_hosts` and that same name matches no `exclude_hosts` pattern.
 An alias therefore can't leave a stricter group by having an excluded name of
 its own. `auth explain` lists groups that matched only excluded names under
 `excluded_groups`.
+
+### User confirmation
+
+`require_confirmation_above` in a profile names a tier. Estus asks the user to
+confirm each call above that tier on a host the profile applies to, through
+the MCP client, before the call runs. When several profiles match, the lowest
+tier wins. Built-in profiles set none; a child profile inherits its parent's,
+and `"exec"` turns it off, since no tier is above `exec`.
+
+```toml
+[profiles.dev-confirm]
+extends = "dev"
+require_confirmation_above = "inspect"
+```
+
+The prompt names the tool, the host and the call's arguments; a long string
+such as file content shows its first 200 bytes and its size. Estus sends it as
+an `elicitation/create` request to a client that declares the `elicitation`
+capability (`{}` or `{ "form": {} }`), or, on protocol `2026-07-28` and later,
+as an `input_required` result the client answers by retrying the call; that
+answer is valid once, for the same tool, host and arguments. The form has one
+`confirm` field, set to no by default, so submitting it untouched does not run
+the call. The call runs only if the user accepts with `confirm` set to yes. If
+the client does not support form elicitation, or the user declines, cancels or
+doesn't answer within `limits.max_timeout_secs`, the call fails with
+`policy_denied` and nothing runs. The operation's own deadline starts after the
+user confirms, so time spent reading the prompt doesn't shorten it. Each
+prompt's outcome is written to the audit log as a `confirmation` event.
+`estus auth explain` shows the threshold and `auth can-i` reports whether a
+call will prompt. A call that policy denies anyway, such as one above the
+host's `max_tier`, is refused without a prompt.
+
+Confirmation is answered by the client, which may be set to accept on its
+own. It is not a substitute for `max_tier`, capabilities or selection.
 
 ### SSH aliases and IP literals
 

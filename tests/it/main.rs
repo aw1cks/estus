@@ -32,6 +32,7 @@ mod ssh_local_payload;
 mod ssh_local_quarantine;
 mod stdio_auth;
 mod stdio_catalog;
+mod stdio_confirmation;
 mod stdio_controller;
 mod stdio_exec;
 mod stdio_files;
