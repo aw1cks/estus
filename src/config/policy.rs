@@ -922,25 +922,31 @@ impl Config {
     }
 
     /// Resolve an operator diagnostic independently of MCP publication profiles.
-    /// Only configured logical names qualify, and sudo identities are never selected.
+    /// A configured logical name resolves to its ordinary SSH destination. With
+    /// no `[targets]` table in workstation mode, any safe SSH destination
+    /// resolves to itself, as it does for tool calls. Sudo identities are never
+    /// selected.
     pub(crate) fn doctor_target<'a>(
         &'a self,
         host: &'a str,
     ) -> Result<ResolvedTarget<'a>, ToolError> {
-        let target = self
-            .targets
-            .as_ref()
-            .and_then(|targets| targets.get(host))
-            .ok_or_else(|| {
-                ToolError::new(
-                    ErrorCode::PolicyDenied,
-                    "Host is not a configured logical target",
-                    false,
-                )
-            })?;
+        let destination = match &self.targets {
+            Some(targets) => targets.get(host).map(|target| target.ssh_host.as_str()),
+            None if self.mode == Mode::Workstation && destination(host, "host").is_ok() => {
+                Some(host)
+            }
+            None => None,
+        }
+        .ok_or_else(|| {
+            ToolError::new(
+                ErrorCode::PolicyDenied,
+                "Host is not a configured logical target",
+                false,
+            )
+        })?;
         Ok(ResolvedTarget {
             name: host,
-            destination: &target.ssh_host,
+            destination,
             role: IdentityRole::Ordinary,
         })
     }

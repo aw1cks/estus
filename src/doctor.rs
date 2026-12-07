@@ -322,7 +322,7 @@ pub(crate) async fn run(config: Config, args: DoctorArgs, shutdown: Cancellation
         }
         let target = config
             .doctor_target(&name)
-            .expect("validated immutable configured target");
+            .expect("validated immutable doctor target");
         // `ssh -G` only evaluates the configuration, so ask it first: a connection
         // that uses up the deadline must not take the policy and its warnings with
         // it, since a timeout is when they matter most.
