@@ -46,6 +46,7 @@ let
   expectations = {
     "programs.mcp.servers.estus runs the package" =
       base.programs.mcp.servers.estus.command == "${base.programs.estus.package}/bin/estus";
+    "the package is in home.packages" = lib.elem base.programs.estus.package base.home.packages;
     "programs.mcp.servers.estus passes the absolute config path" =
       base.programs.mcp.servers.estus.args == [ "--config" "${homeDirectory}/.config/estus/estus.toml" ];
     "programs.mcp is enabled" = base.programs.mcp.enable;

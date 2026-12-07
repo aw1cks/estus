@@ -48,9 +48,10 @@ in
         The Estus package. It includes the tool catalog. Use the `automation`
         package for a build that also ships an Ansible bundle.
 
-        The package puts its own OpenSSH first on `PATH`. On macOS this module
-        sets `settings.ssh.executable` to Apple's {file}`/usr/bin/ssh` by
-        default instead, so Keychain-backed keys and `UseKeychain` work.
+        The module installs the package into {option}`home.packages`. The
+        package puts its own OpenSSH first on `PATH`. On macOS this module sets
+        `settings.ssh.executable` to Apple's {file}`/usr/bin/ssh` by default
+        instead, so Keychain-backed keys and `UseKeychain` work.
       '';
     };
 
@@ -158,6 +159,9 @@ in
     ];
 
     xdg.configFile."estus/estus.toml".source = configFile;
+
+    # So `estus auth explain` and `estus doctor` run from a shell.
+    home.packages = [ cfg.package ];
 
     programs.mcp = lib.mkIf cfg.mcp.enable {
       enable = lib.mkDefault true;
