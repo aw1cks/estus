@@ -162,6 +162,8 @@ pub(super) struct RawGroup {
     #[serde(default)]
     pub(super) match_hosts: Vec<String>,
     #[serde(default)]
+    pub(super) exclude_hosts: Vec<String>,
+    #[serde(default)]
     pub(super) match_labels: BTreeMap<String, String>,
     #[serde(skip)]
     pub(super) source_file: Option<String>,
@@ -185,6 +187,7 @@ pub(crate) struct CompiledGroup {
     pub(crate) name: String,
     pub(crate) profile: String,
     pub(crate) match_hosts: Vec<String>,
+    pub(crate) exclude_hosts: Vec<String>,
     pub(crate) match_labels: BTreeMap<String, String>,
     pub(crate) source_file: Option<String>,
 }
@@ -212,6 +215,8 @@ pub(crate) struct EffectivePolicy {
     pub(crate) is_ip_literal: bool,
     pub(crate) matched: Vec<PolicyMatch>,
     pub(crate) skipped_ip_groups: Vec<String>,
+    /// Groups whose `match_hosts` matched only names their `exclude_hosts` removed.
+    pub(crate) excluded_groups: Vec<String>,
     pub(crate) max_tier_source: Option<String>,
     pub(crate) require_preview_source: Option<String>,
     pub(crate) denied_source: Option<String>,
@@ -231,6 +236,7 @@ impl EffectivePolicy {
             is_ip_literal: false,
             matched: Vec::new(),
             skipped_ip_groups: Vec::new(),
+            excluded_groups: Vec::new(),
             max_tier_source: None,
             require_preview_source: None,
             denied_source: None,
@@ -395,13 +401,21 @@ impl PolicyEngine {
                     "each group must specify match_hosts or match_labels",
                 ));
             }
-            if group.match_hosts.len() > MAX_PATTERNS_PER_GROUP {
+            if !group.exclude_hosts.is_empty() && group.match_hosts.is_empty() {
+                return Err(invalid(
+                    "groups.*.exclude_hosts",
+                    "exclude_hosts narrows match_hosts and requires it",
+                ));
+            }
+            if group.match_hosts.len() > MAX_PATTERNS_PER_GROUP
+                || group.exclude_hosts.len() > MAX_PATTERNS_PER_GROUP
+            {
                 return Err(invalid(
                     "groups.*.match_hosts",
                     "too many host patterns in a group",
                 ));
             }
-            for pattern in &group.match_hosts {
+            for pattern in group.match_hosts.iter().chain(&group.exclude_hosts) {
                 validate_host_pattern(pattern)?;
             }
             if group.match_labels.len() > 16 {
@@ -431,6 +445,7 @@ impl PolicyEngine {
                 name: group.name,
                 profile,
                 match_hosts: group.match_hosts,
+                exclude_hosts: group.exclude_hosts,
                 match_labels: group.match_labels,
                 source_file: group.source_file,
             });
@@ -528,14 +543,19 @@ impl PolicyEngine {
 
         let mut matched_entries: Vec<(PolicyMatch, &CompiledProfile)> = Vec::new();
         let mut skipped_ip_groups = Vec::new();
+        let mut excluded_groups = Vec::new();
 
         for group in &self.groups {
             let Some(profile) = self.profiles.get(&group.profile) else {
                 continue;
             };
-            let Some(reason) = match_group(group, host, target, resolved_ssh_hostname.as_deref())
-            else {
-                continue;
+            let reason = match match_group(group, host, target, resolved_ssh_hostname.as_deref()) {
+                GroupMatch::Matched(reason) => reason,
+                GroupMatch::Excluded => {
+                    excluded_groups.push(group.name.clone());
+                    continue;
+                }
+                GroupMatch::Unmatched => continue,
             };
             if is_ip_literal && !profile.allow_ip_literals {
                 skipped_ip_groups.push(group.name.clone());
@@ -622,18 +642,21 @@ impl PolicyEngine {
                 policy.resolved_ssh_hostname = resolved_ssh_hostname;
                 policy.is_ip_literal = is_ip_literal;
                 policy.skipped_ip_groups = skipped_ip_groups;
+                policy.excluded_groups = excluded_groups;
                 policy.denied_source =
                     Some("no matching group and no default_profile (fail-closed)".to_owned());
                 return policy;
             }
         }
 
-        reduce_lattice(
+        let mut policy = reduce_lattice(
             matched_entries,
             resolved_ssh_hostname,
             is_ip_literal,
             skipped_ip_groups,
-        )
+        );
+        policy.excluded_groups = excluded_groups;
+        policy
     }
 
     fn resolve_ssh_hostname(
@@ -717,6 +740,7 @@ fn reduce_lattice(
         is_ip_literal,
         matched,
         skipped_ip_groups,
+        excluded_groups: Vec::new(),
         max_tier_source,
         require_preview_source,
         denied_source,
@@ -795,22 +819,31 @@ fn intersect_sudo(a: Sudo, b: &Sudo) -> Sudo {
     }
 }
 
+enum GroupMatch {
+    Matched(String),
+    /// `match_hosts` matched, but only names that `exclude_hosts` removes.
+    Excluded,
+    Unmatched,
+}
+
 fn match_group(
     group: &CompiledGroup,
     host: &str,
     target: Option<&Target>,
     resolved_ssh_hostname: Option<&str>,
-) -> Option<String> {
+) -> GroupMatch {
     let mut reasons = Vec::new();
 
     if !group.match_labels.is_empty() {
-        let target = target?;
+        let Some(target) = target else {
+            return GroupMatch::Unmatched;
+        };
         let labels_ok = group
             .match_labels
             .iter()
             .all(|(k, v)| target.labels.get(k).is_some_and(|tv| tv == v));
         if !labels_ok {
-            return None;
+            return GroupMatch::Unmatched;
         }
         let pairs: Vec<String> = group
             .match_labels
@@ -822,29 +855,47 @@ fn match_group(
 
     if !group.match_hosts.is_empty() {
         let host_part = strip_ssh_user(host);
-        let target_host_part = target.map(|t| strip_ssh_user(&t.ssh_host));
+        let target_host_part = target
+            .map(|t| strip_ssh_user(&t.ssh_host))
+            .filter(|th| *th != host_part);
         let resolved_part = resolved_ssh_hostname.map(strip_ssh_user);
-
+        // Exclusion is decided per name: a group applies when one name matches
+        // a pattern and no exclusion matches that same name. Excluding a host
+        // because some other name of it is excluded would let an alias whose
+        // own name is excluded escape a stricter group its canonical name hits.
+        let names = [
+            (host_part, None),
+            (
+                target_host_part.unwrap_or_default(),
+                Some("target ssh_host"),
+            ),
+            (resolved_part.unwrap_or_default(), Some("ssh -G hostname")),
+        ];
+        let excluded = |name: &str| group.exclude_hosts.iter().any(|p| glob_match(p, name));
+        let mut any_positive = false;
         let host_reason = group.match_hosts.iter().find_map(|pattern| {
-            if glob_match(pattern, host_part) {
-                Some(format!("host pattern \"{pattern}\""))
-            } else if let Some(th) = target_host_part
-                && th != host_part
-                && glob_match(pattern, th)
-            {
-                Some(format!("target ssh_host \"{th}\" matched \"{pattern}\""))
-            } else if let Some(rh) = resolved_part
-                && glob_match(pattern, rh)
-            {
-                Some(format!("ssh -G hostname \"{rh}\" matched \"{pattern}\""))
-            } else {
-                None
-            }
-        })?;
-        reasons.push(host_reason);
+            names.iter().find_map(|(name, via)| {
+                if name.is_empty() || !glob_match(pattern, name) {
+                    return None;
+                }
+                any_positive = true;
+                if excluded(name) {
+                    return None;
+                }
+                Some(match via {
+                    None => format!("host pattern \"{pattern}\""),
+                    Some(via) => format!("{via} \"{name}\" matched \"{pattern}\""),
+                })
+            })
+        });
+        match host_reason {
+            Some(reason) => reasons.push(reason),
+            None if any_positive => return GroupMatch::Excluded,
+            None => return GroupMatch::Unmatched,
+        }
     }
 
-    Some(reasons.join(" and "))
+    GroupMatch::Matched(reasons.join(" and "))
 }
 
 fn builtin_profiles() -> BTreeMap<String, CompiledProfile> {
@@ -995,10 +1046,66 @@ fn validate_host_pattern(pattern: &str) -> Result<(), ConfigError> {
             "host pattern must be a bounded non-empty string without whitespace or control characters",
         ));
     }
+    if pattern.starts_with('!') {
+        return Err(invalid(
+            "groups.*.match_hosts",
+            "a leading '!' does not negate a host pattern; list the pattern in exclude_hosts",
+        ));
+    }
+    let bytes = pattern.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] != b'[' {
+            index += 1;
+            continue;
+        }
+        let Some((_, width)) = match_class(&bytes[index..], b'a') else {
+            return Err(invalid(
+                "groups.*.match_hosts",
+                "a '[' must open a non-empty character class such as [0-9] or [!a-c], closed by ']'",
+            ));
+        };
+        index += width;
+    }
     Ok(())
 }
 
-/// Linear-time case-insensitive ASCII glob matcher supporting `*` and `?`.
+/// Match one byte against the character class at the start of `class`
+/// (`[abc]`, `[a-z0-9]`, `[!0-9]`). Returns whether it matched and the class
+/// length in bytes, or `None` when the class is malformed: unterminated,
+/// empty, or a descending range.
+fn match_class(class: &[u8], byte: u8) -> Option<(bool, usize)> {
+    let mut index = 1;
+    let negated = class.get(index) == Some(&b'!');
+    if negated {
+        index += 1;
+    }
+    let start = index;
+    let mut matched = false;
+    while let Some(&low) = class.get(index) {
+        if low == b']' {
+            if index == start {
+                return None;
+            }
+            return Some((matched != negated, index + 1));
+        }
+        let (low, high, width) = match (class.get(index + 1), class.get(index + 2)) {
+            (Some(b'-'), Some(&high)) if high != b']' => (low, high, 3),
+            _ => (low, low, 1),
+        };
+        if low > high {
+            return None;
+        }
+        let in_range = |c: u8| (low..=high).contains(&c);
+        matched |= in_range(byte.to_ascii_lowercase()) || in_range(byte.to_ascii_uppercase());
+        index += width;
+    }
+    None
+}
+
+/// Case-insensitive ASCII glob matcher supporting `*`, `?` and character
+/// classes (`[0-9]`, `[!a-c]`). A single star backtrack point keeps it
+/// O(pattern * text) with no exponential blowup.
 pub(crate) fn glob_match(pattern: &str, text: &str) -> bool {
     let p = pattern.as_bytes();
     let t = text.as_bytes();
@@ -1007,22 +1114,37 @@ pub(crate) fn glob_match(pattern: &str, text: &str) -> bool {
     let mut star_ti = 0usize;
 
     while ti < t.len() {
-        if pi < p.len() && (p[pi] == b'?' || p[pi].eq_ignore_ascii_case(&t[ti])) {
-            pi += 1;
-            ti += 1;
-        } else if pi < p.len() && p[pi] == b'*' {
-            star_pi = Some(pi);
-            pi += 1;
-            star_ti = ti;
-        } else if let Some(sp) = star_pi {
-            pi = sp + 1;
-            star_ti += 1;
-            ti = star_ti;
-        } else {
-            return false;
+        if let Some(&token) = p.get(pi) {
+            let advance = match token {
+                b'*' => {
+                    star_pi = Some(pi);
+                    pi += 1;
+                    star_ti = ti;
+                    continue;
+                }
+                b'?' => Some(1),
+                b'[' => match match_class(&p[pi..], t[ti]) {
+                    Some((true, width)) => Some(width),
+                    Some((false, _)) => None,
+                    // Validation rejects malformed classes; a stray '[' is literal.
+                    None => (t[ti] == b'[').then_some(1),
+                },
+                literal => literal.eq_ignore_ascii_case(&t[ti]).then_some(1),
+            };
+            if let Some(width) = advance {
+                pi += width;
+                ti += 1;
+                continue;
+            }
         }
+        let Some(sp) = star_pi else {
+            return false;
+        };
+        pi = sp + 1;
+        star_ti += 1;
+        ti = star_ti;
     }
-    while pi < p.len() && p[pi] == b'*' {
+    while p.get(pi) == Some(&b'*') {
         pi += 1;
     }
     pi == p.len()
@@ -1301,5 +1423,95 @@ ssh_host = "mystery.internal"
                 .resolve_sudo("any-host", "root", "/usr/bin/id")
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn glob_matcher_supports_character_classes() {
+        assert!(glob_match("*k8sm[0-9]*", "eu-k8sm3-01"));
+        assert!(!glob_match("*k8sm[0-9]*", "eu-k8smx-01"));
+        assert!(glob_match("node[0-9][0-9]", "node42"));
+        assert!(!glob_match("node[0-9][0-9]", "node4"));
+        assert!(glob_match("web[!0-9]*", "weba-01"));
+        assert!(!glob_match("web[!0-9]*", "web1"));
+        assert!(glob_match("db[A-C]", "dbb"));
+        assert!(glob_match("DB[a-c]", "dbC"));
+        assert!(glob_match("rack[abc]-*", "rackc-7"));
+        assert!(!glob_match("rack[abc]-*", "rackd-7"));
+    }
+
+    #[test]
+    fn host_pattern_validation_rejects_malformed_classes_and_negation() {
+        use super::super::test_support::load_text;
+        let group = |pattern: &str| {
+            format!(
+                "default_profile = 'deny'\n[[groups]]\nname = 'dev'\nmatch_hosts = ['{pattern}']\n"
+            )
+        };
+        assert!(load_text(&group("node[0-9]"), &[]).is_ok());
+        assert!(load_text(&group("node[[]"), &[]).is_ok());
+        for bad in ["node[0-9", "node[]", "node[!]", "node[9-0]", "!*-ilo"] {
+            assert!(
+                load_text(&group(bad), &[]).is_err(),
+                "{bad} must be rejected"
+            );
+        }
+        assert!(
+            load_text(
+                "[[groups]]\nname = 'dev'\nmatch_labels = { env = 'dev' }\nexclude_hosts = ['*-ilo']\n",
+                &[]
+            )
+            .is_err(),
+            "exclude_hosts without match_hosts must be rejected"
+        );
+    }
+
+    #[test]
+    fn exclude_hosts_narrows_a_group_and_reports_the_exclusion() {
+        use super::super::test_support::load_text;
+        let text = r#"
+mode = "workstation"
+default_profile = "prod"
+
+[[groups]]
+name = "dev"
+match_hosts = ["*k8s[mw][0-9]*"]
+exclude_hosts = ["*-ilo"]
+"#;
+        let config = load_text(text, &[]).expect("load config");
+        let node = config.evaluate_host_policy("dev-k8sw3-01");
+        assert_eq!(node.max_tier, RiskTier::Exec);
+        assert!(node.excluded_groups.is_empty());
+
+        let ilo = config.evaluate_host_policy("dev-k8sw3-01-ilo");
+        assert_eq!(ilo.max_tier, RiskTier::Inspect);
+        assert_eq!(ilo.excluded_groups, vec!["dev".to_owned()]);
+        assert_eq!(ilo.matched[0].source, "default_profile");
+    }
+
+    #[test]
+    fn exclusion_is_decided_per_name_so_aliases_cannot_escape() {
+        let group = CompiledGroup {
+            name: "prod".to_owned(),
+            profile: "prod".to_owned(),
+            match_hosts: vec!["*prod*".to_owned()],
+            exclude_hosts: vec!["*dev*".to_owned()],
+            match_labels: BTreeMap::new(),
+            source_file: None,
+        };
+        // The caller's alias is excluded, but the canonical hostname it resolves
+        // to is not: the stricter group still applies.
+        assert!(matches!(
+            match_group(&group, "dev-alias", None, Some("prod-k8s-01")),
+            GroupMatch::Matched(reason) if reason.contains("prod-k8s-01")
+        ));
+        // Every matching name is excluded.
+        assert!(matches!(
+            match_group(&group, "prod-dev-01", None, None),
+            GroupMatch::Excluded
+        ));
+        assert!(matches!(
+            match_group(&group, "ops@web-01", None, None),
+            GroupMatch::Unmatched
+        ));
     }
 }

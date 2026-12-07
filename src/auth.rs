@@ -35,6 +35,7 @@ struct ExplainReport {
     reason: Option<String>,
     matched: Vec<PolicyMatch>,
     skipped_ip_groups: Vec<String>,
+    excluded_groups: Vec<String>,
     effective: EffectiveSummary,
     tools: ToolsSummary,
 }
@@ -218,6 +219,7 @@ fn build_explain(config: &Config, host: &str) -> ExplainReport {
         reason: host_reason,
         matched: effective.matched,
         skipped_ip_groups: effective.skipped_ip_groups,
+        excluded_groups: effective.excluded_groups,
         effective: EffectiveSummary {
             max_tier,
             max_tier_source,
@@ -781,6 +783,12 @@ fn print_explain_text(report: &ExplainReport) {
         println!(
             "Skipped groups:  {} (raw IP literal rejected by allow_ip_literals = false)",
             report.skipped_ip_groups.join(", ")
+        );
+    }
+    if !report.excluded_groups.is_empty() {
+        println!(
+            "Excluded groups: {} (match_hosts matched only names in exclude_hosts)",
+            report.excluded_groups.join(", ")
         );
     }
     println!(

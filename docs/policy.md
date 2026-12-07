@@ -264,7 +264,8 @@ inheritance resolution to eight levels. You cannot redefine built-in profiles.
 | --- | --- |
 | `name` | Required, unique group identifier |
 | `profile` | Built-in or custom profile to apply; defaults to `name` |
-| `match_hosts` | Up to 64 nonempty patterns of up to 256 bytes each, without ASCII whitespace or control characters. Any pattern may match; glob matching is ASCII case-insensitive, with `*` and `?`. |
+| `match_hosts` | Up to 64 nonempty patterns of up to 256 bytes each, without ASCII whitespace or control characters. Any pattern may match; glob matching is ASCII case-insensitive, with `*`, `?` and character classes such as `[0-9]`, `[a-c]` or `[!0-9]`. A `[` must open a closed, nonempty class. |
+| `exclude_hosts` | Up to 64 patterns in the same syntax that remove hosts from `match_hosts`. Requires `match_hosts`. A leading `!` in `match_hosts` is rejected; list the pattern here instead. |
 | `match_labels` | Up to 16 exact key/value matches on a configured target. All pairs must match. Keys and values are nonempty and at most 64 and 256 bytes, respectively. |
 
 Set at least one matcher. If you set both, both must match. Estus accepts up to
@@ -287,6 +288,25 @@ If no group or explicit target profile applies, Estus uses `default_profile`
 if set. If profile policy is active but no profile applies and there's no
 fallback, Estus denies access. Use `default_profile = "deny"` to make the
 fallback explicit.
+
+For example, to give every `k8sm`/`k8sw` node full dev access except its
+`-ilo` management controller:
+
+```toml
+default_profile = "prod"
+
+[[groups]]
+name = "dev"
+match_hosts = ["dev-k8s[mw][0-9]*"]
+exclude_hosts = ["*-ilo"]
+```
+
+`exclude_hosts` is checked per name. A group applies when one of the host's
+names (the name you pass, a configured `ssh_host`, or the `ssh -G` hostname)
+matches `match_hosts` and that same name matches no `exclude_hosts` pattern.
+An alias therefore can't leave a stricter group by having an excluded name of
+its own. `auth explain` lists groups that matched only excluded names under
+`excluded_groups`.
 
 ### SSH aliases and IP literals
 
