@@ -142,10 +142,11 @@ pub(crate) enum RuntimeKind {
 
 #[derive(Args)]
 pub(crate) struct DoctorArgs {
-    /// Configured logical target; repeat to select additional targets.
+    /// Configured logical target, or an SSH destination in workstation mode
+    /// without `[targets]`; repeat to select additional targets.
     #[arg(
         long = "target",
-        value_name = "LOGICAL_TARGET",
+        value_name = "TARGET_OR_DESTINATION",
         required_unless_present = "runtime"
     )]
     pub targets: Vec<String>,
@@ -1383,6 +1384,48 @@ mod tests {
                 "private-alias"
             );
         }
+    }
+
+    #[test]
+    fn doctor_accepts_open_destinations_only_in_workstation_mode_without_targets() {
+        let dir = tempfile::tempdir().unwrap();
+        let workstation = Config::load_with(
+            Cli {
+                workstation: true,
+                ..cli()
+            },
+            dir.path(),
+            |_| None,
+        )
+        .unwrap();
+        let resolved = workstation.doctor_target("user@somehost").unwrap();
+        assert_eq!(resolved.name, "user@somehost");
+        assert_eq!(resolved.destination, "user@somehost");
+        assert_eq!(resolved.role, IdentityRole::Ordinary);
+        for unsafe_host in ["-oProxyCommand=x", "", "bad host"] {
+            assert!(workstation.doctor_target(unsafe_host).is_err());
+        }
+
+        // A `[targets]` table keeps the configured-names-only rule.
+        let listed = load_text(
+            "mode='workstation'\n[targets.one]\nssh_host='private-alias'",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            listed.doctor_target("one").unwrap().destination,
+            "private-alias"
+        );
+        assert!(listed.doctor_target("somehost").is_err());
+        assert!(listed.doctor_target("private-alias").is_err());
+
+        // Headless without targets never opens destinations to the diagnostic.
+        assert!(
+            load_text("", &[])
+                .unwrap()
+                .doctor_target("somehost")
+                .is_err()
+        );
     }
 
     #[test]

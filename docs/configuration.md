@@ -353,7 +353,10 @@ sudo. When available, its `effective_ssh_policy` reports OpenSSH's
 `StrictHostKeyChecking`, `UpdateHostKeys` and `BatchMode` settings. This comes
 from `ssh -G`, which can evaluate local `Match exec` stanzas.
 
-Repeat `--target` for up to 32 distinct configured targets. `--timeout-secs`
+Repeat `--target` for up to 32 distinct targets. Each is a configured target
+name. In workstation mode without `[targets]`, it can also be an SSH
+destination such as `user@somehost`; with `[targets]` declared, only configured
+names are accepted. `--timeout-secs`
 sets a single deadline for the run and defaults to `operation_timeout_secs`.
 `--runtime ansible` verifies the ordinary bundle locally; it does not check
 module compatibility on a target. For an offline answer about which tools are

@@ -15,13 +15,13 @@ Replace the example command with the one in your client configuration. A healthy
 
 ## SSH or SFTP fails
 
-Run `doctor` with the same Estus config and the **logical target name**, not the backend hostname:
+Run `doctor` with the same Estus config and the **logical target name**, not the backend hostname. In workstation mode without `[targets]`, pass the SSH destination instead:
 
 ```sh
 estus --config ./estus.toml doctor --target web-1
 ```
 
-Read `targets[].ssh` first, then `targets[].sftp`. Each can be `passed`, `failed`, or `not_tested`. `doctor` connects as the ordinary SSH identity and probes SFTP negotiation without executing a remote command or testing sudo. Repeat `--target` for more hosts. `--timeout-secs` sets the deadline for the whole run. Exit `0` means the requested checks passed, `1` means a check or reporting failed, and `2` means invalid invocation or config.
+Read `targets[].ssh` first, then `targets[].sftp`. Each can be `passed`, `failed`, or `not_tested`. `doctor` connects as the ordinary SSH identity and probes SFTP negotiation without executing a remote command or testing sudo. Repeat `--target` for more hosts. `--timeout-secs` sets the deadline for the whole run. Exit `0` means the requested checks passed, `1` means a check or reporting failed, and `2` means invalid invocation or config. An unsafe destination, or a name that isn't configured when `[targets]` exists, is an invalid invocation.
 
 - **SSH failed:** Check which `ssh` executable the client uses, the target's `ssh_host` alias, authentication, jump host, and known-host entries. Reproduce with `ssh -vv -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o AddKeysToAgent=no -N -T -- web-1`, replacing `web-1` with the actual `ssh_host`. If Estus uses a replacement SSH config, add `-F` with that same file. Verify the host key before provisioning it; an interactive password prompt is not a working Estus credential. This command opens an SSH connection without starting a remote shell; stop it with Ctrl-C after reading the diagnostics.
 - **SSH passed, SFTP failed:** Check whether the SSH server offers the SFTP subsystem to that identity. A successful SFTP negotiation does not prove that a particular path is accessible or that the server supports POSIX rename.
