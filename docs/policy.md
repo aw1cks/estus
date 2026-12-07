@@ -177,7 +177,7 @@ selection inherits its parent profile's selection, if any.
 
 ## Catalog overlays and custom definitions
 
-In headless mode, a `[tools.<name>]` table without `execution` sets site policy
+A `[tools.<name>]` table without `execution` sets site policy
 for a selected catalog tool. For example, this allows the NIC stats collector
 for one interface and shortens its timeout:
 
@@ -213,6 +213,57 @@ If a template requires site policy, supply it in `fixed_args`, `constraints`
 or `input_schema` before you enable it. Every target on a tool must have a
 mapping for the tool's [automation authority](configuration.md#automation-routes-automation).
 A remote definition accepts up to 32 distinct configured targets.
+
+### Overlays in workstation mode
+
+Workstation mode loads the catalog's reviewed workstation tools on its own.
+List any other catalog tool in `selection.allow` to add it, with a
+`[tools.<name>]` overlay when the catalog marks it `policy_required`. Without
+`targets`, the tool takes any destination the destination policy allows,
+with no 32-target limit: any safe SSH destination when there is no `[targets]`
+table, or any configured target otherwise. Profiles decide which hosts may
+call it, so use a profile `selection` or `max_tier` to keep it on the groups
+you mean:
+
+```toml
+mode = "workstation"
+default_profile = "prod"
+
+[selection]
+allow = ["observe_systemd_unit", "observe_network", "change_systemd_unit"]
+
+[tools.observe_systemd_unit]
+fixed_args = { allowed_units = ["*"] }
+
+[tools.observe_network]
+fixed_args = { operator_policy = { interfaces = ["*"] } }
+
+[tools.change_systemd_unit]
+constraints = { allowed_units = ["containerd.service", "kubelet.service"] }
+
+[profiles.dev-k8s]
+extends = "dev"
+capabilities = { sudo = true }
+sudo = { mode = "same-account", users = ["root"] }
+
+[[groups]]
+name = "dev-k8s"
+match_hosts = ["dev-k8s[mw][0-9]*"]
+```
+
+Here every host can read unit and interface state, and `prod` (the default)
+stops below `change`. `constraints` lists exact names and also limits what the
+caller may pass, so a list of up to 32 names fits there. To allow any name, set
+the collector's own list to `["*"]` in `fixed_args`, as above;
+`observe_systemd_unit` (`allowed_units`) and `observe_network`
+(`operator_policy.interfaces`) accept it.
+
+`change_systemd_unit` runs only on `dev-k8s` hosts:
+catalog tools whose authority is `automation:catalog` elevate with
+same-account `sudo` to root, which a profile grants with the `sudo` table above,
+or a target's `sudo` route grants for that target. Overlaying a reviewed
+workstation tool replaces its workstation entry with the catalog definition
+plus your policy.
 
 A table **with** `execution` is a complete custom definition, not an overlay.
 It sets `description`, `revision`, `authority`, `effects`, `execution` and

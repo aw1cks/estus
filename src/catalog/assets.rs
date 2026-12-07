@@ -691,7 +691,7 @@ impl Catalog {
         &self,
         name: &str,
         overrides: Option<&toml::Table>,
-        destinations: &[String],
+        destinations: Option<&[String]>,
     ) -> Result<toml::Value, CatalogError> {
         const SITE_KEYS: [&str; 7] = [
             "targets",
@@ -795,7 +795,12 @@ impl Catalog {
                 }
             }
         }
-        if !table.contains_key("targets") {
+        // Headless definitions default to every configured target. Workstation
+        // definitions (`None`) leave `targets` unset, so the tool accepts any
+        // destination the destination policy and profiles allow.
+        if let Some(destinations) = destinations
+            && !table.contains_key("targets")
+        {
             if destinations.is_empty() {
                 return Err(CatalogError::TargetsRequired {
                     tool: name.to_owned(),
@@ -1394,7 +1399,7 @@ mod site_overlay_tests {
             .site_definition(
                 "observe_systemd_jobs",
                 Some(&overrides),
-                &["other".to_owned()],
+                Some(&["other".to_owned()]),
             )
             .expect("site overlay");
         let fixed = &definition["fixed_args"];
@@ -1406,6 +1411,18 @@ mod site_overlay_tests {
             definition["execution"]["kind"].as_str(),
             Some("native_payload")
         );
+        // Without default destinations (workstation mode) and no site
+        // `targets`, the definition stays open to dynamic destinations.
+        let open = catalog
+            .site_definition("observe_systemd_jobs", None, None)
+            .expect("workstation definition");
+        assert!(open.get("targets").is_none());
+        assert!(matches!(
+            catalog
+                .site_definition("observe_systemd_jobs", None, Some(&[]))
+                .unwrap_err(),
+            CatalogError::TargetsRequired { .. }
+        ));
     }
 
     /// Policy-required templates cannot be materialised from the catalog alone,
@@ -1431,7 +1448,7 @@ mod site_overlay_tests {
             assert!(tool.get("targets").is_none(), "{name}: shipped targets");
             if template.policy_required
                 && catalog
-                    .site_definition(name, None, &["host".to_owned()])
+                    .site_definition(name, None, Some(&["host".to_owned()]))
                     .is_ok()
             {
                 missing.push(name.clone());
@@ -1452,13 +1469,13 @@ mod site_overlay_tests {
                 .site_definition(
                     "observe_kernel_module",
                     Some(&schema_only),
-                    &["host".to_owned()]
+                    Some(&["host".to_owned()])
                 )
                 .is_ok()
         );
         assert!(matches!(
             catalog
-                .site_definition("observe_kernel_module", None, &["host".to_owned()])
+                .site_definition("observe_kernel_module", None, Some(&["host".to_owned()]))
                 .unwrap_err(),
             CatalogError::SitePolicyRequired { .. }
         ));
