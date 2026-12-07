@@ -323,6 +323,25 @@ the destination is an IPv4 or IPv6 literal. This also covers a configured
 not override an explicit target profile or `default_profile`. Use a restrictive
 fallback so a skipped group cannot give a literal broader access.
 
+When no group or target profile applies to an IP literal, Estus uses the
+top-level `ip_literal_profile` if set, and `default_profile` otherwise. This
+lets unmatched hostnames fall back to a read-only profile while raw addresses
+are denied:
+
+```toml
+default_profile = "prod"
+ip_literal_profile = "deny"
+```
+
+Like `default_profile`, setting `ip_literal_profile` turns on profile policy,
+so set `default_profile` too if hostnames that no group matches should keep
+access.
+
+Because an alias whose `ssh -G` hostname is an IP literal counts as an IP
+literal, such an alias also gets `ip_literal_profile` unless a group with
+`allow_ip_literals = true` matches it. Check a host with `estus auth explain`:
+`skipped_ip_groups` lists groups the guard skipped.
+
 ## Drop-in directories
 
 See the [Nix or Home Manager recipe](configuration.md#nix-or-home-manager-drop-ins)

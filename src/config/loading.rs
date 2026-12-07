@@ -243,6 +243,7 @@ struct Document {
     disclose_sudo_policy: bool,
     require_preview: bool,
     default_profile: Option<String>,
+    ip_literal_profile: Option<String>,
     profiles_dir: Option<PathBuf>,
     groups_dir: Option<PathBuf>,
     targets_dir: Option<PathBuf>,
@@ -268,6 +269,7 @@ impl Default for Document {
             disclose_sudo_policy: false,
             require_preview: false,
             default_profile: None,
+            ip_literal_profile: None,
             profiles_dir: None,
             groups_dir: None,
             targets_dir: None,
@@ -451,6 +453,7 @@ fn resolve_selection(
     let policy_engine = profiles::PolicyEngine::compile(
         yolo,
         document.default_profile.take(),
+        document.ip_literal_profile.take(),
         std::mem::take(&mut document.profiles),
         std::mem::take(&mut document.groups),
         document.targets.as_ref(),

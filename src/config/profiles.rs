@@ -311,6 +311,8 @@ pub(crate) struct PolicyEngine {
     pub(crate) active: bool,
     pub(crate) yolo: bool,
     pub(crate) default_profile: Option<String>,
+    /// Fallback for an IP-literal destination that no group or target profile matched.
+    pub(crate) ip_literal_profile: Option<String>,
     pub(crate) profiles: BTreeMap<String, CompiledProfile>,
     pub(crate) groups: Vec<CompiledGroup>,
     ssh_hostname_cache: Mutex<BTreeMap<String, Option<String>>>,
@@ -328,6 +330,7 @@ impl PolicyEngine {
             active: false,
             yolo: false,
             default_profile: None,
+            ip_literal_profile: None,
             profiles: builtin_profiles(),
             groups: Vec::new(),
             ssh_hostname_cache: Mutex::new(BTreeMap::new()),
@@ -338,6 +341,7 @@ impl PolicyEngine {
     pub(super) fn compile(
         yolo: bool,
         default_profile: Option<String>,
+        ip_literal_profile: Option<String>,
         raw_profiles: BTreeMap<String, RawProfile>,
         raw_groups: Vec<RawGroup>,
         targets: Option<&BTreeMap<String, Target>>,
@@ -384,6 +388,14 @@ impl PolicyEngine {
         {
             return Err(invalid(
                 "default_profile",
+                "must name a built-in or declared profile",
+            ));
+        }
+        if let Some(name) = &ip_literal_profile
+            && !compiled.contains_key(name)
+        {
+            return Err(invalid(
+                "ip_literal_profile",
                 "must name a built-in or declared profile",
             ));
         }
@@ -474,6 +486,7 @@ impl PolicyEngine {
 
         let active = yolo
             || effective_default.is_some()
+            || ip_literal_profile.is_some()
             || !groups.is_empty()
             || !raw_profiles.is_empty()
             || any_target_profile;
@@ -482,6 +495,7 @@ impl PolicyEngine {
             active,
             yolo,
             default_profile: effective_default,
+            ip_literal_profile,
             profiles: compiled,
             groups,
             ssh_hostname_cache: Mutex::new(BTreeMap::new()),
@@ -590,7 +604,23 @@ impl PolicyEngine {
         }
 
         if matched_entries.is_empty() {
-            if self.yolo {
+            let ip_fallback = self
+                .ip_literal_profile
+                .as_ref()
+                .filter(|_| is_ip_literal)
+                .and_then(|name| Some((name, self.profiles.get(name)?)));
+            if let Some((name, profile)) = ip_fallback {
+                matched_entries.push((
+                    PolicyMatch {
+                        source: "ip_literal_profile".to_owned(),
+                        source_file: None,
+                        profile: name.clone(),
+                        profile_source_file: profile.source_file.clone(),
+                        reason: "IP literal destination; applied ip_literal_profile".to_owned(),
+                    },
+                    profile,
+                ));
+            } else if self.yolo {
                 if let Some(profile) = self.profiles.get("lab") {
                     matched_entries.push((
                         PolicyMatch {
@@ -1513,5 +1543,40 @@ exclude_hosts = ["*-ilo"]
             match_group(&group, "ops@web-01", None, None),
             GroupMatch::Unmatched
         ));
+    }
+
+    #[test]
+    fn ip_literal_profile_replaces_the_default_for_unmatched_ip_literals() {
+        use super::super::test_support::load_text;
+        let text = r#"
+mode = "workstation"
+default_profile = "prod"
+ip_literal_profile = "deny"
+
+[[groups]]
+name = "dev"
+match_hosts = ["dev-*", "10.*"]
+
+[[groups]]
+name = "lab"
+match_hosts = ["10.99.*"]
+"#;
+        let config = load_text(text, &[]).expect("load config");
+        // A hostname no group matches still gets the read-only default.
+        let mystery = config.evaluate_host_policy("mystery-host");
+        assert!(mystery.allowed);
+        assert_eq!(mystery.max_tier, RiskTier::Inspect);
+        // An IP literal the dev group skips gets ip_literal_profile, not the default.
+        let raw = config.evaluate_host_policy("ops@10.42.0.15");
+        assert!(!raw.allowed);
+        assert_eq!(raw.skipped_ip_groups, vec!["dev".to_owned()]);
+        assert_eq!(raw.matched[0].source, "ip_literal_profile");
+        assert!(config.resolve("10.42.0.15", ToolId::Stat).is_err());
+        // A group that accepts IP literals still applies.
+        let lab = config.evaluate_host_policy("10.99.0.5");
+        assert!(lab.allowed);
+        assert_eq!(lab.max_tier, RiskTier::Exec);
+
+        assert!(load_text("ip_literal_profile = 'missing'\n", &[]).is_err());
     }
 }
