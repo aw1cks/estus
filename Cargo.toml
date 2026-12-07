@@ -26,7 +26,7 @@ doctest = false
 name = "estus"
 path = "src/main.rs"
 [dependencies]
-rmcp = { version = "3.9.0", default-features = false, features = ["server", "macros", "transport-io"] }
+rmcp = { version = "3.9.0", default-features = false, features = ["server", "macros", "transport-io", "elicitation"] }
 openssh-sftp-client = { version = "0.15.12", default-features = false }
 openssh-sftp-error = { version = "0.5.1", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "io-std", "sync", "time", "signal", "fs"] }

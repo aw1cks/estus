@@ -67,6 +67,7 @@ impl BuiltInProfile {
                 },
                 sudo: Sudo::Disabled,
                 allow_ip_literals: false,
+                require_confirmation_above: None,
                 selection: None,
                 source_file: None,
             },
@@ -84,6 +85,7 @@ impl BuiltInProfile {
                 },
                 sudo: Sudo::Disabled,
                 allow_ip_literals: false,
+                require_confirmation_above: None,
                 selection: None,
                 source_file: None,
             },
@@ -101,6 +103,7 @@ impl BuiltInProfile {
                 },
                 sudo: Sudo::Disabled,
                 allow_ip_literals: false,
+                require_confirmation_above: None,
                 selection: None,
                 source_file: None,
             },
@@ -118,6 +121,7 @@ impl BuiltInProfile {
                 },
                 sudo: Sudo::Disabled,
                 allow_ip_literals: false,
+                require_confirmation_above: None,
                 selection: None,
                 source_file: None,
             },
@@ -132,6 +136,7 @@ impl BuiltInProfile {
                     programs: None,
                 },
                 allow_ip_literals: true,
+                require_confirmation_above: None,
                 selection: None,
                 source_file: None,
             },
@@ -149,6 +154,7 @@ pub(super) struct RawProfile {
     pub(super) selection: Option<Selection>,
     pub(super) sudo: Option<Sudo>,
     pub(super) allow_ip_literals: Option<bool>,
+    pub(super) require_confirmation_above: Option<RiskTier>,
     #[serde(skip)]
     pub(super) source_file: Option<String>,
 }
@@ -178,6 +184,8 @@ pub(crate) struct CompiledProfile {
     pub(crate) capabilities: Capabilities,
     pub(super) sudo: Sudo,
     pub(crate) allow_ip_literals: bool,
+    /// Calls above this tier need the user's confirmation through the client.
+    pub(crate) require_confirmation_above: Option<RiskTier>,
     pub(crate) selection: Option<BTreeSet<String>>,
     pub(crate) source_file: Option<String>,
 }
@@ -217,6 +225,8 @@ pub(crate) struct EffectivePolicy {
     pub(crate) skipped_ip_groups: Vec<String>,
     /// Groups whose `match_hosts` matched only names their `exclude_hosts` removed.
     pub(crate) excluded_groups: Vec<String>,
+    pub(crate) require_confirmation_above: Option<RiskTier>,
+    pub(crate) require_confirmation_source: Option<String>,
     pub(crate) max_tier_source: Option<String>,
     pub(crate) require_preview_source: Option<String>,
     pub(crate) denied_source: Option<String>,
@@ -237,6 +247,8 @@ impl EffectivePolicy {
             matched: Vec::new(),
             skipped_ip_groups: Vec::new(),
             excluded_groups: Vec::new(),
+            require_confirmation_above: None,
+            require_confirmation_source: None,
             max_tier_source: None,
             require_preview_source: None,
             denied_source: None,
@@ -245,6 +257,14 @@ impl EffectivePolicy {
 
     pub(crate) fn permits_tier(&self, tier: RiskTier) -> bool {
         !self.active || (self.allowed && tier <= self.max_tier)
+    }
+
+    /// Whether a call at `tier` must be confirmed by the user before it runs.
+    pub(crate) fn requires_confirmation(&self, tier: RiskTier) -> bool {
+        self.active
+            && self
+                .require_confirmation_above
+                .is_some_and(|threshold| tier > threshold)
     }
 
     pub(crate) fn permits_builtin(&self, tool: ToolId) -> bool {
@@ -727,6 +747,8 @@ fn reduce_lattice(
     let mut max_tier_source: Option<String> = None;
     let mut require_preview_source: Option<String> = None;
     let mut denied_source: Option<String> = None;
+    let mut require_confirmation_above: Option<RiskTier> = None;
+    let mut require_confirmation_source: Option<String> = None;
 
     for (info, profile) in entries {
         let label = format!("{} -> profile \"{}\"", info.source, info.profile);
@@ -743,6 +765,13 @@ fn reduce_lattice(
         if profile.require_preview && !require_preview {
             require_preview = true;
             require_preview_source = Some(label.clone());
+        }
+        // The lowest threshold confirms the most calls, so it is the strictest.
+        if let Some(threshold) = profile.require_confirmation_above
+            && require_confirmation_above.is_none_or(|current| threshold < current)
+        {
+            require_confirmation_above = Some(threshold);
+            require_confirmation_source = Some(label.clone());
         }
         capabilities = intersect_capabilities(capabilities, profile.capabilities);
         sudo = Some(match sudo {
@@ -771,6 +800,8 @@ fn reduce_lattice(
         matched,
         skipped_ip_groups,
         excluded_groups: Vec::new(),
+        require_confirmation_above,
+        require_confirmation_source,
         max_tier_source,
         require_preview_source,
         denied_source,
@@ -1019,6 +1050,9 @@ fn resolve_profile(
     }
     if let Some(ip) = raw.allow_ip_literals {
         base.allow_ip_literals = ip;
+    }
+    if let Some(threshold) = raw.require_confirmation_above {
+        base.require_confirmation_above = Some(threshold);
     }
     if let Some(selection) = &raw.selection {
         let mut names = if selection.presets.is_empty() && selection.allow.is_empty() {
@@ -1578,5 +1612,57 @@ match_hosts = ["10.99.*"]
         assert_eq!(lab.max_tier, RiskTier::Exec);
 
         assert!(load_text("ip_literal_profile = 'missing'\n", &[]).is_err());
+    }
+
+    #[test]
+    fn strictest_confirmation_threshold_wins_and_is_inherited() {
+        use super::super::test_support::load_text;
+        let text = r#"
+mode = "workstation"
+default_profile = "dev-confirmed"
+
+[profiles.dev-confirmed]
+extends = "dev"
+require_confirmation_above = "change"
+
+[profiles.dev-confirmed-child]
+extends = "dev-confirmed"
+
+[profiles.careful]
+extends = "dev"
+require_confirmation_above = "observe"
+
+[[groups]]
+name = "careful"
+match_hosts = ["db-*"]
+
+[[groups]]
+name = "inherited"
+profile = "dev-confirmed-child"
+match_hosts = ["*-01"]
+"#;
+        let config = load_text(text, &[]).expect("load config");
+        let default = config.evaluate_host_policy("web-02");
+        assert!(!default.requires_confirmation(RiskTier::Change));
+        assert!(default.requires_confirmation(RiskTier::Exec));
+        let inherited = config.evaluate_host_policy("web-01");
+        assert_eq!(inherited.require_confirmation_above, Some(RiskTier::Change));
+        // Both groups match: the lower threshold confirms more and wins.
+        let both = config.evaluate_host_policy("db-01");
+        assert_eq!(both.require_confirmation_above, Some(RiskTier::Observe));
+        assert!(both.requires_confirmation(RiskTier::Inspect));
+        assert!(!both.requires_confirmation(RiskTier::Observe));
+        assert!(
+            both.require_confirmation_source
+                .as_deref()
+                .is_some_and(|source| source.contains("careful"))
+        );
+        // Built-in profiles never prompt.
+        let plain = load_text("default_profile = 'dev'\n", &[]).expect("load config");
+        assert!(
+            !plain
+                .evaluate_host_policy("web-01")
+                .requires_confirmation(RiskTier::Exec)
+        );
     }
 }

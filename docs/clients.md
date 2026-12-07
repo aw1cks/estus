@@ -15,6 +15,9 @@ seconds (630 seconds, or 630000 ms, with the default limits). Estus ends every
 call by its deadline: at most `[limits].max_timeout_secs` after the request
 arrives, connection setup included, plus a few seconds of cleanup. A client that
 gives up sooner reports a timeout while the operation may still be running.
+A call that waits for [user confirmation](policy.md#user-confirmation) can take
+up to `max_timeout_secs` longer: the operation's deadline starts after the user
+confirms.
 
 ## Claude Code
 
@@ -214,3 +217,9 @@ on that host, then use client prompts for day-to-day friction.
 
 If your client can't set approvals per tool or by prefix, lower `max_tier` for
 the target instead (for example `max_tier = "inspect"` for a read-only host).
+
+To prompt for the same calls in every client, set
+[`require_confirmation_above`](policy.md#user-confirmation) in a profile.
+Estus then asks through MCP elicitation, so the per-host rules live in one
+place instead of in each client's settings. The client must support form
+elicitation; a client that doesn't gets a denial for those calls.

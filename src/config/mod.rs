@@ -220,6 +220,14 @@ impl ToolCatalog {
             .find(|entry| entry.id == id)
             .map(|entry| entry.name.as_ref())
     }
+
+    /// The registered tool with this wire name; entries are sorted by name.
+    pub(crate) fn key(&self, name: &str) -> Option<ToolKey> {
+        self.entries
+            .binary_search_by(|entry| entry.name.as_ref().cmp(name))
+            .ok()
+            .map(|index| self.entries[index].id)
+    }
 }
 
 // Only fixed schema paths and fixed reasons enter diagnostics. In particular, neither
