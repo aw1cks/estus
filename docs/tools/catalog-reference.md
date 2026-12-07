@@ -103,7 +103,7 @@ for [Ansible-backed tools](../ansible-bundles.md).
 | `observe_storage_device` | `observe` | Read one block device's geometry, partitions and holder relationships. | `read` | `automation` | `site_policy_template` | Python ≥ 3.8; `linux` | — |
 | `observe_storage_device_health` | `observe` | Read SMART log 02 and controller state of the reviewed lab NVMe device. | `read` | `automation:catalog` | `laboratory_only`; **policy required** | Python ≥ 3.8; `linux`; `nvme`; `nvme-cli`; `qemu_nvme_estus_lab_nvme` | — |
 | `observe_storage_devices` | `observe` | List block devices with geometry, partitions and holder relationships. | `read` | `automation` | `site_policy_template` | Python ≥ 3.8; `linux` | — |
-| `observe_storage_mounts` | `observe` | List current mounts, including overmount duplicates. | `read` | `automation` | `site_policy_template` | Python ≥ 3.8; `linux` | — |
+| `observe_storage_mounts` | `observe` | List current mounts, including overmount duplicates, or filter to the mount containing a path and/or one filesystem type. | `read` | `automation` | `site_policy_template` | Python ≥ 3.8; `linux` | — |
 | `observe_storage_raid` | `observe` | Read the reviewed MD RAID1 array's state, degraded count, sync action and member errors from sysfs. | `read` | `automation` | `laboratory_only`; **policy required** | Python ≥ 3.8; `linux`; `linux_md_raid1_md0_vdb_vdc` | — |
 
 ## Kernel
