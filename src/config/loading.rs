@@ -411,14 +411,28 @@ fn resolve_selection(
         .map_err(|reason| invalid("selection", reason))?,
     );
     global.retain(|name| !document.selection.deny.contains(name));
-    // Workstation exposure is its own reviewed path; site definitions here
-    // describe a configured destination policy and do not apply.
-    if let Some(catalog) = &catalog
-        && document.mode == Mode::Headless
-    {
+    // Selected catalog names become installed definitions with the site's
+    // `[tools.<name>]` policy merged in. In workstation mode a tool with a
+    // reviewed workstation entry loads on its own unless the site overlays it,
+    // and a definition without `targets` takes any destination the destination
+    // policy and profiles allow instead of a fixed target list.
+    let workstation = document.mode == Mode::Workstation;
+    if let Some(catalog) = &catalog {
         // Builtins have no catalog template and need no materialization.
-        let named: BTreeSet<String> = global.difference(&permitted_builtins).cloned().collect();
-        materialize_catalog_tools(document, catalog, &named)?;
+        let named: BTreeSet<String> = global
+            .difference(&permitted_builtins)
+            .filter(|name| {
+                !workstation
+                    || document.tools.contains_key(*name)
+                    || catalog
+                        .manifest()
+                        .tools
+                        .get(*name)
+                        .is_none_or(|template| template.workstation.is_none())
+            })
+            .cloned()
+            .collect();
+        materialize_catalog_tools(document, catalog, &named, !workstation)?;
     }
     if let Some(targets) = &mut document.targets {
         for target in targets.values_mut() {
@@ -471,6 +485,9 @@ fn resolve_selection(
     document.selection.allow = global
         .into_iter()
         .filter(|name| !permitted_builtins.contains(name))
+        // Workstation entries not materialized above are loaded and enabled
+        // separately; only compiled definitions are enabled here.
+        .filter(|name| !workstation || document.tools.contains_key(name))
         .filter(|name| {
             let Some(hosts) = document
                 .tools
@@ -510,12 +527,14 @@ fn materialize_catalog_tools(
     document: &mut Document,
     catalog: &crate::catalog::assets::Catalog,
     selected: &BTreeSet<String>,
+    default_targets: bool,
 ) -> Result<(), ConfigError> {
     let destinations: Vec<String> = document
         .targets
         .iter()
         .flat_map(|targets| targets.keys().cloned())
         .collect();
+    let destinations = default_targets.then_some(destinations.as_slice());
     let mut resolved: BTreeMap<String, toml::Value> = BTreeMap::new();
     for name in selected {
         let local = document.tools.get(name);
@@ -528,7 +547,7 @@ fn materialize_catalog_tools(
             .site_definition(
                 name,
                 overrides.and_then(toml::Value::as_table),
-                &destinations,
+                destinations,
             )
             .map_err(|e| invalid("tools", e.reason()))?;
         resolved.insert(name.clone(), definition);
@@ -2172,5 +2191,38 @@ selection = {{ deny = ["observe"] }}
                 .entries()
                 .any(|(id, b)| b.name == "observe_cpu" && config.binding_enabled(id))
         );
+    }
+
+    #[test]
+    fn workstation_site_overlays_publish_catalog_tools_for_any_destination() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("catalog");
+        let header = format!(
+            "mode = 'workstation'\n[catalog]\nroot={root:?}\n[selection]\nallow = ['observe_systemd_unit', 'observe_cpu']\n"
+        );
+        let config = load(&format!(
+            "{header}[tools.observe_systemd_unit]\nfixed_args = {{ allowed_units = ['*'] }}\n"
+        ))
+        .unwrap();
+        let (id, unit) = config
+            .bindings
+            .entries()
+            .find(|(_, b)| b.name == "observe_systemd_unit")
+            .expect("site overlay binding");
+        assert!(config.binding_enabled(id));
+        assert!(unit.has_dynamic_targets());
+        let resolved = config.automation_target(id, "web-01.example").unwrap();
+        assert_eq!(resolved.target.destination, "web-01.example");
+        // A reviewed workstation tool named in the selection loads once, from
+        // its workstation entry, instead of failing as an unknown definition.
+        assert_eq!(
+            config
+                .bindings
+                .entries()
+                .filter(|(id, b)| b.name == "observe_cpu" && config.binding_enabled(*id))
+                .count(),
+            1
+        );
+        // A policy-required template still needs site policy.
+        assert!(load(&header).is_err());
     }
 }
