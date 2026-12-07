@@ -921,6 +921,8 @@ struct GroupDropInSingle {
     #[serde(default)]
     match_hosts: Vec<String>,
     #[serde(default)]
+    exclude_hosts: Vec<String>,
+    #[serde(default)]
     match_labels: BTreeMap<String, String>,
 }
 
@@ -1064,6 +1066,7 @@ fn load_dropins(document: &mut Document, base: &Path) -> Result<(), ConfigError>
                     name: parsed.name.unwrap_or(file.stem),
                     profile: parsed.profile,
                     match_hosts: parsed.match_hosts,
+                    exclude_hosts: parsed.exclude_hosts,
                     match_labels: parsed.match_labels,
                     source_file: Some(file.label),
                 });
