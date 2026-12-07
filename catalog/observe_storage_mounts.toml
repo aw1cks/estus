@@ -1,14 +1,14 @@
 [tools.observe_storage_mounts]
-description = "List current mounts, including overmount duplicates. Capacity is non-atomic and no labels or UUIDs are exposed."
-revision = "1_native1"
+description = "List current mounts, including overmount duplicates, or filter to the mount containing a path and/or one filesystem type. Capacity is non-atomic and no labels or UUIDs are exposed."
+revision = "2_native1"
 authority = "automation"
 effects = ["read"]
 execution = { kind = "native_payload", source = "/etc/estus/payloads/observe_storage_mounts/collector.py", no_log = false }
 fixed_args = { "target_python" = "/usr/bin/python3" }
 
-input_map = {  }
+input_map = { "path" = "path", "fstype" = "fstype" }
 limits = { timeout_secs = 30 }
-input_schema = { "type" = "object", "properties" = {  }, "required" = [], "additionalProperties" = false }
+input_schema = { "type" = "object", "properties" = { "path" = { "type" = "string", "minLength" = 1, "maxLength" = 4096 }, "fstype" = { "type" = "string", "minLength" = 1, "maxLength" = 32 } }, "required" = [], "additionalProperties" = false }
 [tools.observe_storage_mounts.result]
 kind = "capability_projection"
 fields = { "source" = ["mcp_result", "source"], "observed_at" = ["mcp_result", "observed_at"], "unavailable" = ["mcp_result", "unavailable"], "mounts" = ["mcp_result", "mounts"], "truncated" = ["mcp_result", "truncated"], "omitted_records" = ["mcp_result", "omitted_records"] }

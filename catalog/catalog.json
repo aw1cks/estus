@@ -1748,11 +1748,14 @@
         "fixed_args": { "target_python": "/usr/bin/python3" },
         "input_schema": {
           "type": "object",
-          "properties": {},
+          "properties": {
+            "path": { "type": "string", "minLength": 1, "maxLength": 4096 },
+            "fstype": { "type": "string", "minLength": 1, "maxLength": 32 }
+          },
           "required": [],
           "additionalProperties": false
         },
-        "input_map": {}
+        "input_map": { "path": "path", "fstype": "fstype" }
       }
     },
     "observe_storage_raid": {

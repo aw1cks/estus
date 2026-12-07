@@ -626,6 +626,172 @@ fn boot_entry_pages_fit_long_paths_and_reach_every_entry() -> Result<()> {
 }
 
 #[test]
+fn storage_mounts_path_selects_the_longest_component_prefix() -> Result<()> {
+    let rows = json!([
+        ["/", "/dev/root", "ext4"],
+        ["/var", "/dev/vdb", "xfs"],
+        ["/var/lib", "/dev/vdc", "xfs"],
+        ["/variable", "/dev/vdd", "ext4"],
+        ["/var/lib", "overlay", "overlay"],
+        ["/data dir", "/dev/vde", "ext4"],
+    ]);
+    let select = |path: Value, fstype: Value| {
+        parsed(
+            "observe_storage_mounts",
+            "select_rows",
+            json!([rows, path, fstype]),
+        )
+    };
+    // Component boundaries: /var must not capture /variable, and / always qualifies.
+    assert_eq!(select(json!("/var/x"), Value::Null)?, json!([rows[1]]));
+    assert_eq!(select(json!("/variable/x"), Value::Null)?, json!([rows[3]]));
+    assert_eq!(select(json!("/varnish"), Value::Null)?, json!([rows[0]]));
+    assert_eq!(select(json!("/"), Value::Null)?, json!([rows[0]]));
+    // The longest mount point wins; an overmount resolves to the later entry.
+    assert_eq!(
+        select(json!("/var/lib/x/y"), Value::Null)?,
+        json!([rows[4]])
+    );
+    assert_eq!(select(json!("/var/lib"), Value::Null)?, json!([rows[4]]));
+    // Matching is lexical: redundant separators and dot segments are folded.
+    assert_eq!(
+        select(json!("//var///lib/./x/../x"), Value::Null)?,
+        json!([rows[4]])
+    );
+    assert_eq!(
+        select(json!("/var/lib/../../variable"), Value::Null)?,
+        json!([rows[3]])
+    );
+    assert_eq!(select(json!("/data dir/f"), Value::Null)?, json!([rows[5]]));
+    // A table without a root mount yields nothing for an unmatched path.
+    assert_eq!(
+        parsed(
+            "observe_storage_mounts",
+            "select_rows",
+            json!([[rows[1]], "/etc", null])
+        )?,
+        json!([])
+    );
+    Ok(())
+}
+
+#[test]
+fn storage_mounts_fstype_filter_is_exact_and_combines_with_path() -> Result<()> {
+    let rows = json!([
+        ["/", "/dev/root", "ext4"],
+        ["/var", "/dev/vdb", "xfs"],
+        ["/var/lib/kubelet", "tmpfs", "tmpfs"],
+        ["/srv", "/dev/vdc", "xfs"],
+        ["/mnt", "host", "fuse.sshfs"],
+        ["/mnt/x", "host", "fuse"],
+    ]);
+    let select = |path: Value, fstype: Value| {
+        parsed(
+            "observe_storage_mounts",
+            "select_rows",
+            json!([rows, path, fstype]),
+        )
+    };
+    assert_eq!(
+        select(Value::Null, json!("xfs"))?,
+        json!([rows[1], rows[3]])
+    );
+    assert_eq!(select(Value::Null, json!("fuse"))?, json!([rows[5]]));
+    assert_eq!(select(Value::Null, json!("fuse.sshfs"))?, json!([rows[4]]));
+    assert_eq!(select(Value::Null, json!("btrfs"))?, json!([]));
+    assert_eq!(select(Value::Null, Value::Null)?, rows);
+    // The mount containing the path must itself be of the requested type.
+    assert_eq!(select(json!("/var/log"), json!("xfs"))?, json!([rows[1]]));
+    assert_eq!(
+        select(json!("/var/lib/kubelet/x"), json!("xfs"))?,
+        json!([])
+    );
+    assert_eq!(select(json!("/etc"), json!("xfs"))?, json!([]));
+    Ok(())
+}
+
+#[test]
+fn storage_mounts_filters_apply_before_truncation_and_reject_bad_input() -> Result<()> {
+    // Mount points that do not exist keep the result independent of the host.
+    let mut rows: Vec<Value> = (0..150)
+        .map(|i| {
+            json!([
+                format!("/estus-fixture/kubelet/pods/{i:03}/volumes/kubernetes.io~projected/token"),
+                "tmpfs",
+                "tmpfs"
+            ])
+        })
+        .collect();
+    rows.push(json!(["/estus-fixture/var", "/dev/vdb", "xfs"]));
+    let collect = |path: Value, fstype: Value| {
+        parsed(
+            "observe_storage_mounts",
+            "collect",
+            json!([rows, path, fstype]),
+        )
+    };
+    let unfiltered = collect(Value::Null, Value::Null)?;
+    assert_eq!(unfiltered["truncated"], true);
+    assert!(
+        unfiltered["mounts"]
+            .as_array()
+            .context("mounts")?
+            .iter()
+            .all(|m| m["fstype"] == "tmpfs"),
+        "the xfs mount must be crowded out without a filter"
+    );
+    assert_eq!(
+        unfiltered["unavailable"]
+            .as_array()
+            .context("unavailable")?
+            .len(),
+        4 * unfiltered["mounts"].as_array().context("mounts")?.len(),
+        "dropped mounts must not leave unavailable entries behind"
+    );
+    for (path, fstype) in [
+        (Value::Null, json!("xfs")),
+        (json!("/estus-fixture/var/lib/x"), Value::Null),
+    ] {
+        let filtered = collect(path, fstype)?;
+        assert_eq!(filtered["truncated"], false);
+        assert_eq!(filtered["omitted_records"], 0);
+        let mounts = filtered["mounts"].as_array().context("mounts")?;
+        assert_eq!(mounts.len(), 1);
+        assert_eq!(mounts[0]["mount"], "/estus-fixture/var");
+        assert_eq!(mounts[0]["fstype"], "xfs");
+    }
+    // A filter that still selects too many rows reports truncation of that set only.
+    let tmpfs = collect(Value::Null, json!("tmpfs"))?;
+    assert_eq!(tmpfs["truncated"], true);
+    assert_eq!(
+        tmpfs["mounts"].as_array().context("mounts")?.len() as u64
+            + tmpfs["omitted_records"].as_u64().context("omitted")?,
+        150
+    );
+    for (path, fstype) in [
+        (json!("var"), Value::Null),
+        (json!(""), Value::Null),
+        (json!("/x".repeat(2049)), Value::Null),
+        (json!("/a\u{0}b"), Value::Null),
+        (json!(1), Value::Null),
+        (Value::Null, json!("")),
+        (Value::Null, json!("x".repeat(33))),
+        (Value::Null, json!("xfs;rm")),
+        (Value::Null, json!("xfs\n")),
+        (Value::Null, json!("a b")),
+        (Value::Null, json!(1)),
+    ] {
+        rejected(
+            "observe_storage_mounts",
+            "collect",
+            json!([rows, path, fstype]),
+            "ValueError",
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
 fn systemd_units_pages_cover_every_row_once_and_fail_closed() -> Result<()> {
     let head = json!({"scope":"system","unit_pattern":"*","view":"loaded","unit_type":"service","state":"active"});
     let rows: Vec<Value> = (0..300)
