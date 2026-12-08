@@ -24,8 +24,8 @@ mod validation;
 pub(crate) use discovery::CleanupDiagnostics;
 pub(crate) use discovery::TargetDiscovery;
 pub(crate) use loading::{
-    AuthArgs, AuthCommand, Cli, CliCommand, ConfigArgs, ConfigCommand, DoctorArgs, PathChecks,
-    RuntimeKind,
+    AuthArgs, AuthCommand, Cli, CliCommand, ConfigArgs, ConfigCommand, ConfirmMode, DoctorArgs,
+    PathChecks, RuntimeKind,
 };
 pub(crate) use policy::{binding_is_probe, risk_tier_for_binding, risk_tier_for_builtin};
 pub(crate) use validation::{account_name, destination};
@@ -338,6 +338,7 @@ pub(crate) struct Config {
     automation: Automation,
     policy: profiles::PolicyEngine,
     yolo: bool,
+    confirm_mode: ConfirmMode,
     /// Paths `PathChecks::Skip` left unchecked, by configuration key.
     unchecked_paths: Vec<&'static str>,
 }

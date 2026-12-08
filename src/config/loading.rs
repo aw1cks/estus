@@ -43,6 +43,14 @@ pub(crate) struct Cli {
     /// With --yolo, also publish laboratory_only hardware/kernel templates.
     #[arg(long, global = true)]
     pub(super) include_lab: bool,
+    /// How calls that a profile marks for confirmation are confirmed: `elicit`
+    /// asks the user through MCP elicitation and denies when it can't;
+    /// `external` trusts a client plugin, such as the OMP extension, to have
+    /// asked before the call arrives. Deliberately flag-only: a configuration
+    /// file shared by several clients, or an inherited environment variable,
+    /// must never turn prompting off.
+    #[arg(long, global = true, value_enum, default_value_t)]
+    pub(super) confirm_mode: ConfirmMode,
     #[command(subcommand)]
     pub(crate) command: Option<CliCommand>,
 }
@@ -138,6 +146,18 @@ pub(crate) enum PathChecks {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum RuntimeKind {
     Ansible,
+}
+
+/// How Estus confirms a call that a profile's `require_confirmation_above`
+/// (or `require_confirmation_for_probes`) covers.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ConfirmMode {
+    /// Ask the user through MCP form elicitation; deny when that's impossible.
+    #[default]
+    Elicit,
+    /// A client plugin confirmed before calling; Estus doesn't ask.
+    External,
 }
 
 #[derive(Args)]
@@ -601,6 +621,7 @@ impl Config {
         let workstation_opt_in = cli.workstation;
         let yolo = cli.yolo;
         let include_lab = cli.include_lab;
+        let confirm_mode = cli.confirm_mode;
         if include_lab && !yolo {
             return Err(invalid("mode", "include-lab requires --yolo"));
         }
@@ -903,6 +924,7 @@ impl Config {
             automation: document.automation,
             policy,
             yolo,
+            confirm_mode,
             unchecked_paths,
         })
     }
@@ -1713,6 +1735,7 @@ mod tests {
                 workstation: false,
                 yolo: false,
                 include_lab: false,
+                confirm_mode: ConfirmMode::Elicit,
             },
             cwd,
             |key| match key {
@@ -1738,6 +1761,7 @@ mod tests {
                     workstation: false,
                     yolo: false,
                     include_lab: false,
+                    confirm_mode: ConfirmMode::Elicit,
                 },
                 dir.path(),
                 |_| None
@@ -1754,6 +1778,7 @@ mod tests {
                     workstation: false,
                     yolo: false,
                     include_lab: false,
+                    confirm_mode: ConfirmMode::Elicit,
                 },
                 dir.path(),
                 |_| None
@@ -1770,6 +1795,7 @@ mod tests {
                     workstation: false,
                     yolo: false,
                     include_lab: false,
+                    confirm_mode: ConfirmMode::Elicit,
                 },
                 dir.path(),
                 |_| None
@@ -2014,6 +2040,7 @@ result = {{ kind = "command" }}
                 workstation: false,
                 yolo: false,
                 include_lab: false,
+                confirm_mode: ConfirmMode::Elicit,
             },
             directory.path(),
             |_| None,
@@ -2180,6 +2207,7 @@ selection = {{ deny = ["observe"] }}
                 workstation: false,
                 yolo: false,
                 include_lab: false,
+                confirm_mode: ConfirmMode::Elicit,
             },
             directory.path(),
             |key| (key == "ESTUS_CATALOG_ROOT").then(|| root.as_os_str().to_owned()),
