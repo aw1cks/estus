@@ -1703,11 +1703,10 @@ fn inspect_processes_inputs_are_all_optional() -> Result<()> {
         (json!(0), "ssh", false),
     ];
     for (case, (owner, needle, expected)) in cases.into_iter().enumerate() {
-        assert_eq!(
-            parsed("inspect_processes", "wanted", json!([row, owner, needle]))?,
-            json!(expected),
-            "case {case}"
-        );
+        let matched = parsed("inspect_processes", "wanted", json!([row, owner, needle]))?
+            .as_bool()
+            .context("wanted bool")?;
+        assert_eq!(matched, expected, "case {case}");
     }
     Ok(())
 }
