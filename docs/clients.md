@@ -272,6 +272,17 @@ extension guards one server entry, matched by OMP's tool prefix
 extension doesn't guard, and off entries other clients use: Estus can't tell
 whether the extension ran, so without it those calls would run unconfirmed.
 
+The extension also prints the output of `exec_command`, `exec_argv` and
+`exec_sudo` as plain text: a summary line, the other result fields on one line,
+then `stdout:` and `stderr:` with the raw output. Without it, OMP shows the
+reply as one JSON line with escaped output, which its bash tool cuts off. The
+structured reply stays available to OMP.
+
+When OMP runs MCP tools as bash commands, a call that waits more than 60
+seconds on an Estus confirmation prompt moves to a background job and still
+completes after you answer. With the extension and `--confirm-mode=external`,
+the prompt is OMP's own dialog instead.
+
 ## Choosing approvals
 
 Suggested defaults, matching the tiers:

@@ -6,6 +6,8 @@ import {
   type ApprovalPrompt,
   type CanIResult,
   type GuardContext,
+  type ToolResultPatch,
+  formatCommandResult,
   createGuard,
   formatPrompt,
   parseCanI,
@@ -518,5 +520,101 @@ describe("spawnCanI", () => {
 
   test("rejects when the binary is missing", async () => {
     await expect(spawnCanI({ bin: "/nonexistent/estus", config: "/c" }, "t", "h")).rejects.toThrow();
+  });
+});
+
+describe("command output", () => {
+  const data = (overrides: Record<string, unknown> = {}) => ({
+    stdout: "",
+    stderr: "",
+    stdout_truncated: false,
+    stderr_truncated: false,
+    stdout_lossy: false,
+    stderr_lossy: false,
+    exit_code: 0,
+    termination: "exited",
+    duration_ms: 42,
+    remote_may_still_be_running: false,
+    ...overrides,
+  });
+  const result = (tool: string, reply: unknown, prefix = PREFIX) => ({
+    toolName: `${prefix}${tool}`,
+    input: { host: "dev-01", command: "x" },
+    content: [{ type: "text", text: typeof reply === "string" ? reply : JSON.stringify(reply) }],
+    isError: false,
+  });
+  const textOf = (patch: ToolResultPatch): string | undefined => {
+    const first = patch?.content[0];
+    return typeof first === "object" && first !== null && "text" in first && typeof first.text === "string"
+      ? first.text
+      : undefined;
+  };
+
+  test("multiline stdout and stderr become plain sections after the summary and metadata", () => {
+    const reply = { data: data({ stdout: "a\nb\n", stderr: "warn\n", exit_code: 2 }), error: null };
+    expect(textOf(formatCommandResult("estus", result("exec_command", reply)))).toBe(
+      [
+        "exec_command on dev-01: exit 2, 42 ms",
+        JSON.stringify({
+          stdout_truncated: false,
+          stderr_truncated: false,
+          stdout_lossy: false,
+          stderr_lossy: false,
+          exit_code: 2,
+          termination: "exited",
+          duration_ms: 42,
+          remote_may_still_be_running: false,
+        }),
+        "stdout:",
+        "a\nb",
+        "stderr:",
+        "warn",
+      ].join("\n"),
+    );
+  });
+
+  test("an empty stream is omitted and truncation shows in the summary", () => {
+    const reply = { data: data({ stdout: "x", stdout_truncated: true }), error: null };
+    const text = textOf(formatCommandResult("estus", result("exec_argv", reply))) ?? "";
+    expect(text.split("\n")[0]).toBe("exec_argv on dev-01: exit 0, 42 ms, stdout truncated");
+    expect(text).toContain("\nstdout:\nx");
+    expect(text).not.toContain("stderr:");
+  });
+
+  test("an error reply with evidence shows the error in the summary and metadata", () => {
+    const error = { code: "timeout", message: "timed out", remote_state_unknown: true };
+    const reply = {
+      data: data({ stderr: "boom", exit_code: null, termination: "timeout", remote_may_still_be_running: true }),
+      error,
+    };
+    const input = { ...result("exec_sudo", reply), isError: true };
+    const patch = formatCommandResult("estus", input);
+    const lines = (textOf(patch) ?? "").split("\n");
+    expect(lines[0]).toBe("exec_sudo on dev-01: timeout, 42 ms, remote may still be running, error timeout");
+    expect(JSON.parse(lines[1]).error).toEqual(error);
+    expect(lines.slice(2)).toEqual(["stderr:", "boom"]);
+    expect(patch).not.toHaveProperty("details");
+    expect(patch).not.toHaveProperty("isError");
+  });
+
+  test("non-JSON text, errors without data and non-command shapes are left alone", () => {
+    expect(formatCommandResult("estus", result("exec_command", "plain error text"))).toBeUndefined();
+    const failure = { data: null, error: { code: "policy_denied", message: "no", remote_state_unknown: false } };
+    expect(formatCommandResult("estus", result("exec_command", failure))).toBeUndefined();
+    expect(formatCommandResult("estus", result("exec_command", { data: { stdout: "x" }, error: null }))).toBeUndefined();
+    expect(formatCommandResult("estus", { toolName: `${PREFIX}exec_command`, content: "nope" })).toBeUndefined();
+    expect(formatCommandResult("estus", { toolName: `${PREFIX}exec_command`, content: [] })).toBeUndefined();
+  });
+
+  test("a non-command estus tool is left alone", () => {
+    const reply = { data: { host: "dev-01", status: "successful", projection: { status: "complete" } }, error: null };
+    expect(formatCommandResult("estus", result("observe_memory", reply))).toBeUndefined();
+  });
+
+  test("a tool from another server is left alone", () => {
+    const reply = { data: data({ stdout: "x" }), error: null };
+    expect(formatCommandResult("estus", result("exec_command", reply, "mcp__other_"))).toBeUndefined();
+    expect(formatCommandResult("estus-dev", result("exec_command", reply))).toBeUndefined();
+    expect(formatCommandResult("estus", { ...result("exec_command", reply), toolName: "bash" })).toBeUndefined();
   });
 });
