@@ -1,12 +1,14 @@
 //! User confirmation for calls a profile's `require_confirmation_above` or
 //! `require_confirmation_for_probes` covers.
 //!
-//! The client asks the user: with a server-to-client `elicitation/create` on
-//! protocols that allow it, or with an MRTR `InputRequiredResult` on
-//! `2026-07-28` and later. A client without form elicitation gets a denial,
-//! never an unconfirmed call. Confirmation is a prompt the client answers, not
-//! an authorization boundary: tier, capability and selection policy still
-//! decide what may run at all.
+//! In the default `--confirm-mode=elicit` the client asks the user: with a
+//! server-to-client `elicitation/create` on protocols that allow it, or with
+//! an MRTR `InputRequiredResult` on `2026-07-28` and later. A client without
+//! form elicitation gets a denial, never an unconfirmed call. With
+//! `--confirm-mode=external` a client plugin has already asked, and Estus
+//! only audits the call. Confirmation is a prompt the client answers, not an
+//! authorization boundary: tier, capability and selection policy still decide
+//! what may run at all.
 
 use std::{
     collections::BTreeMap,
@@ -27,7 +29,7 @@ use serde_json::{Value, json};
 
 use crate::{
     config::{
-        RiskTier, ToolId, ToolKey, binding_is_probe, profiles::EffectivePolicy,
+        ConfirmMode, RiskTier, ToolId, ToolKey, binding_is_probe, profiles::EffectivePolicy,
         risk_tier_for_binding, risk_tier_for_builtin,
     },
     reply::{ErrorCode, ToolError, ToolReply},
@@ -391,6 +393,10 @@ impl Estus {
                 "outcome": outcome,
             }));
         };
+        if self.state.config.confirm_mode() == ConfirmMode::External {
+            audit("external");
+            return Ok(None);
+        }
         let message = message(
             &call.name,
             kind,

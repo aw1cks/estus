@@ -108,8 +108,9 @@ async fn confirm_or_decline(capabilities: Value) -> Result<()> {
                 json!({"action": "accept", "content": {"confirm": false}}),
                 false,
             ),
+            (4, json!({"action": "cancel"}), false),
             (
-                4,
+                5,
                 json!({"action": "accept", "content": {"confirm": true}}),
                 true,
             ),
@@ -137,12 +138,12 @@ async fn confirm_or_decline(capabilities: Value) -> Result<()> {
         // An observe call stays below the threshold and is never prompted.
         server
             .send(json!({
-                "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+                "jsonrpc": "2.0", "id": 6, "method": "tools/call",
                 "params": {"name": "observe_stat", "arguments": {"host": "dev-01", "path": "/tmp"}}
             }))
             .await?;
         let observed = next_correlated(&mut server).await?;
-        ensure!(observed["id"] == 5, "observe call was prompted: {observed}");
+        ensure!(observed["id"] == 6, "observe call was prompted: {observed}");
         ensure!(error_code(&observed) != "policy_denied", "{observed}");
         Ok::<_, anyhow::Error>(())
     }
@@ -151,7 +152,7 @@ async fn confirm_or_decline(capabilities: Value) -> Result<()> {
     scenario?;
     let (status, stderr) = finished?;
     ensure!(status.success());
-    ensure!(confirmations(&stderr)? == ["declined", "declined", "accepted"]);
+    ensure!(confirmations(&stderr)? == ["declined", "declined", "declined", "accepted"]);
     Ok(())
 }
 
@@ -248,5 +249,118 @@ async fn input_required_confirmation_is_single_use_and_bound_to_the_call() -> Re
     let (status, stderr) = finished?;
     ensure!(status.success());
     ensure!(confirmations(&stderr)? == ["accepted", "declined", "declined"]);
+    Ok(())
+}
+
+fn server_with_args(config: &str, extra: &[&str]) -> Result<(Server, tempfile::TempDir)> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("operator.toml");
+    std::fs::write(&path, config)?;
+    let mut args = vec!["--config", path.to_str().context("config path")?];
+    args.extend_from_slice(extra);
+    let mut command = stdio::command(&args);
+    command.env("ESTUS_CATALOG_ROOT", catalog_root());
+    Ok((Server::from_command(command)?, directory))
+}
+
+#[tokio::test]
+async fn time_waiting_for_the_user_is_not_charged_to_the_operation() -> Result<()> {
+    let (mut server, _directory) = server_with_args(
+        &format!("{}[limits]\noperation_timeout_secs = 1\n", config()?),
+        &[],
+    )?;
+    let scenario = async {
+        initialize_with(&mut server, json!({"elicitation": {"form": {}}})).await?;
+        server.send(exec(2)).await?;
+        let ask = next_correlated(&mut server).await?;
+        ensure!(ask["method"] == "elicitation/create", "{ask}");
+        // Longer than the whole operation budget.
+        tokio::time::sleep(std::time::Duration::from_millis(2_000)).await;
+        server
+            .send(json!({
+                "jsonrpc": "2.0", "id": ask["id"],
+                "result": {"action": "accept", "content": {"confirm": true}}
+            }))
+            .await?;
+        let response = server.response(2).await?;
+        let code = error_code(&response);
+        // The call reached SSH (which `/usr/bin/false` fails) instead of
+        // timing out on a deadline that started before the prompt.
+        ensure!(code != "timeout" && code != "policy_denied", "{response}");
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    let finished = server.finish().await;
+    scenario?;
+    let (status, _) = finished?;
+    ensure!(status.success());
+    Ok(())
+}
+
+async fn auth_json(directory: &tempfile::TempDir, args: &[&str]) -> Result<Value> {
+    let path = directory.path().join("operator.toml");
+    let mut argv = vec!["--config", path.to_str().context("config path")?];
+    argv.extend_from_slice(args);
+    let output = stdio::command(&argv)
+        .env("ESTUS_CATALOG_ROOT", catalog_root())
+        .output()
+        .await?;
+    serde_json::from_slice(&output.stdout).with_context(|| format!("{argv:?}"))
+}
+
+#[tokio::test]
+async fn external_mode_skips_the_prompt_but_not_the_policy() -> Result<()> {
+    let (mut server, directory) = server_with_args(&config()?, &["--confirm-mode=external"])?;
+    let scenario = async {
+        initialize_with(&mut server, json!({"elicitation": {"form": {}}})).await?;
+        server.send(exec(2)).await?;
+        let response = next_correlated(&mut server).await?;
+        ensure!(response["id"] == 2, "external mode prompted: {response}");
+        ensure!(error_code(&response) != "policy_denied", "{response}");
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    let finished = server.finish().await;
+    scenario?;
+    let (status, stderr) = finished?;
+    ensure!(status.success());
+    ensure!(confirmations(&stderr)? == ["external"]);
+
+    // A client plugin reads the same answer whichever mode the server runs in.
+    for mode in [&["--confirm-mode=external"][..], &[][..]] {
+        let can_i = |tool: &'static str| {
+            let mut args = mode.to_vec();
+            args.extend(["auth", "can-i", "--json", "--", tool, "dev-01"]);
+            args
+        };
+        let exec = auth_json(&directory, &can_i("exec_command")).await?;
+        ensure!(exec["allowed"] == true, "{exec}");
+        ensure!(exec["tier"] == "exec", "{exec}");
+        ensure!(exec["requires_confirmation"] == true, "{exec}");
+        ensure!(
+            exec["confirmation_source"] == "default_profile -> profile \"confirm\"",
+            "{exec}"
+        );
+        ensure!(exec["matched"][0]["profile"] == "confirm", "{exec}");
+        let stat = auth_json(&directory, &can_i("observe_stat")).await?;
+        ensure!(
+            stat["allowed"] == true && stat["requires_confirmation"] == false,
+            "{stat}"
+        );
+        ensure!(stat["confirmation_source"].is_null(), "{stat}");
+
+        let mut args = mode.to_vec();
+        args.extend(["auth", "explain", "--json", "dev-01"]);
+        let explain = auth_json(&directory, &args).await?;
+        ensure!(
+            explain["effective"]["require_confirmation_above"] == "inspect",
+            "{explain}"
+        );
+        let confirmed = explain["tools"]["requires_confirmation"]
+            .as_array()
+            .context("requires_confirmation")?;
+        ensure!(confirmed.contains(&json!("exec_command")), "{explain}");
+        ensure!(!confirmed.contains(&json!("observe_stat")), "{explain}");
+    }
     Ok(())
 }

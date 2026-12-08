@@ -92,6 +92,7 @@ pub(super) fn cli() -> Cli {
         workstation: false,
         yolo: false,
         include_lab: false,
+        confirm_mode: ConfirmMode::Elicit,
     }
 }
 
@@ -152,6 +153,7 @@ pub(super) fn load_text(text: &str, vars: &[(&str, &str)]) -> Result<Config, Con
             workstation: false,
             yolo: false,
             include_lab: false,
+            confirm_mode: ConfirmMode::Elicit,
         },
         dir.path(),
         |key| {
