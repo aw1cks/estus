@@ -239,6 +239,37 @@ impl Config {
             SudoMode::Disabled => effective.sudo_mode(),
             mode => mode,
         };
+        // The policy a call to this host meets: the global ceiling narrowed by
+        // every matched profile and the target's own `max_tier`.
+        let capabilities = if effective.active {
+            intersect(self.capabilities, effective.capabilities)
+        } else {
+            self.capabilities
+        };
+        let max_tier = match (
+            target.and_then(|target| target.max_tier),
+            effective.active.then_some(effective.max_tier),
+        ) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        // An explicit target route wins; otherwise a profile grant (such as
+        // same-account root) is the route a sudo call would take.
+        let sudo_policy = match sudo_ref {
+            Some(sudo) if !matches!(sudo, Sudo::Disabled) => Some(sudo.clone()),
+            _ if effective.sudo_mode() != SudoMode::Disabled => Some(effective.sudo.clone()),
+            _ => None,
+        };
+        let confirmation = serde_json::json!({
+            "above": effective.active.then_some(effective.require_confirmation_above).flatten(),
+            "source": effective.require_confirmation_source,
+            "probes": effective.active && effective.require_confirmation_for_probes,
+            "probes_source": effective.require_confirmation_for_probes_source,
+            "mode": self.confirm_mode,
+        });
+        let allowed = !effective.active || effective.allowed;
+        let matched = serde_json::to_value(&effective.matched).unwrap_or_default();
+        let resolved_ssh_hostname = effective.resolved_ssh_hostname.clone();
         let permitted = PermittedOperations {
             tools,
             bindings: &self.bindings,
@@ -248,13 +279,15 @@ impl Config {
             target,
             effective,
         };
-        let capabilities = self.capabilities;
         let mut summary = serde_json::json!({
             "host": host,
             "mode": self.mode,
             "configured": configured,
             "description": description,
             "labels": labels,
+            "allowed": allowed,
+            "matched": matched,
+            "resolved_ssh_hostname": resolved_ssh_hostname,
             "capabilities": {
                 "named": capabilities.named,
                 "file_read": capabilities.file_read,
@@ -262,8 +295,9 @@ impl Config {
                 "exec": capabilities.exec,
                 "sudo": capabilities.sudo,
             },
-            "max_tier": target.and_then(|target| target.max_tier),
+            "max_tier": max_tier,
             "require_preview": self.requires_preview(host),
+            "confirmation": confirmation,
             "sudo_mode": sudo_mode,
             "permitted_operations": permitted,
             "quarantine": match quarantine {
@@ -285,11 +319,11 @@ impl Config {
             }
         });
         if let Some(obj) = summary.as_object_mut() {
-            match (self.disclose_sudo_policy, sudo_ref) {
+            match (self.disclose_sudo_policy, sudo_policy) {
                 (_, None | Some(Sudo::Disabled)) => {
                     obj.insert("sudo_policy".into(), serde_json::json!("disabled"));
                 }
-                (false, Some(Sudo::SameAccount { .. } | Sudo::SeparateIdentity { .. })) => {
+                (false, Some(_)) => {
                     obj.insert("sudo_policy".into(), serde_json::json!("redacted"));
                 }
                 (
@@ -311,11 +345,85 @@ impl Config {
     }
 }
 
+fn intersect(a: Capabilities, b: Capabilities) -> Capabilities {
+    Capabilities {
+        named: a.named && b.named,
+        file_read: a.file_read && b.file_read,
+        file_write: a.file_write && b.file_write,
+        exec: a.exec && b.exec,
+        sudo: a.sudo && b.sudo,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::test_support::{builtin, catalog, load_text};
     use super::*;
     use crate::reply::ErrorCode;
+
+    #[test]
+    fn target_policy_reflects_the_matched_profiles() {
+        let config = load_text(
+            r#"
+mode = "workstation"
+default_profile = "prod"
+disclose_sudo_policy = true
+
+[profiles.prod-confirm]
+extends = "prod-change"
+require_confirmation_above = "inspect"
+require_confirmation_for_probes = true
+
+[profiles.lab-confirm]
+extends = "lab"
+require_confirmation_above = "change"
+
+[[groups]]
+name = "prod"
+profile = "prod-confirm"
+match_hosts = ["db-*"]
+
+[[groups]]
+name = "lab"
+profile = "lab-confirm"
+match_hosts = ["lab-*"]
+"#,
+            &[],
+        )
+        .unwrap();
+        let tools = catalog();
+        let prod = config.target_policy_summary("db-01", &tools, None).unwrap();
+        assert_eq!(prod["allowed"], true);
+        assert_eq!(prod["matched"][0]["source"], "group \"prod\"");
+        assert_eq!(prod["matched"][0]["profile"], "prod-confirm");
+        // Workstation's global ceiling is everything; the profile narrows it.
+        assert_eq!(prod["capabilities"]["exec"], false);
+        assert_eq!(prod["capabilities"]["file_write"], false);
+        assert_eq!(prod["capabilities"]["file_read"], true);
+        assert_eq!(prod["max_tier"], "change");
+        assert_eq!(prod["sudo_mode"], "disabled");
+        assert_eq!(prod["sudo_policy"], "disabled");
+        assert_eq!(prod["confirmation"]["above"], "inspect");
+        assert_eq!(prod["confirmation"]["probes"], true);
+        assert_eq!(prod["confirmation"]["mode"], "elicit");
+        assert!(
+            prod["confirmation"]["source"]
+                .as_str()
+                .is_some_and(|source| source.contains("prod-confirm"))
+        );
+
+        // A profile's same-account root grant is the sudo route, disclosed.
+        let lab = config
+            .target_policy_summary("lab-01", &tools, None)
+            .unwrap();
+        assert_eq!(lab["capabilities"]["sudo"], true);
+        assert_eq!(lab["max_tier"], "exec");
+        assert_eq!(lab["sudo_mode"], "same-account");
+        assert_eq!(lab["sudo_policy"], "disclosed");
+        assert_eq!(lab["sudo_users"], serde_json::json!(["root"]));
+        assert_eq!(lab["confirmation"]["above"], "change");
+        assert_eq!(lab["confirmation"]["probes"], false);
+    }
 
     #[test]
     fn discovery_intersects_target_policy_with_enabled_catalog() {
