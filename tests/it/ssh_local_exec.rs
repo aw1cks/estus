@@ -1580,12 +1580,13 @@ async fn ssh_encoded_command_budget() -> Result<()> {
             );
 
             // Use the pinned public encoder as an independent size oracle.
+            const CALL_ID_SAMPLE: &str = "ESTUS_CALL_ID=00000000-0000-4000-8000-000000000000";
             let encoded_len = |script: &str| {
-                ["/bin/sh", "-c", script]
+                ["env", CALL_ID_SAMPLE, "/bin/sh", "-c", script]
                     .into_iter()
                     .map(|arg| shell_escape::unix::escape(arg.into()).len())
                     .sum::<usize>()
-                    + 2
+                    + 4
             };
             let literal = "quotes ' \" bang! Unicode λ\n$HOME; `false` \\ end";
             let mut script = format!("printf %s {}\n#", quote(literal));
