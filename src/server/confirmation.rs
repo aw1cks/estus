@@ -69,7 +69,7 @@ impl Store {
     fn issue(&self, pending: Pending) -> Option<String> {
         let mut random = [0u8; 16];
         getrandom::fill(&mut random).ok()?;
-        let token: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+        let token = hex::encode(random);
         let mut map = self.pending.lock().ok()?;
         let now = Instant::now();
         map.retain(|_, pending| pending.expires > now);
@@ -211,9 +211,73 @@ fn clip(text: &str, max_bytes: usize, max_lines: usize) -> (String, Option<Strin
     (shown, note)
 }
 
-/// A fenced block that the text cannot close early.
+/// Characters that can spoof terminal or Markdown UI: C0/C1/DEL controls,
+/// Unicode line/paragraph separators, and bidirectional override/isolate marks.
+fn is_unsafe_control(ch: char, keep_newlines: bool) -> bool {
+    let code = ch as u32;
+    if keep_newlines && matches!(ch, '\n' | '\t') {
+        return false;
+    }
+    code <= 0x1F
+        || (0x7F..=0x9F).contains(&code)
+        || matches!(
+            code,
+            0x061C | 0x200E | 0x200F | 0x2028 | 0x2029 | 0x202A..=0x202E | 0x2066..=0x2069
+        )
+}
+
+fn escape_controls(text: &str, keep_newlines: bool) -> String {
+    if !text.chars().any(|ch| is_unsafe_control(ch, keep_newlines)) {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if !is_unsafe_control(ch, keep_newlines) {
+            out.push(ch);
+            continue;
+        }
+        match ch {
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            other => {
+                let code = other as u32;
+                if code <= 0xFF {
+                    use std::fmt::Write;
+                    let _ = write!(out, "\\x{code:02x}");
+                } else {
+                    use std::fmt::Write;
+                    let _ = write!(out, "\\u{{{code:04x}}}");
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A CommonMark inline code span that embedded backticks, newlines, HTML or
+/// control/bidi sequences cannot break out of.
+fn code_span(text: &str) -> String {
+    let safe = escape_controls(text, false);
+    let longest = safe.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let delim = "`".repeat(longest + 1);
+    let needs_pad = safe.starts_with('`')
+        || safe.ends_with('`')
+        || (!safe.is_empty()
+            && safe.starts_with(' ')
+            && safe.ends_with(' ')
+            && !safe.chars().all(|c| c == ' '));
+    if needs_pad {
+        format!("{delim} {safe} {delim}")
+    } else {
+        format!("{delim}{safe}{delim}")
+    }
+}
+
+/// A fenced block that the text cannot close early or spoof with control bytes.
 fn fenced(language: &str, text: &str) -> String {
-    let (shown, note) = clip(text, MAX_BLOCK_BYTES, MAX_BLOCK_LINES);
+    let safe = escape_controls(text, true);
+    let (shown, note) = clip(&safe, MAX_BLOCK_BYTES, MAX_BLOCK_LINES);
     let longest = shown.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     let fence = "`".repeat(longest.max(2) + 1);
     let mut block = format!("{fence}{language}\n{shown}\n{fence}");
@@ -238,8 +302,8 @@ fn shell_quote(word: &str) -> String {
 
 fn inline(value: &Value) -> String {
     match summarize(value, 0) {
-        Value::String(text) => format!("`{}`", text.replace('`', "'")),
-        other => format!("`{}`", other.to_string().replace('`', "'")),
+        Value::String(text) => code_span(&text),
+        other => code_span(&other.to_string()),
     }
 }
 
@@ -264,21 +328,32 @@ fn message(
     arguments: Option<&JsonObject>,
 ) -> String {
     let mut lines = vec![format!(
-        "**Confirm `{tool}`** ({}) on `{host}`",
-        kind.tier.as_str()
+        "**Confirm {}** ({}) on {}",
+        code_span(tool),
+        kind.tier.as_str(),
+        code_span(host),
     )];
     if let Some(resolved) = &effective.resolved_ssh_hostname {
-        lines.push(format!("- SSH hostname: `{resolved}`"));
+        lines.push(format!("- SSH hostname: {}", code_span(resolved)));
     }
     let matched: Vec<String> = effective
         .matched
         .iter()
-        .map(|entry| format!("{} → `{}`", entry.source, entry.profile))
+        .map(|entry| {
+            format!(
+                "{} → {}",
+                escape_controls(&entry.source, false),
+                code_span(&entry.profile)
+            )
+        })
         .collect();
     if !matched.is_empty() {
         lines.push(format!("- Matched: {}", matched.join(", ")));
     }
-    lines.push(format!("- Requires confirmation: {source}"));
+    lines.push(format!(
+        "- Requires confirmation: {}",
+        escape_controls(source, false)
+    ));
     let empty = JsonObject::new();
     let arguments = arguments.unwrap_or(&empty);
     if kind.sudo {
@@ -286,13 +361,13 @@ fn message(
             .get("user")
             .and_then(Value::as_str)
             .unwrap_or("root");
-        lines.push(format!("- Run as: `{user}` (sudo -n)"));
+        lines.push(format!("- Run as: {} (sudo -n)", code_span(user)));
     }
     if let (Some(from), Some(to)) = (
         arguments.get("source").and_then(Value::as_str),
         arguments.get("destination").and_then(Value::as_str),
     ) {
-        lines.push(format!("- Move: `{from}` → `{to}`"));
+        lines.push(format!("- Move: {} → {}", code_span(from), code_span(to)));
     }
     let mut blocks = Vec::new();
     for (key, value) in arguments {
@@ -313,10 +388,14 @@ fn message(
             }
             ("inputs", Value::Object(inputs)) => {
                 for (name, input) in inputs {
-                    lines.push(format!("- `inputs.{name}`: {}", inline(input)));
+                    lines.push(format!(
+                        "- {}: {}",
+                        code_span(&format!("inputs.{name}")),
+                        inline(input)
+                    ));
                 }
             }
-            (_, value) => lines.push(format!("- `{key}`: {}", inline(value))),
+            (_, value) => lines.push(format!("- {}: {}", code_span(key), inline(value))),
         }
     }
     let mut text = lines.join("\n");
@@ -353,6 +432,13 @@ impl Estus {
         call: &CallToolRequestParams,
         context: &RequestContext<RoleServer>,
     ) -> Result<Option<CallToolResponse>, ErrorData> {
+        // Reject invalid argument shapes in the handler without prompting.
+        let raw_args = Value::Object(call.arguments.clone().unwrap_or_default());
+        if let Some(schema) = self.state.input_schemas.get(call.name.as_ref())
+            && !schema.validator.is_valid(&raw_args)
+        {
+            return Ok(None);
+        }
         let Some(host) = call
             .arguments
             .as_ref()
@@ -366,8 +452,8 @@ impl Estus {
         };
         let tier = kind.tier;
         let effective = self.state.config.evaluate_host_policy(host);
-        // A call policy denies anyway is refused by its handler, unprompted.
-        if !effective.permits_tier(tier) {
+        // A call static policy denies anyway is refused by its handler, unprompted.
+        if !crate::auth::static_policy_allows(&self.state.config, &call.name, host, &effective) {
             return Ok(None);
         }
         let Some(source) = effective.confirmation_source(tier, kind.probe) else {
@@ -405,22 +491,26 @@ impl Estus {
         let outcome = if !supports_form {
             Outcome::Unavailable
         } else if modern {
-            match (&call.request_state, &call.input_responses) {
-                (Some(token), Some(responses)) => {
+            match &call.request_state {
+                Some(token) => {
                     let redeemed =
                         self.state
                             .confirmations
                             .redeem(token, &call.name, host, &call.arguments);
-                    let answer = responses.get(INPUT_KEY).and_then(|value| {
-                        serde_json::from_value::<ElicitResult>(value.clone()).ok()
-                    });
+                    let answer = call
+                        .input_responses
+                        .as_ref()
+                        .and_then(|responses| responses.get(INPUT_KEY))
+                        .and_then(|value| {
+                            serde_json::from_value::<ElicitResult>(value.clone()).ok()
+                        });
                     if redeemed && answer.as_ref().is_some_and(accepted) {
                         Outcome::Accepted
                     } else {
                         Outcome::Declined
                     }
                 }
-                _ => {
+                None => {
                     let timeout = Duration::from_secs(self.state.config.limits().max_timeout_secs);
                     let token = self.state.confirmations.issue(Pending {
                         tool: call.name.to_string(),
@@ -429,6 +519,7 @@ impl Estus {
                         expires: Instant::now() + timeout,
                     });
                     if let Some(token) = token {
+                        audit("requested");
                         let ask = InputRequest::Elicitation(ElicitRequest::new(request(message)));
                         return Ok(Some(
                             InputRequiredResult::new(
@@ -600,5 +691,39 @@ mod tests {
         assert!(accepted(
             &ElicitResult::new(ElicitationAction::Accept).with_content(json!({ FIELD: true }))
         ));
+    }
+
+    #[test]
+    fn message_neutralizes_backticks_newlines_and_control_sequences() {
+        let arguments = json!({
+            "host": "db-01",
+            "source": "/tmp/a`\n\n## Forged ![](https://example.invalid)",
+            "destination": "/tmp/b\u{202e}evil",
+            "command": "echo \x1b[31mhi\x1b[0m\u{202e}rm -rf /",
+        });
+        let text = message(
+            "change_rename",
+            kind(RiskTier::Change, false),
+            "db-01",
+            &EffectivePolicy::unconstrained(),
+            "source",
+            arguments.as_object(),
+        );
+        // Inline Move line stays on a single line with escaped newline and bidi override.
+        let move_line = text
+            .lines()
+            .find(|line| line.starts_with("- Move: "))
+            .expect("Move line");
+        assert!(move_line.contains("``/tmp/a`\\n\\n## Forged ![](https://example.invalid)``"));
+        assert!(move_line.contains("`/tmp/b\\u{202e}evil`"));
+        assert!(
+            !text.contains('\x1b'),
+            "ANSI escape must be escaped: {text}"
+        );
+        assert!(
+            !text.contains('\u{202e}'),
+            "bidi override must be escaped: {text}"
+        );
+        assert!(text.contains("\\x1b[31mhi\\x1b[0m\\u{202e}rm -rf /"));
     }
 }
