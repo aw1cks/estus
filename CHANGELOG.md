@@ -1,5 +1,50 @@
 # Changelog
 
+## [0.5.0](https://github.com/aw1cks/estus/compare/v0.4.0...v0.5.0) (2026-12-08)
+
+
+### Features
+
+* **audit:** add call IDs, durable sinks, target correlation and SSH master records ([5f0f547](https://github.com/aw1cks/estus/commit/5f0f54749ea3a2b3fd8dcf9a4f61ab76176bedac))
+* **bindings:** let catalog tools without required inputs omit inputs ([e31ef1d](https://github.com/aw1cks/estus/commit/e31ef1d8f4fd48d0eef00ab8d094023fad8d4484))
+* **catalog:** filter observe_storage_mounts by path or fstype ([08cecc9](https://github.com/aw1cks/estus/commit/08cecc9691c3a905de73f89691ad9b94fa609642))
+* **catalog:** publish read-only network, socket and unit tools in workstation mode ([d669c9c](https://github.com/aw1cks/estus/commit/d669c9c5b83fdd79127e3a388cd6d1922d7d9252))
+* **clients:** add an OMP extension that confirms Estus calls natively ([44114b1](https://github.com/aw1cks/estus/commit/44114b1485ba3ce7ee5f253278253ee5b43884eb))
+* **clients:** print Estus command output as plain text in OMP ([ec8947a](https://github.com/aw1cks/estus/commit/ec8947a4d04bead35a3f4000a4d31c6406a60043))
+* **config:** apply catalog overlays in workstation mode ([b85f0e7](https://github.com/aw1cks/estus/commit/b85f0e750e0cca1b044380e9e8318636c8bc12eb))
+* **discovery:** point agents at OpenSSH destinations in open mode ([060ec30](https://github.com/aw1cks/estus/commit/060ec3099951f7b2f5447eeadb092868491264f9))
+* **doctor:** accept SSH destinations in workstation mode ([5d424ec](https://github.com/aw1cks/estus/commit/5d424ec0099c66f3445a94b2adba6721092d14b3))
+* **nix:** package the OMP extension and wire it into Home Manager ([90f0321](https://github.com/aw1cks/estus/commit/90f03213af8efc7ccf8d59b85608ef951dc6b1bd))
+* **policy:** add character classes and exclude_hosts to host groups ([1d9a2dc](https://github.com/aw1cks/estus/commit/1d9a2dc61c1058150ad02f9ef0d0d5c8b7100a94))
+* **policy:** add ip_literal_profile for unmatched IP literals ([b79c24d](https://github.com/aw1cks/estus/commit/b79c24d89efe88ce7c2de958737e70569964d9af))
+* **policy:** confirm active probes and report the profile that asks ([8d6a575](https://github.com/aw1cks/estus/commit/8d6a575961b2078b31d833e1573c1d0816d89a9e))
+* **policy:** confirm calls above a profile tier through elicitation ([b9d3bef](https://github.com/aw1cks/estus/commit/b9d3bef6bba12f210ff089d508fb56eede38e621))
+* **server:** add --confirm-mode=external for client-side confirmation ([9d15b97](https://github.com/aw1cks/estus/commit/9d15b9751c639af06a2e59c47f89a7000adf48db))
+* **server:** show the call as Markdown in confirmation prompts ([22d6b6a](https://github.com/aw1cks/estus/commit/22d6b6a4388a5999e6c4dae9afd913e56ca9e5fd))
+
+
+### Bug Fixes
+
+* **audit:** add config_warning code, handle bare audit.file path, and tidy test ([efbb408](https://github.com/aw1cks/estus/commit/efbb4080abce8e64b31ac38d4435e32cd1243b9a))
+* **audit:** isolate per-sink loss counts, refuse symlinks, and validate IDs ([10da728](https://github.com/aw1cks/estus/commit/10da72847abb4dae00ce672a05d3778dd6404183))
+* **catalog:** fix mount octal unescaping, readable-first cap, and scoped sockets ([77c0a70](https://github.com/aw1cks/estus/commit/77c0a705178f36bebb2e7f96c38b875d2e344817))
+* **catalog:** keep observe_storage_mounts readable on busy Kubernetes nodes ([c447cdc](https://github.com/aw1cks/estus/commit/c447cdc9cdf4822a6b0fe2b3beb4b025846d3f09))
+* **clients:** block policy denials in OMP guard, track drop-ins, and escape output ([5acba82](https://github.com/aw1cks/estus/commit/5acba822cc0f0ca2bf0ab77069150e51ec368d34))
+* **clients:** close remaining OMP guard bypasses, escape meta, and add elicit timeout ([eadd73f](https://github.com/aw1cks/estus/commit/eadd73fd39e0af4825ba8e63eb659f5e3932b046))
+* **clients:** fail closed on resolution_failed, guard sibling tiers, and fingerprint SSH config ([7cb48db](https://github.com/aw1cks/estus/commit/7cb48dbd9f0d84b2b071253d441ef79f72647452))
+* **cli:** show both preview and confirmation in can-i and check audit paths ([663d9a9](https://github.com/aw1cks/estus/commit/663d9a9e816e139b01821b8ac7ace923845416ec))
+* **command:** account for ESTUS_CALL_ID in encoded_len and expand fuzz targets ([131adde](https://github.com/aw1cks/estus/commit/131adde3b6731dc8dc77d97fe905838fc4ab5252))
+* **nix:** put estus on PATH from the Home Manager module ([f0748ad](https://github.com/aw1cks/estus/commit/f0748ad3f2a34e4ac36bab21fbf3c071817a9adc))
+* **payload:** read sources to EOF and report bound errors as such ([9f0d0ba](https://github.com/aw1cks/estus/commit/9f0d0ba2fbfbb41764736d501a78560abed1572c))
+* **policy:** bound ssh -G resolution and pre-warm cache asynchronously ([b9aa127](https://github.com/aw1cks/estus/commit/b9aa127c4f5c022ebdde88079f1c3e31202925b7))
+* **policy:** fail closed on unresolved ssh -G, add TTL, and align audit metadata ([0e2f7f2](https://github.com/aw1cks/estus/commit/0e2f7f221b932ee5434c30642f2afa0d0853d842))
+* **policy:** include workstation catalog tools in selection resolution ([2f739d9](https://github.com/aw1cks/estus/commit/2f739d95fcc8cc56ed3c0d1bc9cde98acd7fa9e8))
+* **policy:** re-warm hostname cache post-confirmation and bound guard cache TTL ([e6fc468](https://github.com/aw1cks/estus/commit/e6fc4684152565ce911641d6c0e5fcb06b69928b))
+* **policy:** remove sync ssh -G fallback, cache failures, and kill process group ([5c4f293](https://github.com/aw1cks/estus/commit/5c4f29386ed575c6433c50ddd68e28ad3ad62222))
+* **policy:** resolve the target policy resource from the matched profiles ([d985d31](https://github.com/aw1cks/estus/commit/d985d31d59632ae7dc3d4a572a6374b26e3ac6a8))
+* **server:** fail closed on confirmation pre-checks and expand control escaping ([6cab84e](https://github.com/aw1cks/estus/commit/6cab84ed5073e5460728651ec7114bf220daf4e1))
+* **server:** validate, sanitize, and pre-authorize before confirmation ([ee2f9cd](https://github.com/aw1cks/estus/commit/ee2f9cd5cae4300f2cfb2967612faeed31ca4a0c))
+
 ## [0.4.0](https://github.com/aw1cks/estus/compare/v0.3.0...v0.4.0) (2026-12-06)
 
 
