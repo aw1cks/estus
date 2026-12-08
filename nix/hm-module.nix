@@ -102,9 +102,12 @@ in
         `limits.max_timeout_secs` (600 by default) after the request arrives,
         connection setup included; this adds 30 seconds for cleanup and the
         reply. A client that gives up sooner reports a timeout while the
-        operation may still be running. A call that waits for user
-        confirmation can take up to `limits.max_timeout_secs` longer, because
-        the operation's deadline starts after the user confirms.
+        operation may still be running. This value covers execution plus
+        cleanup (and `--confirm-mode=external`, where confirmation completes
+        before the MCP call starts). Under `--confirm-mode=elicit`, a call that
+        waits for user confirmation can take up to `limits.max_timeout_secs`
+        longer — up to `(2 * max_timeout_secs + 30) * 1000` — because the
+        operation's deadline starts after the user confirms.
 
         The module doesn't add it to {option}`programs.mcp.servers`, because
         clients read that entry's fields differently; pass it to your client's

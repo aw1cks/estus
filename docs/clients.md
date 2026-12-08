@@ -15,9 +15,12 @@ seconds (630 seconds, or 630000 ms, with the default limits). Estus ends every
 call by its deadline: at most `[limits].max_timeout_secs` after the request
 arrives, connection setup included, plus a few seconds of cleanup. A client that
 gives up sooner reports a timeout while the operation may still be running.
-A call that waits for [user confirmation](policy.md#user-confirmation) can take
-up to `max_timeout_secs` longer: the operation's deadline starts after the user
-confirms.
+Under `--confirm-mode=elicit`, a call that waits for
+[user confirmation](policy.md#user-confirmation) can take up to
+`max_timeout_secs` longer (`2 * max_timeout_secs + 30` seconds, or 1230000 ms
+with default limits) because the operation's deadline starts after the user
+confirms; under `--confirm-mode=external`, confirmation finishes before the
+MCP call starts, so `max_timeout_secs + 30` seconds suffices.
 
 ## Claude Code
 
@@ -220,7 +223,10 @@ reports the call as allowed and needing
 [confirmation](policy.md#user-confirmation):
 
 - Allowed and no confirmation needed: the call goes ahead.
-- Not allowed: the call goes ahead, and Estus rejects it with `policy_denied`.
+- Not allowed: blocked by the guard with the policy denial reason (so a
+  mid-session config tightening cannot pass unprompted to a running
+  `--confirm-mode=external` server), except unknown sibling-server tool names
+  that belong to another guard instance.
 - Needs confirmation: OMP's approval dialog. The title reads
   `Estus <tool> (<tier>) → <host> [<group>]`; the details show the policy that
   asks, the account for `exec_sudo`, shell, working directory, command or
