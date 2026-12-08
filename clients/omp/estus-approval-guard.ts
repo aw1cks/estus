@@ -56,6 +56,12 @@
  *   `<agentDir>/config.yml`. Then launch the server with
  *   `estus --config <cfg> --confirm-mode=external` in the OMP MCP entry.
  *   No dependencies: the only import is a type-only one, erased at load.
+ *
+ * OUTPUT
+ *   The extension also handles `tool_result` for the guarded server: a command
+ *   reply (`stdout`/`stderr` strings under `data`, as `exec_command`,
+ *   `exec_argv` and `exec_sudo` return) becomes plain text, so OMP's bash
+ *   display does not cut the escaped one-line JSON. `details` is untouched.
  */
 import { type ChildProcess, spawn } from "node:child_process";
 import { Buffer } from "node:buffer";
@@ -96,6 +102,15 @@ export interface GuardContext {
 }
 
 export type ToolCallResult = { block: true; reason: string } | undefined;
+
+export interface ToolResultEvent {
+  toolName: string;
+  input?: Record<string, unknown>;
+  content: unknown;
+  isError?: boolean;
+}
+
+export type ToolResultPatch = { content: unknown[] } | undefined;
 
 // ---------------------------------------------------------------------------
 // Settings
@@ -587,6 +602,81 @@ export function createGuard(deps: GuardDeps): ToolCallGuard {
 }
 
 // ---------------------------------------------------------------------------
+// Command output formatting
+// ---------------------------------------------------------------------------
+
+/** One-line summary of a command reply: tool, host, outcome, duration, flags. */
+function commandSummary(
+  tool: string,
+  host: string | undefined,
+  data: Record<string, unknown>,
+  error: unknown,
+): string {
+  const exitCode = typeof data.exit_code === "number" ? data.exit_code : undefined;
+  const termination = typeof data.termination === "string" ? data.termination : undefined;
+  const signal = typeof data.signal === "number" ? data.signal : undefined;
+  const outcome: string[] = [];
+  if (exitCode !== undefined && (termination === undefined || termination === "exited")) {
+    outcome.push(`exit ${exitCode}`);
+  } else {
+    outcome.push(termination ?? "no exit status");
+    if (exitCode !== undefined) outcome.push(`exit ${exitCode}`);
+    if (signal !== undefined) outcome.push(`signal ${signal}`);
+  }
+  if (typeof data.duration_ms === "number") outcome.push(`${data.duration_ms} ms`);
+  for (const stream of ["stdout", "stderr"]) {
+    if (data[`${stream}_truncated`] === true) outcome.push(`${stream} truncated`);
+    if (data[`${stream}_lossy`] === true) outcome.push(`${stream} lossy`);
+  }
+  if (data.remote_may_still_be_running === true) outcome.push("remote may still be running");
+  if (isRecord(error) && typeof error.code === "string") outcome.push(`error ${error.code}`);
+  return `${tool}${host ? ` on ${host}` : ""}: ${outcome.join(", ")}`;
+}
+
+/**
+ * Rewrite a command reply (`stdout`/`stderr` strings under `data`) from the
+ * guarded server into plain text. Estus returns one compact JSON line in which
+ * both streams are escaped strings, which OMP's bash display cuts at 768 bytes.
+ * Anything else, or any failure, is left untouched. `details` is not part of
+ * the patch, so the structured reply stays available to renderers.
+ */
+export function formatCommandResult(serverName: string, event: ToolResultEvent): ToolResultPatch {
+  try {
+    const prefix = toolPrefix(serverName);
+    if (typeof event.toolName !== "string" || !event.toolName.startsWith(prefix)) return undefined;
+    const tool = event.toolName.slice(prefix.length);
+    if (!tool || !Array.isArray(event.content)) return undefined;
+    const first: unknown = event.content[0];
+    if (!isRecord(first) || first.type !== "text" || typeof first.text !== "string") return undefined;
+
+    const reply: unknown = JSON.parse(first.text);
+    if (!isRecord(reply) || !isRecord(reply.data)) return undefined;
+    const { stdout, stderr, ...rest } = reply.data;
+    if (typeof stdout !== "string" || typeof stderr !== "string") return undefined;
+
+    const input = isRecord(event.input) ? event.input : {};
+    const host =
+      typeof input.host === "string" && input.host !== ""
+        ? input.host
+        : typeof rest.host === "string"
+          ? rest.host
+          : undefined;
+    const meta: Record<string, unknown> = { ...rest };
+    if (reply.error !== null && reply.error !== undefined) meta.error = reply.error;
+
+    const lines = [commandSummary(tool, host, reply.data, reply.error), JSON.stringify(meta)];
+    // Raw text follows; it is untrusted and can imitate a section label.
+    for (const [label, text] of [["stdout", stdout], ["stderr", stderr]] as const) {
+      if (text === "") continue;
+      lines.push(`${label}:`, text.endsWith("\n") ? text.slice(0, -1) : text);
+    }
+    return { content: [{ type: "text", text: lines.join("\n") }, ...event.content.slice(1)] };
+  } catch {
+    return undefined;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Extension entry point
 // ---------------------------------------------------------------------------
 
@@ -609,4 +699,5 @@ export default function estusApprovalGuard(pi: ExtensionAPI): void {
     },
   });
   pi.on("tool_call", (event, ctx) => guard(event as ToolCallEvent, ctx as unknown as GuardContext));
+  pi.on("tool_result", (event) => formatCommandResult(settings.server, event as unknown as ToolResultEvent));
 }
