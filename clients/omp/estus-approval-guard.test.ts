@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -13,6 +13,7 @@ import {
   parseCanI,
   resolveSettings,
   spawnCanI,
+  statConfigTree,
   toolPrefix,
 } from "./estus-approval-guard";
 
@@ -107,10 +108,44 @@ describe("decision handling", () => {
     expect(log.confirms).toHaveLength(0);
   });
 
-  test("not allowed passes through without prompting", async () => {
+  test("not allowed blocks in the guard instead of passing to a possibly stale external server", async () => {
     const h = harness(async () => ok({ allowed: false, requires_confirmation: false, reason: "denied" }));
     const { ctx, log } = ctxWith({ approve: async () => "once" });
+    const result = await h.guard(execCall(), ctx);
+    expect(result?.block).toBe(true);
+    expect(result?.reason).toContain("denied by policy");
+    expect(log.approvals).toHaveLength(0);
+  });
+
+  test("mid-session tightening blocks instead of bypassing confirmation", async () => {
+    let tightened = false;
+    const h = harness(async () =>
+      tightened
+        ? ok({ allowed: false, requires_confirmation: false, reason: "denied by tightened profile" })
+        : ok({ allowed: true, requires_confirmation: true }),
+    );
+    const { ctx, log } = ctxWith({ approve: async () => "once" });
     expect(await h.guard(execCall(), ctx)).toBeUndefined();
+    expect(log.approvals).toHaveLength(1);
+    tightened = true;
+    h.setStamp({ mtimeMs: 2, size: 20 });
+    const result = await h.guard(execCall(), ctx);
+    expect(result?.block).toBe(true);
+    expect(result?.reason).toContain("denied by tightened profile");
+    expect(log.approvals).toHaveLength(1);
+  });
+
+  test("unknown tool with null tier passes through so a sibling server guard can handle it", async () => {
+    const h = harness(async () =>
+      ok({
+        allowed: false,
+        tier: null,
+        requires_confirmation: false,
+        reason: "unknown or unpublished tool",
+      }),
+    );
+    const { ctx, log } = ctxWith({ approve: async () => "once" });
+    expect(await h.guard(call("dev_exec_command", { host: "dev-01", command: "uptime" }), ctx)).toBeUndefined();
     expect(log.approvals).toHaveLength(0);
   });
 
@@ -330,6 +365,22 @@ describe("caching", () => {
     expect(await second).toBeUndefined();
     expect(h.calls).toHaveLength(1);
     expect(log.approvals).toHaveLength(2);
+  });
+
+  test("statConfigTree changes when a drop-in file under profiles_dir/groups_dir changes", () => {
+    const dir = mkdtempSync(join(tmpdir(), "estus-guard-dropin-"));
+    const profilesDir = join(dir, "profiles.d");
+    mkdirSync(profilesDir);
+    const cfg = join(dir, "estus.toml");
+    writeFileSync(cfg, 'mode = "workstation"\nprofiles_dir = "profiles.d"\n');
+    const dropIn = join(profilesDir, "prod.toml");
+    writeFileSync(dropIn, '[profiles.prod]\nextends = "prod"\n');
+    const before = statConfigTree(cfg);
+    expect(before).toBeDefined();
+    writeFileSync(dropIn, '[profiles.prod]\nextends = "prod"\nrequire_confirmation_above = "observe"\n');
+    const after = statConfigTree(cfg);
+    expect(after).toBeDefined();
+    expect(after).not.toBe(before);
   });
 });
 
@@ -616,5 +667,23 @@ describe("command output", () => {
     expect(formatCommandResult("estus", result("exec_command", reply, "mcp__other_"))).toBeUndefined();
     expect(formatCommandResult("estus-dev", result("exec_command", reply))).toBeUndefined();
     expect(formatCommandResult("estus", { ...result("exec_command", reply), toolName: "bash" })).toBeUndefined();
+  });
+
+  test("escapes terminal control and bidi sequences in host, stdout and stderr", () => {
+    const reply = {
+      data: data({ stdout: "ok\u001b[31mred\u001b[0m\u202e\n", stderr: "err\r\u0007\n" }),
+      error: null,
+    };
+    const event = {
+      toolName: `${PREFIX}exec_command`,
+      input: { host: "dev-01\u001b[2J\nforged", command: "x" },
+      content: [{ type: "text", text: JSON.stringify(reply) }],
+      isError: false,
+    };
+    const text = textOf(formatCommandResult("estus", event)) ?? "";
+    expect(text).not.toMatch(/[\u001b\r\u0007\u202e]/);
+    expect(text.split("\n")[0]).toContain("dev-01\\u001b[2J\\nforged");
+    expect(text).toContain("ok\\u001b[31mred\\u001b[0m\\u202e");
+    expect(text).toContain("err\\u000d\\u0007");
   });
 });

@@ -25,7 +25,10 @@
  *     is asked anyway, with a warning; without a UI the call is blocked.
  *   - Only `"once"` from the dialog counts as approval. The guard never offers
  *     `session` or `grants`, so one approval covers exactly one call.
- *   - Calls the policy denies are not prompted for; Estus itself rejects them.
+ *   - Calls the policy denies are blocked in the guard (never passed through
+ *     unprompted to a potentially stale `--confirm-mode=external` server),
+ *     except `"unknown or unpublished tool"` (`tier: null`) so a sibling guard
+ *     copy for a prefix-colliding server (e.g. `estus-dev`) can handle it.
  *   - Tools without a string `host` argument (local control tools such as
  *     observe_targets or inspect_output, and controller tools) are not gated.
  *   - One extension instance guards ONE server entry (prefix match on the
@@ -65,9 +68,9 @@
  */
 import { type ChildProcess, spawn } from "node:child_process";
 import { Buffer } from "node:buffer";
-import { statSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 
 const BAKED_ESTUS_BIN = "@estusBin@";
@@ -501,12 +504,50 @@ export function formatPrompt(
 // Guard
 // ---------------------------------------------------------------------------
 
+export type ConfigStamp = { mtimeMs: number; size: number } | string;
+
 export interface GuardDeps {
   /** Sanitized-name source: the MCP server name as configured in OMP. */
   serverName: string;
   runCanI: (tool: string, host: string) => Promise<CanIResult>;
-  /** Config file identity for cache invalidation; undefined when unreadable. */
-  statConfig: () => { mtimeMs: number; size: number } | undefined;
+  /** Config (and drop-in) identity for cache invalidation; undefined when unreadable. */
+  statConfig: () => ConfigStamp | undefined;
+}
+
+/**
+ * Fingerprint `configPath` plus any configured `profiles_dir`, `groups_dir`,
+ * or `targets_dir` drop-in directories so live drop-in edits invalidate cache.
+ */
+export function statConfigTree(configPath: string): string | undefined {
+  try {
+    const root = statSync(configPath);
+    const parts = [`${root.mtimeMs}:${root.size}`];
+    const text = readFileSync(configPath, "utf8");
+    const baseDir = dirname(configPath);
+    for (const key of ["profiles_dir", "groups_dir", "targets_dir"]) {
+      const match = text.match(new RegExp(`^\\s*${key}\\s*=\\s*(?:"([^"\\n]+)"|'([^'\\n]+)')`, "m"));
+      const raw = match?.[1] ?? match?.[2];
+      if (!raw) continue;
+      const dirPath = isAbsolute(raw) ? raw : join(baseDir, raw);
+      try {
+        const dirStat = statSync(dirPath);
+        parts.push(`${key}:${dirStat.mtimeMs}`);
+        for (const name of readdirSync(dirPath).filter((entry) => entry.endsWith(".toml")).sort()) {
+          try {
+            const entryStat = statSync(join(dirPath, name));
+            parts.push(`${key}/${name}:${entryStat.mtimeMs}:${entryStat.size}`);
+          } catch {
+            parts.push(`${key}/${name}:unstat`);
+          }
+        }
+      } catch {
+        parts.push(`${key}:unstat`);
+      }
+    }
+    return parts.join("|");
+  } catch {
+    return undefined;
+  }
 }
 
 function block(reason: string): ToolCallResult {
@@ -526,8 +567,13 @@ export function createGuard(deps: GuardDeps): ToolCallGuard {
   let cacheStamp: string | undefined;
 
   const lookup = (tool: string, host: string): Promise<Decision> => {
-    const stat = deps.statConfig();
-    const stamp = stat ? `${stat.mtimeMs}:${stat.size}` : undefined;
+    const rawStamp = deps.statConfig();
+    const stamp =
+      rawStamp === undefined
+        ? undefined
+        : typeof rawStamp === "string"
+          ? rawStamp
+          : `${rawStamp.mtimeMs}:${rawStamp.size}`;
     if (stamp !== cacheStamp) {
       cache.clear();
       cacheStamp = stamp;
@@ -565,9 +611,18 @@ export function createGuard(deps: GuardDeps): ToolCallGuard {
     } catch (error) {
       failure = messageOf(error);
     }
-    if (decision && (!decision.allowed || !decision.requiresConfirmation)) return undefined;
+    if (decision && decision.allowed && !decision.requiresConfirmation) return undefined;
 
     const where = `${tool} on ${host}`;
+    if (decision && !decision.allowed) {
+      // An unknown tool with no tier can come from a sibling server whose name
+      // shares our prefix (e.g. `estus-dev` matched by `mcp__estus_`); let its
+      // own guard handle it rather than blocking it here.
+      if (decision.tier === null && decision.reason === "unknown or unpublished tool") {
+        return undefined;
+      }
+      return block(`Estus ${where} denied by policy (${decision.reason ?? "denied"}).`);
+    }
     if (!ctx.hasUI) {
       return block(
         decision
@@ -630,7 +685,7 @@ function commandSummary(
   }
   if (data.remote_may_still_be_running === true) outcome.push("remote may still be running");
   if (isRecord(error) && typeof error.code === "string") outcome.push(`error ${error.code}`);
-  return `${tool}${host ? ` on ${host}` : ""}: ${outcome.join(", ")}`;
+  return `${oneLine(tool)}${host ? ` on ${oneLine(host)}` : ""}: ${outcome.join(", ")}`;
 }
 
 /**
@@ -668,7 +723,8 @@ export function formatCommandResult(serverName: string, event: ToolResultEvent):
     // Raw text follows; it is untrusted and can imitate a section label.
     for (const [label, text] of [["stdout", stdout], ["stderr", stderr]] as const) {
       if (text === "") continue;
-      lines.push(`${label}:`, text.endsWith("\n") ? text.slice(0, -1) : text);
+      const safe = escapeControl(text);
+      lines.push(`${label}:`, safe.endsWith("\n") ? safe.slice(0, -1) : safe);
     }
     return { content: [{ type: "text", text: lines.join("\n") }, ...event.content.slice(1)] };
   } catch {
@@ -689,14 +745,7 @@ export default function estusApprovalGuard(pi: ExtensionAPI): void {
   const guard = createGuard({
     serverName: settings.server,
     runCanI: (tool, host) => spawnCanI(settings, tool, host),
-    statConfig: () => {
-      try {
-        const { mtimeMs, size } = statSync(settings.config);
-        return { mtimeMs, size };
-      } catch {
-        return undefined;
-      }
-    },
+    statConfig: () => statConfigTree(settings.config),
   });
   pi.on("tool_call", (event, ctx) => guard(event as ToolCallEvent, ctx as unknown as GuardContext));
   pi.on("tool_result", (event) => formatCommandResult(settings.server, event as unknown as ToolResultEvent));
