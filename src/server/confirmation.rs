@@ -257,7 +257,7 @@ fn escape_controls(text: &str, keep_newlines: bool) -> String {
 
 /// A CommonMark inline code span that embedded backticks, newlines, HTML or
 /// control/bidi sequences cannot break out of.
-fn code_span(text: &str) -> String {
+pub(crate) fn code_span(text: &str) -> String {
     let safe = escape_controls(text, false);
     let longest = safe.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     let delim = "`".repeat(longest + 1);
@@ -275,7 +275,7 @@ fn code_span(text: &str) -> String {
 }
 
 /// A fenced block that the text cannot close early or spoof with control bytes.
-fn fenced(language: &str, text: &str) -> String {
+pub(crate) fn fenced(language: &str, text: &str) -> String {
     let safe = escape_controls(text, true);
     let (shown, note) = clip(&safe, MAX_BLOCK_BYTES, MAX_BLOCK_LINES);
     let longest = shown.split(|c| c != '`').map(str::len).max().unwrap_or(0);

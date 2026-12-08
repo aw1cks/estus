@@ -1034,23 +1034,23 @@ fn limits_targets_revision_and_enablement_are_enforced() {
 
 #[test]
 fn actual_expansion_obeys_exact_encoded_command_boundary() {
-    // The fixed prefix "command -- /x --" is 16 bytes; sixteen references
-    // contribute 65504 bytes at 4093 bytes each plus their leading spaces.
-    // A 15-byte literal plus its leading space reaches exactly 65536.
+    // The fixed prefix "ESTUS_CALL_ID=<36> command -- /x --" is 67 bytes;
+    // sixteen references contribute 65456 bytes at 4090 bytes each plus their
+    // leading spaces. A 12-byte literal plus its leading space reaches 65536.
     let mut raw = definition();
     raw["execution"]["program"] = "/x".into();
     let mut argv = vec![
         toml::Value::String("--".into()),
-        toml::Value::String("x".repeat(15)),
+        toml::Value::String("x".repeat(12)),
     ];
     argv.extend((0..16).map(|_| toml::from_str("input='value'").unwrap()));
     raw["execution"]["argv"] = toml::Value::Array(argv);
     let bindings = compile(raw).unwrap();
     let binding = bindings.get(BindingId(0)).unwrap();
-    let exact = request(binding, json!("x".repeat(4093)));
+    let exact = request(binding, json!("x".repeat(4090)));
     let prepared = binding.prepare(&exact, &Limits::default()).unwrap();
     assert_eq!(prepared.invocation.encoded_len().unwrap(), 65536);
-    let over = request(binding, json!("x".repeat(4094)));
+    let over = request(binding, json!("x".repeat(4091)));
     let error = binding.prepare(&over, &Limits::default()).err().unwrap();
     assert_eq!(error.code(), ErrorCode::InvalidArgument);
     assert!(!error.remote_state_unknown);

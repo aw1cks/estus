@@ -57,6 +57,13 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "policy_audit_prompt"
+path = "fuzz_targets/policy_audit_prompt.rs"
+test = false
+doc = false
+bench = false
+
 [profile.release]
 debug = 1
 

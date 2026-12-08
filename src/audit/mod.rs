@@ -33,9 +33,11 @@ use queue::{Delivery, Diagnostics, MAX_RECORD_BYTES, MAX_RECORDS, Message};
 use sink::Sink;
 
 pub(crate) use id::Id;
+pub(crate) use queue::with_ids;
 #[cfg(unix)]
 pub(crate) use record::cleanup_quarantine;
 pub(crate) use record::{Audit, Metadata, target_quarantine};
+pub(crate) use sink::journal_datagram;
 
 const SHUTDOWN_GRACE: Duration = Duration::from_millis(100);
 static DIAGNOSTICS: OnceLock<Arc<Diagnostics>> = OnceLock::new();

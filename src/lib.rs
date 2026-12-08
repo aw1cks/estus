@@ -39,8 +39,8 @@ pub mod internal {
 
     pub mod command {
         pub use crate::command::{
-            ExecRequest, Invocation, MAX_COMMAND_BYTES, RunRequest, Shell, SudoRequest,
-            shell_script,
+            CALL_ID_ASSIGNMENT_LEN, ExecRequest, Invocation, MAX_COMMAND_BYTES, RunRequest, Shell,
+            SudoRequest, shell_script,
         };
     }
 
@@ -79,6 +79,48 @@ pub mod internal {
         pub use crate::catalog::assets::{
             Catalog, CatalogError, Executor, Manifest, Qualification, Template,
         };
+    }
+
+    pub mod profiles {
+        pub fn glob_match(pattern: &str, text: &str) -> bool {
+            crate::config::profiles::glob_match(pattern, text)
+        }
+
+        pub fn is_ip_destination(destination: &str) -> bool {
+            crate::config::profiles::is_ip_destination(destination)
+        }
+
+        pub fn strip_ssh_user(destination: &str) -> &str {
+            crate::config::profiles::strip_ssh_user(destination)
+        }
+
+        pub fn validate_host_pattern(pattern: &str) -> bool {
+            crate::config::profiles::validate_host_pattern(pattern, "groups.*.match_hosts").is_ok()
+        }
+    }
+
+    pub mod audit {
+        pub fn valid_id(text: &str) -> bool {
+            crate::audit::Id::from_text(text).is_some()
+        }
+
+        pub fn with_ids(record: &[u8], process_id: &str, call_id: Option<&str>) -> Option<Vec<u8>> {
+            crate::audit::with_ids(record, process_id, call_id)
+        }
+
+        pub fn journal_datagram(line: &[u8]) -> Vec<u8> {
+            crate::audit::journal_datagram(line)
+        }
+    }
+
+    pub mod confirmation {
+        pub fn code_span(text: &str) -> String {
+            crate::server::confirmation::code_span(text)
+        }
+
+        pub fn fenced(language: &str, text: &str) -> String {
+            crate::server::confirmation::fenced(language, text)
+        }
     }
 }
 
