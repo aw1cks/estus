@@ -67,6 +67,17 @@
         python3 -I -m unittest discover -s src/native_payload -p 'test_bootstrap.py' -v
         touch "$out"
       '';
+      # The OMP approval-guard extension's tests. No dependencies, so no
+      # install step; bun runs the TypeScript directly.
+      checks.omp-extension = pkgs.runCommand "estus-omp-extension-tests" {
+        nativeBuildInputs = [ pkgs.bun ];
+      } ''
+        export HOME="$TMPDIR"
+        cp -r --no-preserve=mode ${sourceRoot + "/clients/omp"} omp
+        cd omp
+        bun test
+        touch "$out"
+      '';
       checks.python-min-version = pkgs.runCommand "estus-python-min-version" {
         nativeBuildInputs = [ pkgs.python3 pkgs.vermin pkgs.python3Packages.pyflakes ];
       } ''

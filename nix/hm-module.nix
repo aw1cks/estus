@@ -136,6 +136,88 @@ in
         directories and the catalog.
       '';
     };
+
+    omp.enable = lib.mkEnableOption ''
+      the Estus approval-guard extension for OMP. With it, OMP's own approval
+      dialog confirms calls that need confirmation, instead of the MCP
+      client's elicitation prompt. It also needs OMP's MCP config to launch
+      Estus with {option}`omp.mcpServer`; see that option for why this module
+      doesn't do that for you'';
+
+    omp.serverName = lib.mkOption {
+      type = lib.types.str;
+      default = "estus";
+      example = "estus-prod";
+      description = ''
+        The name your OMP MCP config gives the Estus server. OMP prefixes the
+        server's tools with it, as `mcp__<name>_<tool>`, and the extension
+        recognizes Estus's tools by that prefix. It must match the key under
+        which you put {option}`omp.mcpServer` in OMP's MCP config.
+      '';
+    };
+
+    omp.extensionsDir = lib.mkOption {
+      type = lib.types.str;
+      default = ".omp/agent/extensions";
+      example = ".config/omp/agent/extensions";
+      description = ''
+        Where {option}`omp.extension` is linked when {option}`omp.enable` is
+        on, relative to your home directory. OMP loads every {file}`*.ts` file
+        in its agent directory's {file}`extensions` directory. The default
+        suits OMP's default agent directory, {file}`~/.omp/agent`; OMP set up
+        with `PI_CONFIG_DIR=.config/omp` uses `.config/omp/agent/extensions`.
+      '';
+    };
+
+    omp.extension = lib.mkOption {
+      type = lib.types.package;
+      readOnly = true;
+      default = self.packages.${pkgs.stdenv.hostPlatform.system}.omp-extension.override {
+        estus = cfg.package;
+        estusConfig = configPath;
+        inherit (cfg.omp) serverName;
+      };
+      defaultText = lib.literalExpression "estus.packages.\${pkgs.stdenv.hostPlatform.system}.omp-extension with this module's package, config path and server name baked in";
+      description = ''
+        The approval-guard extension, as {file}`estus-approval-guard.ts` in
+        the package. It runs {option}`package`'s `estus auth can-i` against
+        {file}`$XDG_CONFIG_HOME/estus/estus.toml`, the path the
+        {option}`programs.mcp.servers.estus` entry passes, not the store copy
+        of the same file, so the extension and the server read one config
+        even when something else replaces the file. The environment variables
+        `ESTUS_OMP_BIN`, `ESTUS_OMP_CONFIG` and `ESTUS_OMP_SERVER` override
+        the baked values.
+      '';
+    };
+
+    omp.mcpServer = lib.mkOption {
+      type = lib.types.attrs;
+      readOnly = true;
+      default = {
+        command = "${cfg.package}/bin/estus";
+        args = [ "--config" configPath "--confirm-mode=external" ];
+      };
+      defaultText = lib.literalExpression ''
+        {
+          command = "''${config.programs.estus.package}/bin/estus";
+          args = [ "--config" "<estus.toml>" "--confirm-mode=external" ];
+        }
+      '';
+      description = ''
+        The MCP server entry for OMP: `command` and `args` for its MCP config
+        (for example the {file}`mcp.json` entry under the name
+        {option}`omp.serverName`). `--confirm-mode=external` makes Estus stop
+        prompting through MCP elicitation, because the extension confirms
+        instead.
+
+        The module does not put this in {option}`programs.mcp.servers`.
+        Other clients read that entry through their `enableMcpIntegration`,
+        and with this flag they would lose Estus's own confirmation prompt
+        and run calls that need confirmation unconfirmed. Only point a client
+        at this entry if it runs the extension. OMP's MCP config is yours;
+        add the entry to it yourself.
+      '';
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -171,6 +253,13 @@ in
         command = "${cfg.package}/bin/estus";
         args = [ "--config" configPath ];
       };
+    };
+
+    # OMP loads extensions from its agent directory. Estus's MCP entry for OMP
+    # (`omp.mcpServer`) is left to the user's own OMP MCP config.
+    home.file = lib.mkIf cfg.omp.enable {
+      "${cfg.omp.extensionsDir}/estus-approval-guard.ts".source =
+        "${cfg.omp.extension}/estus-approval-guard.ts";
     };
   };
 }

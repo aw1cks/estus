@@ -20,6 +20,9 @@
         default = package;
         automation-runtime = automationRuntime;
         direct-module-bundle = directModuleBundle;
+        # The OMP approval-guard extension with only the estus binary baked in;
+        # see programs.estus.omp in the Home Manager module for the full setup.
+        omp-extension = import ../packages/omp-extension.nix { inherit pkgs sourceRoot; } { estus = package; };
         inherit automation;
         # One directory per agent skill, e.g. `${skills}/estus-sre`.
         skills = pkgs.runCommand "estus-skills" { } ''
