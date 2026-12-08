@@ -10,7 +10,7 @@ input_map = { "uid" = "uid", "name_contains" = "name_contains", "limit" = "limit
 limits = { timeout_secs = 20 }
 [tools.inspect_processes.input_schema]
 type = "object"
-required = ["uid", "name_contains", "limit"]
+required = []
 additionalProperties = false
 properties = { "uid" = { "type" = "integer", "minimum" = 0, "maximum" = 4294967295 }, "name_contains" = { "type" = "string", "maxLength" = 64 }, "limit" = { "type" = "integer", "minimum" = 1, "maximum" = 8 } }
 [tools.inspect_processes.result]

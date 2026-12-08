@@ -219,8 +219,11 @@ A remote definition accepts up to 32 distinct configured targets.
 ### Overlays in workstation mode
 
 Workstation mode loads the catalog's reviewed workstation tools on its own.
-List any other catalog tool in `selection.allow` to add it, with a
-`[tools.<name>]` overlay when the catalog marks it `policy_required`. Without
+These include the read-only `observe_systemd_unit`, `observe_network`,
+`observe_network_routes` and `inspect_sockets`, which use wildcard allowlists
+(all units, interfaces and ports). List any other catalog tool in
+`selection.allow` to add it, with a `[tools.<name>]` overlay when the catalog
+marks it `policy_required`. Without
 `targets`, the tool takes any destination the destination policy allows,
 with no 32-target limit: any safe SSH destination when there is no `[targets]`
 table, or any configured target otherwise. Profiles decide which hosts may
@@ -256,9 +259,12 @@ match_hosts = ["dev-k8s[mw][0-9]*"]
 Here every host can read unit and interface state, and `prod` (the default)
 stops below `change`. `constraints` lists exact names and also limits what the
 caller may pass, so a list of up to 32 names fits there. To allow any name, set
-the collector's own list to `["*"]` in `fixed_args`, as above;
-`observe_systemd_unit` (`allowed_units`) and `observe_network`
-(`operator_policy.interfaces`) accept it.
+the collector's own list to `["*"]` in `fixed_args`, as above. Workstation mode
+already publishes `observe_systemd_unit`, `observe_network`,
+`observe_network_routes` and `inspect_sockets` this way, with all units,
+interfaces and ports allowed, so you need an overlay for them only to narrow
+the list. `observe_sysctl` and `observe_filesystem_usage` are not published by
+default: their key enum and path map are the policy, so they need an overlay.
 
 `change_systemd_unit` runs only on `dev-k8s` hosts:
 catalog tools whose authority is `automation:catalog` elevate with

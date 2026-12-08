@@ -795,11 +795,7 @@
         },
         "input_schema": {
           "type": "object",
-          "required": [
-            "uid",
-            "name_contains",
-            "limit"
-          ],
+          "required": [],
           "additionalProperties": false,
           "properties": {
             "uid": {
@@ -837,6 +833,62 @@
       "executor": {
         "kind": "native_payload",
         "path": "payloads/inspect_sockets"
+      },
+      "workstation": {
+        "fixed_args": {
+          "target_python": "/usr/bin/python3",
+          "operator_policy": {
+            "ports": [
+              "*"
+            ]
+          }
+        },
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "protocol": {
+              "type": "string",
+              "enum": [
+                "tcp",
+                "udp"
+              ],
+              "maxLength": 8
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "all",
+                "listening",
+                "established"
+              ],
+              "maxLength": 16
+            },
+            "address": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "local_port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 16
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        },
+        "input_map": {
+          "protocol": "protocol",
+          "state": "state",
+          "address": "address",
+          "local_port": "local_port",
+          "limit": "limit"
+        }
       }
     },
     "inspect_systemd_unit_config": {
@@ -1291,6 +1343,81 @@
       "executor": {
         "kind": "native_payload",
         "path": "payloads/observe_network"
+      },
+      "workstation": {
+        "fixed_args": {
+          "target_python": "/usr/bin/python3",
+          "operator_policy": {
+            "interfaces": [
+              "*"
+            ]
+          }
+        },
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "aspect": {
+              "type": "string",
+              "enum": [
+                "links",
+                "addresses",
+                "neighbors",
+                "stats"
+              ]
+            },
+            "interface": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 15
+            },
+            "family": {
+              "type": "string",
+              "enum": [
+                "inet",
+                "inet6"
+              ]
+            },
+            "scope": {
+              "type": "string",
+              "enum": [
+                "host",
+                "link",
+                "global"
+              ]
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 16
+            }
+          },
+          "required": [
+            "aspect"
+          ],
+          "additionalProperties": false,
+          "if": {
+            "properties": {
+              "aspect": {
+                "const": "stats"
+              }
+            },
+            "required": [
+              "aspect"
+            ]
+          },
+          "then": {
+            "required": [
+              "interface"
+            ]
+          }
+        },
+        "input_map": {
+          "aspect": "aspect",
+          "interface": "interface",
+          "family": "family",
+          "scope": "scope",
+          "limit": "limit"
+        }
       }
     },
     "observe_network_device": {
@@ -1357,6 +1484,52 @@
       "executor": {
         "kind": "native_payload",
         "path": "payloads/observe_network_routes"
+      },
+      "workstation": {
+        "fixed_args": {
+          "target_python": "/usr/bin/python3",
+          "operator_policy": {
+            "interfaces": [
+              "*"
+            ]
+          }
+        },
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "family": {
+              "type": "string",
+              "enum": [
+                "inet",
+                "inet6"
+              ],
+              "maxLength": 256
+            },
+            "table": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            },
+            "destination": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 16
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        },
+        "input_map": {
+          "family": "family",
+          "table": "table",
+          "destination": "destination",
+          "limit": "limit"
+        }
       }
     },
     "observe_network_rules": {
@@ -1880,6 +2053,32 @@
       "executor": {
         "kind": "native_payload",
         "path": "payloads/observe_systemd_unit"
+      },
+      "workstation": {
+        "fixed_args": {
+          "target_python": "/usr/bin/python3",
+          "manager_scope": "system",
+          "allowed_units": [
+            "*"
+          ]
+        },
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "unit": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          "required": [
+            "unit"
+          ],
+          "additionalProperties": false
+        },
+        "input_map": {
+          "unit": "unit"
+        }
       }
     },
     "observe_systemd_unit_dependencies": {
