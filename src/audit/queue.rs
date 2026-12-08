@@ -24,15 +24,7 @@ pub(super) struct Delivery {
 
 impl Delivery {
     pub(super) fn lost(&self) {
-        let mut current = self.dropped.load(Ordering::Relaxed);
-        while let Err(next) = self.dropped.compare_exchange_weak(
-            current,
-            current.saturating_add(1),
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-        ) {
-            current = next;
-        }
+        self.dropped.fetch_add(1, Ordering::Relaxed);
     }
 }
 

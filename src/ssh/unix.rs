@@ -1186,13 +1186,24 @@ fn ssh_master(
         .map_or(0, |elapsed| {
             u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
         });
+    let control_path = socket.and_then(|path| {
+        let file = path.file_name()?.to_str()?;
+        match path
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(std::ffi::OsStr::to_str)
+        {
+            Some(dir) => Some(format!("{dir}/{file}")),
+            None => Some(file.to_owned()),
+        }
+    });
     audit::emit(&serde_json::json!({
         "event": "ssh_master",
         "role": role,
         "target": (role != IdentityRole::Controller).then_some(target),
         "pid": pid,
         "started_ms": started_ms,
-        "control_path": socket.and_then(Path::file_name).and_then(std::ffi::OsStr::to_str),
+        "control_path": control_path,
         "launch_call_id": launcher.map(audit::Id::as_str),
     }));
 }

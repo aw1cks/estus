@@ -80,8 +80,12 @@ pub(crate) fn start() -> io::Result<Writer> {
 /// so an unusable sink is a startup error; writing stays on the writer thread.
 pub(crate) fn configure(settings: &AuditSettings) -> Result<(), ConfigError> {
     let mut added = Vec::new();
+    let mut world_accessible_file = false;
     if let Some(path) = settings.file() {
-        added.push(Sink::file(path).map_err(|reason| ConfigError::new("audit.file", reason))?);
+        let (sink, world_accessible) =
+            Sink::file(path).map_err(|reason| ConfigError::new("audit.file", reason))?;
+        added.push(sink);
+        world_accessible_file = world_accessible;
     }
     if settings.journald() {
         #[cfg(target_os = "linux")]
@@ -92,16 +96,22 @@ pub(crate) fn configure(settings: &AuditSettings) -> Result<(), ConfigError> {
             "is supported only on Linux",
         ));
     }
-    if added.is_empty() {
-        return Ok(());
-    }
-    if let Some(diagnostics) = DIAGNOSTICS.get() {
+    if !added.is_empty()
+        && let Some(diagnostics) = DIAGNOSTICS.get()
+    {
         diagnostics
             .sinks
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .append(&mut added);
         let _ = diagnostics.sender.try_send(Message::Wake);
+    }
+    if world_accessible_file {
+        emit(&serde_json::json!({
+            "event": "config_warning",
+            "field": "audit.file",
+            "message": "existing audit file is world-accessible",
+        }));
     }
     Ok(())
 }

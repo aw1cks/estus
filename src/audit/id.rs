@@ -64,9 +64,19 @@ impl Id {
         *PROCESS
     }
 
-    /// Accepts exactly the text this type produces; used to read a span field back.
+    /// Accepts exactly the lowercase hyphenated v4 UUID text this type produces;
+    /// used to read a span field back while preserving the JSON-safe invariant.
     pub(super) fn from_text(text: &str) -> Option<Self> {
         let bytes: [u8; LEN] = text.as_bytes().try_into().ok()?;
+        let hyphens =
+            bytes[8] == b'-' && bytes[13] == b'-' && bytes[18] == b'-' && bytes[23] == b'-';
+        let hex = bytes.iter().enumerate().all(|(index, &byte)| {
+            matches!(index, 8 | 13 | 18 | 23) || matches!(byte, b'0'..=b'9' | b'a'..=b'f')
+        });
+        if !hyphens || !hex || bytes[14] != b'4' || !matches!(bytes[19], b'8' | b'9' | b'a' | b'b')
+        {
+            return None;
+        }
         Some(Self(bytes))
     }
 
@@ -110,10 +120,19 @@ mod tests {
     }
 
     #[test]
-    fn from_text_requires_the_exact_length() {
+    fn from_text_validates_lowercase_v4_uuid_grammar() {
         let id = Id::call();
         assert_eq!(Id::from_text(id.as_str()), Some(id));
         assert_eq!(Id::from_text(&id.as_str()[1..]), None);
         assert_eq!(Id::from_text(""), None);
+        // Wrong version / variant / uppercase / JSON injection of length 36 are rejected.
+        assert_eq!(Id::from_text(&id.as_str().to_ascii_uppercase()), None);
+        assert_eq!(Id::from_text("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), None);
+        assert_eq!(
+            Id::from_text("bad\"}\n{\"forged\":true,\"padding\":\"1234"),
+            None
+        );
+        assert_eq!(Id::from_text("ffffffff-ffff-3fff-bfff-ffffffffffff"), None);
+        assert_eq!(Id::from_text("ffffffff-ffff-4fff-0fff-ffffffffffff"), None);
     }
 }
