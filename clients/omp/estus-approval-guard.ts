@@ -1,0 +1,612 @@
+/**
+ * Estus approval guard for OMP (oh-my-pi).
+ *
+ * PURPOSE
+ *   Estus gates risky tool calls behind a confirmation prompt whenever the
+ *   effective policy sets `require_confirmation_above` or
+ *   `require_confirmation_for_probes` (per profile, strictest wins). By default
+ *   Estus asks through MCP elicitation. When the server runs
+ *   with `estus --confirm-mode=external`, Estus does NOT prompt: it trusts the
+ *   client to have confirmed. This extension is that client-side gate: it
+ *   intercepts every Estus tool call in OMP, asks `estus auth can-i --json`
+ *   whether the call needs confirmation, and shows OMP's native approval
+ *   dialog (title, Ctrl+O for full details) before the call is dispatched.
+ *
+ * THREAT MODEL
+ *   `--confirm-mode=external` relies on this extension being loaded in EVERY
+ *   OMP session that uses that server entry. Without it, calls that policy
+ *   marks as needing confirmation run unconfirmed. The flag is a CLI argument
+ *   of the server launch (not an estus.toml key) precisely so other clients
+ *   that share the same config keep their elicitation prompts.
+ *   - `tool_call` handlers run before OMP's own approval resolver, so the guard
+ *     enforces under `--yolo` / `--auto-approve` and in headless subagents.
+ *   - Fail closed: a failed policy lookup (spawn error, timeout, exit code other
+ *     than 0/1, empty or malformed JSON) never auto-approves. With a UI the user
+ *     is asked anyway, with a warning; without a UI the call is blocked.
+ *   - Only `"once"` from the dialog counts as approval. The guard never offers
+ *     `session` or `grants`, so one approval covers exactly one call.
+ *   - Calls the policy denies are not prompted for; Estus itself rejects them.
+ *   - Tools without a string `host` argument (local control tools such as
+ *     observe_targets or inspect_output, and controller tools) are not gated.
+ *   - One extension instance guards ONE server entry (prefix match on the
+ *     sanitized server name). A server named `estus` also prefix-matches tools
+ *     of a server named `estus-dev`; those resolve to an unknown tool in the
+ *     can-i lookup, which reports them as not allowed, so they pass through
+ *     unprompted. Use distinct server names, or one extension copy per entry.
+ *   - Prompt text is derived from model-controlled arguments; control and
+ *     bidi characters are escaped and continuation lines are indented so a
+ *     value cannot forge extra `Key: value` lines.
+ *
+ * CONFIGURATION (each: environment > value baked in at build time > default)
+ *   ESTUS_OMP_BIN     estus executable             default `estus` on PATH
+ *   ESTUS_OMP_CONFIG  estus.toml passed as --config
+ *                     default $XDG_CONFIG_HOME/estus/estus.toml,
+ *                     else ~/.config/estus/estus.toml
+ *   ESTUS_OMP_SERVER  MCP server name in OMP     default `estus`
+ *   OMP names MCP tools `mcp__<sanitized_server>_<tool>`; the sanitized name is
+ *   lowercase with every character outside [a-z0-9_] replaced by `_`, repeated
+ *   `_` collapsed and edge `_` trimmed (`estus-dev` -> `mcp__estus_dev_`).
+ *   The three BAKED_* constants below are placeholders that a Nix build
+ *   substitutes; a value that still looks like an `@name@` token is "not baked".
+ *
+ * INSTALL
+ *   Copy or symlink this file to `<agentDir>/extensions/estus-approval-guard.ts`
+ *   (default agentDir `~/.omp/agent`; with PI_CONFIG_DIR=.config/omp it is
+ *   `~/.config/omp/agent`), or list its path under `extensions:` in
+ *   `<agentDir>/config.yml`. Then launch the server with
+ *   `estus --config <cfg> --confirm-mode=external` in the OMP MCP entry.
+ *   No dependencies: the only import is a type-only one, erased at load.
+ */
+import { type ChildProcess, spawn } from "node:child_process";
+import { Buffer } from "node:buffer";
+import { statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+
+const BAKED_ESTUS_BIN = "@estusBin@";
+const BAKED_ESTUS_CONFIG = "@estusConfig@";
+const BAKED_SERVER_NAME = "@serverName@";
+
+// ---------------------------------------------------------------------------
+// Minimal local views of the OMP extension API (the real types are the
+// contract; these cover only what the guard touches).
+// ---------------------------------------------------------------------------
+
+export interface ToolCallEvent {
+  toolName: string;
+  input: Record<string, unknown>;
+  toolCallId?: string;
+}
+
+export interface ApprovalPrompt {
+  /** Newline-joined lines; the first line is the dialog title. */
+  compact: string;
+  /** Shown on Ctrl+O; its first line is also the title. */
+  full?: string;
+}
+
+export interface GuardContext {
+  hasUI: boolean;
+  agent?: { kind: "main" | "sub" };
+  ui?: {
+    approve?: (prompt: ApprovalPrompt, options?: unknown) => Promise<unknown>;
+    confirm?: (title: string, message: string, options?: unknown) => Promise<boolean>;
+  };
+}
+
+export type ToolCallResult = { block: true; reason: string } | undefined;
+
+// ---------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------
+
+export interface Settings {
+  bin: string;
+  config: string;
+  server: string;
+}
+
+/** True for a placeholder that was not substituted at build time. */
+function isUnbaked(value: string): boolean {
+  // Pattern, not equality with the literal token: substitution rewrites every
+  // occurrence of the token, including one used in a comparison.
+  return value === "" || /^@[A-Za-z][A-Za-z0-9]*@$/.test(value);
+}
+
+export function resolveSettings(
+  env: Record<string, string | undefined>,
+  baked: { bin: string; config: string; server: string },
+  home: string = homedir(),
+): Settings {
+  const pick = (override: string | undefined, bakedValue: string, fallback: () => string) =>
+    override || (isUnbaked(bakedValue) ? fallback() : bakedValue);
+  return {
+    bin: pick(env.ESTUS_OMP_BIN, baked.bin, () => "estus"),
+    config: pick(env.ESTUS_OMP_CONFIG, baked.config, () =>
+      join(env.XDG_CONFIG_HOME || join(home, ".config"), "estus", "estus.toml"),
+    ),
+    server: pick(env.ESTUS_OMP_SERVER, baked.server, () => "estus"),
+  };
+}
+
+/** OMP's MCP tool-name prefix for a server name, e.g. `mcp__estus_dev_`. */
+export function toolPrefix(server: string): string {
+  const sanitized = server
+    .toLowerCase()
+    .replace(/[^a-z0-9_]/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  return `mcp__${sanitized}_`;
+}
+
+// ---------------------------------------------------------------------------
+// can-i lookup
+// ---------------------------------------------------------------------------
+
+export interface PolicyMatch {
+  source: string;
+  profile?: string;
+  reason?: string;
+}
+
+export interface Decision {
+  allowed: boolean;
+  requiresConfirmation: boolean;
+  tier: string | null;
+  confirmationSource: string | null;
+  resolvedSshHostname: string | null;
+  matched: PolicyMatch[];
+  reason: string | null;
+}
+
+/** Raw outcome of one `estus auth can-i --json` run. */
+export interface CanIResult {
+  exitCode: number | null;
+  stdout: string;
+  stderr?: string;
+  signal?: string | null;
+}
+
+const CAN_I_TIMEOUT_MS = 10_000;
+const CAN_I_MAX_BYTES = 256 * 1024;
+
+/** Run `estus auth can-i` with argv (no shell), bounded time and output. */
+export function spawnCanI(
+  settings: Pick<Settings, "bin" | "config">,
+  tool: string,
+  host: string,
+  limits: { timeoutMs?: number; maxBytes?: number } = {},
+): Promise<CanIResult> {
+  const timeoutMs = limits.timeoutMs ?? CAN_I_TIMEOUT_MS;
+  const maxBytes = limits.maxBytes ?? CAN_I_MAX_BYTES;
+  const { promise, resolve, reject } = Promise.withResolvers<CanIResult>();
+  // `--` keeps a model-supplied host such as `--help` from being parsed as a flag.
+  const argv = ["--config", settings.config, "auth", "can-i", "--json", "--", tool, host];
+  let child: ChildProcess;
+  try {
+    child = spawn(settings.bin, argv, { stdio: ["ignore", "pipe", "pipe"], shell: false, windowsHide: true });
+  } catch (error) {
+    reject(error);
+    return promise;
+  }
+  // A promise settles once; later resolve/reject calls are no-ops.
+  const abort = (error: Error) => {
+    reject(error);
+    child.kill("SIGKILL");
+  };
+  const timer = setTimeout(() => abort(new Error(`timed out after ${timeoutMs} ms`)), timeoutMs);
+  const out: Buffer[] = [];
+  const err: Buffer[] = [];
+  let outBytes = 0;
+  let errBytes = 0;
+  child.stdout?.on("data", (chunk: Buffer) => {
+    outBytes += chunk.length;
+    if (outBytes > maxBytes) abort(new Error(`output exceeded ${maxBytes} bytes`));
+    else out.push(chunk);
+  });
+  child.stderr?.on("data", (chunk: Buffer) => {
+    if (errBytes < 4096) err.push(chunk);
+    errBytes += chunk.length;
+  });
+  child.on("error", reject);
+  child.on("close", (exitCode, signal) =>
+    resolve({
+      exitCode,
+      signal,
+      stdout: Buffer.concat(out).toString("utf8"),
+      stderr: Buffer.concat(err).toString("utf8").slice(0, 4096),
+    }),
+  );
+  return promise.finally(() => clearTimeout(timer));
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function stringOrNull(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
+}
+
+/** Validate a can-i run. Throws with a human-readable reason on any failure. */
+export function parseCanI(result: CanIResult): Decision {
+  if (result.exitCode === null) {
+    throw new Error(result.signal ? `estus was terminated by ${result.signal}` : "estus did not exit normally");
+  }
+  if (result.exitCode !== 0 && result.exitCode !== 1) {
+    const detail = (result.stderr ?? "").trim().split("\n")[0]?.slice(0, 200);
+    throw new Error(`estus exited with code ${result.exitCode}${detail ? `: ${detail}` : ""}`);
+  }
+  if (result.stdout.trim() === "") throw new Error("estus printed no output");
+  let json: unknown;
+  try {
+    json = JSON.parse(result.stdout);
+  } catch {
+    throw new Error("estus printed invalid JSON");
+  }
+  if (!isRecord(json)) throw new Error("estus output is not a JSON object");
+  if (typeof json.allowed !== "boolean") throw new Error('estus output lacks boolean "allowed"');
+  if (typeof json.requires_confirmation !== "boolean") {
+    throw new Error('estus output lacks boolean "requires_confirmation"');
+  }
+  if (json.allowed !== (result.exitCode === 0)) {
+    throw new Error(`estus exit code ${result.exitCode} contradicts "allowed": ${json.allowed}`);
+  }
+  const matched: PolicyMatch[] = [];
+  if (Array.isArray(json.matched)) {
+    for (const item of json.matched) {
+      if (!isRecord(item) || typeof item.source !== "string") continue;
+      matched.push({
+        source: item.source,
+        profile: typeof item.profile === "string" ? item.profile : undefined,
+        reason: typeof item.reason === "string" ? item.reason : undefined,
+      });
+    }
+  }
+  return {
+    allowed: json.allowed,
+    requiresConfirmation: json.requires_confirmation,
+    tier: stringOrNull(json.tier),
+    confirmationSource: stringOrNull(json.confirmation_source),
+    resolvedSshHostname: stringOrNull(json.resolved_ssh_hostname),
+    matched,
+    reason: stringOrNull(json.reason),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Prompt formatting
+// ---------------------------------------------------------------------------
+
+const COMPACT_COMMAND_MAX = 400;
+const COMPACT_VALUE_MAX = 200;
+const COMPACT_CONTENT_LINES = 6;
+
+export interface FormattedPrompt {
+  title: string;
+  /** Title plus truncated detail lines (for `ApprovalPrompt.compact`). */
+  compact: string;
+  /** Title plus untruncated detail lines (for `ApprovalPrompt.full`). */
+  full: string;
+  /** Untruncated detail lines without the title (for the `confirm` fallback). */
+  body: string;
+}
+
+/** Make a value safe to show: no terminal control or bidi characters. */
+function escapeControl(text: string): string {
+  return text.replace(
+    // C0 controls except \n and \t, DEL, C1 controls, bidi embeddings/isolates.
+    /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g,
+    (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+}
+
+function oneLine(text: string): string {
+  return escapeControl(text).replace(/\n/g, "\\n").replace(/\t/g, " ");
+}
+
+function truncate(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max)}… (+${text.length - max} chars)` : text;
+}
+
+/** `Key: value`; continuation lines are indented so they cannot pose as keys. */
+function entry(key: string, value: string): string {
+  return `${oneLine(key)}: ${escapeControl(value).replace(/\n/g, "\n  ")}`;
+}
+
+function shellQuote(arg: string): string {
+  if (arg === "") return "''";
+  return /^[A-Za-z0-9_@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`;
+}
+
+function scalar(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (value === null || typeof value === "number" || typeof value === "boolean") return String(value);
+  try {
+    return JSON.stringify(value) ?? String(value);
+  } catch {
+    return String(value);
+  }
+}
+
+function* flatten(key: string, value: unknown): Generator<[string, string]> {
+  if (isRecord(value)) {
+    const entries = Object.entries(value);
+    if (entries.length === 0) yield [key, "{}"];
+    for (const [child, inner] of entries) yield* flatten(`${key}.${child}`, inner);
+  } else {
+    yield [key, scalar(value)];
+  }
+}
+
+function contentPreview(content: string, compact: boolean): string {
+  if (!compact) return content;
+  const lines = content.split("\n");
+  const shown = lines.slice(0, COMPACT_CONTENT_LINES).map((line) => truncate(line, COMPACT_VALUE_MAX));
+  if (lines.length <= COMPACT_CONTENT_LINES) return shown.join("\n");
+  const hiddenBytes =
+    Buffer.byteLength(content, "utf8") -
+    Buffer.byteLength(lines.slice(0, COMPACT_CONTENT_LINES).join("\n"), "utf8");
+  return `${shown.join("\n")}\n… (+${lines.length - COMPACT_CONTENT_LINES} lines, ${hiddenBytes} bytes)`;
+}
+
+/** Dialog title: `Estus <tool> (<tier>) → <host> [<label>] (ssh: <resolved>)`. */
+export function formatTitle(tool: string, host: string, decision?: Decision): string {
+  const tier = decision?.tier ?? "?";
+  const groups: string[] = [];
+  const profiles: string[] = [];
+  for (const match of decision?.matched ?? []) {
+    const group = /^group "(.*)"$/.exec(match.source);
+    if (group?.[1]) groups.push(group[1]);
+    if (match.profile) profiles.push(match.profile);
+  }
+  const label = [...new Set(groups.length > 0 ? groups : profiles)].join(", ");
+  const resolved = decision?.resolvedSshHostname;
+  return oneLine(
+    `Estus ${tool} (${tier}) → ${host}${label ? ` [${label}]` : ""}` +
+      (resolved && resolved !== host ? ` (ssh: ${resolved})` : ""),
+  );
+}
+
+function detailLines(
+  tool: string,
+  input: Record<string, unknown>,
+  decision: Decision | undefined,
+  compact: boolean,
+  warning: string | undefined,
+): string[] {
+  const lines: string[] = [];
+  const used = new Set<string>();
+  const str = (key: string): string | undefined => {
+    const value = input[key];
+    return typeof value === "string" ? value : undefined;
+  };
+  const take = (key: string): string | undefined => {
+    const value = str(key);
+    if (value !== undefined) used.add(key);
+    return value;
+  };
+  const limit = (text: string, max: number) => (compact ? truncate(text, max) : text);
+
+  if (warning) lines.push(entry("Warning", warning));
+
+  const host = take("host");
+  if (host !== undefined) {
+    const resolved = decision?.resolvedSshHostname;
+    lines.push(entry("Host", resolved && resolved !== host ? `${host} (ssh: ${resolved})` : host));
+  }
+  if (decision?.confirmationSource) lines.push(entry("Policy", decision.confirmationSource));
+  lines.push(entry("Tool", `${tool} (${decision?.tier ?? "?"})`));
+
+  if (tool === "exec_sudo") {
+    used.add("user");
+    lines.push(entry("Run as", `${str("user") || "root"} (sudo -n)`));
+  }
+  const shell = take("shell");
+  if (shell !== undefined) lines.push(entry("Shell", shell));
+  const cwd = take("cwd");
+  if (cwd !== undefined) lines.push(entry("Cwd", limit(cwd, COMPACT_VALUE_MAX)));
+  const command = take("command");
+  if (command !== undefined) lines.push(entry("Command", limit(command, COMPACT_COMMAND_MAX)));
+  const argv = input.argv;
+  if (Array.isArray(argv) && argv.every((arg) => typeof arg === "string")) {
+    used.add("argv");
+    lines.push(entry("Argv", limit(argv.map(shellQuote).join(" "), COMPACT_COMMAND_MAX)));
+  }
+
+  const overwrite = input.overwrite === true ? " (overwrite)" : "";
+  if (typeof input.overwrite === "boolean") used.add("overwrite");
+  const encoding = str("encoding");
+  if (encoding !== undefined) used.add("encoding");
+  const encodingSuffix = encoding && encoding !== "utf8" ? ` (encoding: ${encoding})` : "";
+
+  const source = str("source");
+  const destination = str("destination");
+  const path = take("path");
+  if (source !== undefined && destination !== undefined) {
+    used.add("source");
+    used.add("destination");
+    lines.push(
+      entry(
+        "Move",
+        `${limit(source, COMPACT_VALUE_MAX)} -> ${limit(destination, COMPACT_VALUE_MAX)}${overwrite}`,
+      ),
+    );
+  }
+  if (path !== undefined) {
+    lines.push(entry("Path", `${limit(path, COMPACT_VALUE_MAX)}${overwrite}${encodingSuffix}`));
+  }
+  const content = take("content");
+  if (content !== undefined) lines.push(entry("Content", contentPreview(content, compact)));
+
+  const stdin = input.stdin;
+  if (stdin !== undefined && stdin !== null) {
+    used.add("stdin");
+    if (typeof stdin === "string") lines.push(entry("Stdin", `${Buffer.byteLength(stdin, "utf8")} bytes`));
+  } else if (stdin === null) {
+    used.add("stdin");
+  }
+  if (typeof input.timeout_secs === "number") {
+    used.add("timeout_secs");
+    lines.push(entry("Timeout", `${input.timeout_secs}s`));
+  }
+  if (typeof input.retain_output === "boolean") {
+    used.add("retain_output");
+    if (input.retain_output) lines.push(entry("Retain output", "yes"));
+  }
+
+  for (const [key, value] of Object.entries(input)) {
+    if (used.has(key)) continue;
+    for (const [flatKey, flatValue] of flatten(key, value)) {
+      lines.push(entry(flatKey, limit(flatValue, COMPACT_VALUE_MAX)));
+    }
+  }
+  return lines;
+}
+
+/**
+ * Build the approval prompt for an Estus call. `decision` is undefined when the
+ * policy lookup failed; `warning` then carries the reason and is shown first.
+ */
+export function formatPrompt(
+  tool: string,
+  input: Record<string, unknown>,
+  decision?: Decision,
+  warning?: string,
+): FormattedPrompt {
+  const host = typeof input.host === "string" ? input.host : "?";
+  const title = formatTitle(tool, host, decision);
+  const compact = [title, ...detailLines(tool, input, decision, true, warning)].join("\n");
+  const body = detailLines(tool, input, decision, false, warning).join("\n");
+  return { title, compact, full: `${title}\n${body}`, body };
+}
+
+// ---------------------------------------------------------------------------
+// Guard
+// ---------------------------------------------------------------------------
+
+export interface GuardDeps {
+  /** Sanitized-name source: the MCP server name as configured in OMP. */
+  serverName: string;
+  runCanI: (tool: string, host: string) => Promise<CanIResult>;
+  /** Config file identity for cache invalidation; undefined when unreadable. */
+  statConfig: () => { mtimeMs: number; size: number } | undefined;
+}
+
+function block(reason: string): ToolCallResult {
+  return { block: true, reason };
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+export type ToolCallGuard = (event: ToolCallEvent, ctx: GuardContext) => Promise<ToolCallResult>;
+
+export function createGuard(deps: GuardDeps): ToolCallGuard {
+  const prefix = toolPrefix(deps.serverName);
+  const cache = new Map<string, Decision>();
+  const inflight = new Map<string, Promise<Decision>>();
+  let cacheStamp: string | undefined;
+
+  const lookup = (tool: string, host: string): Promise<Decision> => {
+    const stat = deps.statConfig();
+    const stamp = stat ? `${stat.mtimeMs}:${stat.size}` : undefined;
+    if (stamp !== cacheStamp) {
+      cache.clear();
+      cacheStamp = stamp;
+    }
+    const key = `${stamp ?? "unstat"}\0${host}\0${tool}`;
+    if (stamp) {
+      const hit = cache.get(key);
+      if (hit) return Promise.resolve(hit);
+    }
+    const pending = inflight.get(key);
+    if (pending) return pending;
+    const run = deps
+      .runCanI(tool, host)
+      .then(parseCanI)
+      .then((decision) => {
+        if (stamp && stamp === cacheStamp) cache.set(key, decision);
+        return decision;
+      })
+      .finally(() => inflight.delete(key));
+    inflight.set(key, run);
+    return run;
+  };
+
+  return async (event, ctx) => {
+    if (typeof event.toolName !== "string" || !event.toolName.startsWith(prefix)) return undefined;
+    const tool = event.toolName.slice(prefix.length);
+    const input = isRecord(event.input) ? event.input : {};
+    const host = input.host;
+    if (!tool || typeof host !== "string" || host === "") return undefined;
+
+    let decision: Decision | undefined;
+    let failure: string | undefined;
+    try {
+      decision = await lookup(tool, host);
+    } catch (error) {
+      failure = messageOf(error);
+    }
+    if (decision && (!decision.allowed || !decision.requiresConfirmation)) return undefined;
+
+    const where = `${tool} on ${host}`;
+    if (!ctx.hasUI) {
+      return block(
+        decision
+          ? `Estus ${where} requires confirmation (${decision.confirmationSource ?? "policy"}), ` +
+              "but no interactive UI is available to confirm it."
+          : `Estus policy lookup failed for ${where} (${failure}); confirmation cannot be ruled out ` +
+              "and no interactive UI is available to confirm it.",
+      );
+    }
+
+    const prompt = formatPrompt(
+      tool,
+      input,
+      decision,
+      failure === undefined ? undefined : `Estus policy lookup failed (${failure}); confirm manually.`,
+    );
+    let approved = false;
+    try {
+      if (typeof ctx.ui?.approve === "function") {
+        // Only "once" approves; never offer `session` or `grants`.
+        approved = (await ctx.ui.approve({ compact: prompt.compact, full: prompt.full })) === "once";
+      } else if (typeof ctx.ui?.confirm === "function") {
+        approved = (await ctx.ui.confirm(prompt.title, prompt.body)) === true;
+      } else {
+        return block(`Estus ${where} needs confirmation, but this OMP build offers no approval dialog.`);
+      }
+    } catch (error) {
+      return block(`Estus ${where}: approval dialog failed (${messageOf(error)}).`);
+    }
+    return approved ? undefined : block(`Estus ${where} denied by user.`);
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Extension entry point
+// ---------------------------------------------------------------------------
+
+export default function estusApprovalGuard(pi: ExtensionAPI): void {
+  const settings = resolveSettings(process.env, {
+    bin: BAKED_ESTUS_BIN,
+    config: BAKED_ESTUS_CONFIG,
+    server: BAKED_SERVER_NAME,
+  });
+  const guard = createGuard({
+    serverName: settings.server,
+    runCanI: (tool, host) => spawnCanI(settings, tool, host),
+    statConfig: () => {
+      try {
+        const { mtimeMs, size } = statSync(settings.config);
+        return { mtimeMs, size };
+      } catch {
+        return undefined;
+      }
+    },
+  });
+  pi.on("tool_call", (event, ctx) => guard(event as ToolCallEvent, ctx as unknown as GuardContext));
+}
