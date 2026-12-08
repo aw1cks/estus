@@ -154,6 +154,8 @@ fn common_valid(stdin: Option<&str>, timeout: Option<u64>, limit: u64) -> bool {
     stdin.is_none_or(|text| text.len() as u64 <= limit) && timeout != Some(0)
 }
 
+const CALL_ID_SAMPLE: &str = "ESTUS_CALL_ID=00000000-0000-4000-8000-000000000000";
+
 fn exercise(fixture: Fixture) -> Option<()> {
     let mut remaining = MAX_EXPANDED_BYTES;
     match fixture {
@@ -190,7 +192,8 @@ fn exercise(fixture: Fixture) -> Option<()> {
                 Shell::Sh => "/bin/sh",
                 Shell::Bash => "bash",
             };
-            let expected_bytes = encoded([program, "-c", expected_script.as_str()]).len();
+            let expected_bytes =
+                encoded(["env", CALL_ID_SAMPLE, program, "-c", expected_script.as_str()]).len();
             check_accounting(
                 Invocation::Shell {
                     command: &request.command,
@@ -228,8 +231,11 @@ fn exercise(fixture: Fixture) -> Option<()> {
             // The raw join is fixed syntax, not an escaped argument. All caller
             // values use the real encoder, independently of production counting.
             let mut expected = match request.cwd.as_deref() {
-                Some(cwd) => format!("{} && command --", encoded(["cd", "--", cwd])),
-                None => encoded(["command", "--"]),
+                Some(cwd) => format!(
+                    "{} && {CALL_ID_SAMPLE} command --",
+                    encoded(["cd", "--", cwd])
+                ),
+                None => encoded([CALL_ID_SAMPLE, "command", "--"]),
             };
             if !request.argv.is_empty() {
                 expected.push(' ');
@@ -292,9 +298,18 @@ fn exercise(fixture: Fixture) -> Option<()> {
                 retain_output: false,
             };
             let expected_bytes = encoded(
-                ["sudo", "-n", "-k", "-u", request.user.as_str(), "--"]
-                    .into_iter()
-                    .chain(request.argv.iter().map(String::as_str)),
+                [
+                    "env",
+                    CALL_ID_SAMPLE,
+                    "sudo",
+                    "-n",
+                    "-k",
+                    "-u",
+                    request.user.as_str(),
+                    "--",
+                ]
+                .into_iter()
+                .chain(request.argv.iter().map(String::as_str)),
             )
             .len();
             check_accounting(

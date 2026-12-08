@@ -66,7 +66,7 @@ impl Id {
 
     /// Accepts exactly the lowercase hyphenated v4 UUID text this type produces;
     /// used to read a span field back while preserving the JSON-safe invariant.
-    pub(super) fn from_text(text: &str) -> Option<Self> {
+    pub(crate) fn from_text(text: &str) -> Option<Self> {
         let bytes: [u8; LEN] = text.as_bytes().try_into().ok()?;
         let hyphens =
             bytes[8] == b'-' && bytes[13] == b'-' && bytes[18] == b'-' && bytes[23] == b'-';

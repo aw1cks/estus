@@ -12,7 +12,7 @@ use crate::{
 
 mod admission;
 mod command_execution;
-mod confirmation;
+pub(crate) mod confirmation;
 mod file_execution;
 mod guidance;
 mod handlers;

@@ -317,6 +317,10 @@ pub(crate) fn sudo_arguments(user: &str) -> [&str; 5] {
     ["-n", "-k", "-u", user, "--"]
 }
 
+/// Wire length of `ESTUS_CALL_ID=<36-char-v4-uuid>` prepended by `exec.rs` to
+/// every remote command (always safe unquoted ASCII).
+pub const CALL_ID_ASSIGNMENT_LEN: usize = "ESTUS_CALL_ID=".len() + 36;
+
 fn argv_encoded_len<'a>(
     program: &str,
     arguments: impl IntoIterator<Item = &'a str>,
@@ -326,11 +330,16 @@ fn argv_encoded_len<'a>(
         let mut bytes = escaped_len("cd")?;
         append_argument(&mut bytes, escaped_len("--")?)?;
         append_argument(&mut bytes, escaped_len(cwd)?)?;
-        // The sole raw argument in the builder, including its internal space.
-        append_argument(&mut bytes, "&& command".len())?;
+        // Matches `exec.rs`: `&& ESTUS_CALL_ID=<uuid> command`.
+        append_argument(
+            &mut bytes,
+            "&& ".len() + CALL_ID_ASSIGNMENT_LEN + " command".len(),
+        )?;
         bytes
     } else {
-        escaped_len("command")?
+        let mut bytes = CALL_ID_ASSIGNMENT_LEN;
+        append_argument(&mut bytes, escaped_len("command")?)?;
+        bytes
     };
     append_argument(&mut bytes, escaped_len("--")?)?;
     append_argument(&mut bytes, escaped_len(program)?)?;
@@ -343,7 +352,9 @@ fn sudo_encoded_len<'a>(
     user: &'a str,
     arguments: impl IntoIterator<Item = &'a str>,
 ) -> Result<usize, ToolError> {
-    let mut bytes = escaped_len("sudo")?;
+    let mut bytes = escaped_len("env")?;
+    append_argument(&mut bytes, CALL_ID_ASSIGNMENT_LEN)?;
+    append_argument(&mut bytes, escaped_len("sudo")?)?;
     for argument in sudo_arguments(user).into_iter().chain(arguments) {
         append_argument(&mut bytes, escaped_len(argument)?)?;
     }
@@ -358,7 +369,9 @@ impl Invocation<'_> {
                 shell,
                 cwd,
             } => {
-                let mut bytes = escaped_len(shell.program())?;
+                let mut bytes = escaped_len("env")?;
+                append_argument(&mut bytes, CALL_ID_ASSIGNMENT_LEN)?;
+                append_argument(&mut bytes, escaped_len(shell.program())?)?;
                 append_argument(&mut bytes, escaped_len("-c")?)?;
                 let mut script = EscapedSize::default();
                 if let Some(cwd) = cwd {
@@ -425,11 +438,13 @@ mod bound_argv_tests {
     use super::*;
     use crate::reply::ErrorCode;
 
+    const CALL_ID_SAMPLE: &str = "ESTUS_CALL_ID=00000000-0000-4000-8000-000000000000";
+
     fn actual_encoding(program: &str, arguments: &[Cow<'_, str>], cwd: Option<&str>) -> String {
         let escape = |value: &str| shell_escape::unix::escape(Cow::Borrowed(value)).into_owned();
         let mut encoded = match cwd {
-            Some(cwd) => format!("cd -- {} && command --", escape(cwd)),
-            None => "command --".into(),
+            Some(cwd) => format!("cd -- {} && {CALL_ID_SAMPLE} command --", escape(cwd)),
+            None => format!("{CALL_ID_SAMPLE} command --"),
         };
         for argument in std::iter::once(program).chain(arguments.iter().map(Cow::as_ref)) {
             encoded.push(' ');
@@ -607,6 +622,8 @@ mod tests {
         }
     }
 
+    const CALL_ID_SAMPLE: &str = "ESTUS_CALL_ID=00000000-0000-4000-8000-000000000000";
+
     #[test]
     fn complete_size_includes_nested_cwd_interpreter_and_sudo_arguments() {
         for shell in [Shell::Sh, Shell::Bash] {
@@ -616,7 +633,13 @@ mod tests {
                 ("#'''!!!", Some("/'")),
             ] {
                 let script = shell_script(command, cwd);
-                let expected = actual_encoded_len([shell.program(), "-c", script.as_ref()]);
+                let expected = actual_encoded_len([
+                    "env",
+                    CALL_ID_SAMPLE,
+                    shell.program(),
+                    "-c",
+                    script.as_ref(),
+                ]);
                 let observed = Invocation::Shell {
                     command,
                     shell,
@@ -632,9 +655,18 @@ mod tests {
             .map(str::to_owned)
             .collect();
         let expected = actual_encoded_len(
-            ["sudo", "-n", "-k", "-u", "some-user", "--"]
-                .into_iter()
-                .chain(argv.iter().map(String::as_str)),
+            [
+                "env",
+                CALL_ID_SAMPLE,
+                "sudo",
+                "-n",
+                "-k",
+                "-u",
+                "some-user",
+                "--",
+            ]
+            .into_iter()
+            .chain(argv.iter().map(String::as_str)),
         );
         assert_eq!(
             Invocation::Sudo {
@@ -662,11 +694,17 @@ mod tests {
 
     #[test]
     fn full_command_boundaries_include_separators_and_empty_arguments() {
-        for (shell, overhead) in [(Shell::Sh, 11), (Shell::Bash, 8)] {
+        for (shell, overhead) in [(Shell::Sh, 66), (Shell::Bash, 63)] {
             let mut request = exec("x".repeat(MAX_COMMAND_BYTES - overhead));
             request.shell = shell;
             assert_eq!(
-                actual_encoded_len([shell.program(), "-c", request.command.as_str()]),
+                actual_encoded_len([
+                    "env",
+                    CALL_ID_SAMPLE,
+                    shell.program(),
+                    "-c",
+                    request.command.as_str(),
+                ]),
                 MAX_COMMAND_BYTES
             );
             request.validate(0).unwrap();
@@ -676,13 +714,22 @@ mod tests {
                 ErrorCode::InvalidArgument
             );
         }
-        let mut request = sudo(vec![String::new(); 21_837]);
-        request.argv[0] = "/bin/x".into();
+        let mut request = sudo(vec![String::new(); 21_818]);
+        request.argv[0] = "/bin/xxx".into();
         assert_eq!(
             actual_encoded_len(
-                ["sudo", "-n", "-k", "-u", "root", "--"]
-                    .into_iter()
-                    .chain(request.argv.iter().map(String::as_str)),
+                [
+                    "env",
+                    CALL_ID_SAMPLE,
+                    "sudo",
+                    "-n",
+                    "-k",
+                    "-u",
+                    "root",
+                    "--"
+                ]
+                .into_iter()
+                .chain(request.argv.iter().map(String::as_str)),
             ),
             MAX_COMMAND_BYTES
         );
@@ -724,8 +771,8 @@ mod tests {
 
     #[test]
     fn validates_command_utf8_byte_limit_and_nul() {
-        assert!(exec("é".repeat(32_761)).validate(0).is_ok());
-        for command in [String::new(), "echo\0bad".into(), "é".repeat(32_762)] {
+        assert!(exec("é".repeat(32_734)).validate(0).is_ok());
+        for command in [String::new(), "echo\0bad".into(), "é".repeat(32_735)] {
             assert_eq!(
                 exec(command).validate(0).unwrap_err().code(),
                 ErrorCode::InvalidArgument
@@ -751,7 +798,7 @@ mod tests {
         ] {
             assert!(sudo(argv).validate(0).is_err());
         }
-        let mut request = sudo(vec!["/bin/x".into(), "é".repeat(32_752)]);
+        let mut request = sudo(vec!["/bin/x".into(), "é".repeat(32_725)]);
         assert!(request.validate(0).is_ok());
         request.argv.push("a".into());
         assert!(request.validate(0).is_err());
@@ -788,8 +835,8 @@ mod tests {
         let escape =
             |argument: &str| shell_escape::unix::escape(Cow::Borrowed(argument)).into_owned();
         let prefix = match cwd {
-            Some(cwd) => format!("cd -- {} && command --", escape(cwd)),
-            None => "command --".into(),
+            Some(cwd) => format!("cd -- {} && {CALL_ID_SAMPLE} command --", escape(cwd)),
+            None => format!("{CALL_ID_SAMPLE} command --"),
         };
         argv.iter().fold(prefix, |mut encoded, argument| {
             encoded.push(' ');
@@ -853,7 +900,7 @@ mod tests {
         }
         // Empty arguments have no raw payload, but their quotes and separators count.
         let mut request = run(vec!["xx".into()]);
-        request.argv.resize_with(21_842, String::new);
+        request.argv.resize_with(21_825, String::new);
         assert_eq!(
             actual_run_encoding(&request.argv, None).len(),
             MAX_COMMAND_BYTES

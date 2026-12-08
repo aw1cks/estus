@@ -1203,7 +1203,7 @@ fn validate_identifier(name: &str, field: &'static str) -> Result<(), ConfigErro
     Ok(())
 }
 
-fn validate_host_pattern(pattern: &str, field: &'static str) -> Result<(), ConfigError> {
+pub(crate) fn validate_host_pattern(pattern: &str, field: &'static str) -> Result<(), ConfigError> {
     if pattern.is_empty()
         || pattern.len() > MAX_PATTERN_BYTES
         || pattern

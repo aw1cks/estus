@@ -102,7 +102,7 @@ impl Diagnostics {
 
 /// Append `process_id` (and `call_id`) to a serialized JSON object and end the
 /// line. `None` when the input is not an object or the line exceeds the bound.
-fn with_ids(record: &[u8], process_id: &str, call_id: Option<&str>) -> Option<Vec<u8>> {
+pub(crate) fn with_ids(record: &[u8], process_id: &str, call_id: Option<&str>) -> Option<Vec<u8>> {
     const PROCESS: &[u8] = br#","process_id":""#;
     const CALL: &[u8] = br#","call_id":""#;
     let body = record.strip_suffix(b"}")?;

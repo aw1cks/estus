@@ -143,8 +143,7 @@ struct Head<'a> {
 
 /// One native-protocol journal entry: the JSON line is `MESSAGE`; the ids,
 /// event, tool and host are also fields so `journalctl ESTUS_CALL_ID=...` works.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn journal_datagram(line: &[u8]) -> Vec<u8> {
+pub(crate) fn journal_datagram(line: &[u8]) -> Vec<u8> {
     let message = line.strip_suffix(b"\n").unwrap_or(line);
     let head: Head<'_> = serde_json::from_slice(message).unwrap_or_default();
     let mut datagram = Vec::with_capacity(message.len() + 256);

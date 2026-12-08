@@ -170,6 +170,11 @@ fn known(text: String, rows: usize, depth: usize, include: bool, variant: u8) {
     let binding = module_schema::compile_binding(&contract, &overlay).unwrap();
     assert_eq!(binding.prepare(&input).unwrap(), expected);
     emitted(&expected);
+    // A binding with no required caller inputs must accept an empty `{}` input
+    // object (matching the omitted-`inputs` envelope for catalog tools).
+    let empty_prepared = binding.prepare(&json!({})).unwrap();
+    assert_eq!(empty_prepared, json!({"locked": "operator-fixed"}));
+    emitted(&empty_prepared);
     // Backend argv/stdin/host are domain data: no transport denylist is applied
     // to output. Defaults, including nested active, must remain absent.
     match variant % 12 {
