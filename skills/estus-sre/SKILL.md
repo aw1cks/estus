@@ -11,6 +11,7 @@ description: Safe observation-first Linux triage, journal inspection, and change
 - **`preview_*`** (ask): pre-change dependency and plan checks (`preview_kernel_module_load`, `preview_systemd_service`, `preview_sysctl`, `preview_package`, `preview_apt`, `preview_dnf`). Run before the matching mutation.
 - **`change_*`** (ask): structured single-purpose mutations and `change_target_quarantine_clear`. Never automatically replayed.
 - **`exec_*`** (ask): generic command/argv/sudo execution (`exec_command`, `exec_argv`, `exec_sudo`). Escalate only when structured tools cannot express the operation.
+- **User confirmation**: a host's profiles may require the user to confirm calls above a tier (and, optionally, active probes); `estus://targets/{host}/policy` shows it under `confirmation`. The user is asked before the call runs. A `policy_denied` saying the user did not confirm, or that the client cannot ask, means no: do not retry, rephrase or switch tools to get around it; report what you wanted to do and why, and let the user decide. Keep calls that will be confirmed small and self-explanatory, since the user reads the command or content in the prompt.
 
 ## 2. Uncertainty, Quarantine & No Replay
 - Estus **never** retries or replays interrupted or timed-out operations, and channel closure never proves rollback.

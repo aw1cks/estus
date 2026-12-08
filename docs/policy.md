@@ -145,8 +145,10 @@ sudo policy still decide whether the login and command succeed. See the
 and [deployment](deployment.md).
 
 Top-level `disclose_sudo_policy` defaults to `false`. Set it to `true` to show
-explicit target sudo users and programs in the `estus://targets/{host}/policy`
-resource. It doesn't change what the agent may run.
+the sudo users and programs a call to the host would use in the
+`estus://targets/{host}/policy` resource: the target's explicit route, or else
+the grant of the profiles that match it. It doesn't change what the agent may
+run.
 
 ## Selection
 
@@ -362,34 +364,91 @@ its own. `auth explain` lists groups that matched only excluded names under
 
 ### User confirmation
 
-`require_confirmation_above` in a profile names a tier. Estus asks the user to
-confirm each call above that tier on a host the profile applies to, through
-the MCP client, before the call runs. When several profiles match, the lowest
-tier wins. Built-in profiles set none; a child profile inherits its parent's,
-and `"exec"` turns it off, since no tier is above `exec`.
+Two profile keys make Estus ask the user before a call runs on a host the
+profile applies to:
+
+| Key | Effect |
+| --- | --- |
+| `require_confirmation_above` | A tier. Calls above it need confirmation. `"exec"` turns it off, since no tier is above `exec`. |
+| `require_confirmation_for_probes` | `true` also confirms active probes (`inspect_icmp_probe`, `inspect_tcp_connect_probe`, `inspect_network_path_probe`, `inspect_dns_lookup`: catalog tools with the `probe` effect), which are `inspect` tier. |
+
+With `require_confirmation_above = "inspect"`, `observe_*` and the passive
+`inspect_*` reads (files, directories, processes, sockets, logs) run without a
+prompt; `preview_*`, `change_*` and `exec_*` (including `exec_sudo`) ask. Add
+`require_confirmation_for_probes = true` to ask for the probes as well. When
+several profiles match a host, the lowest threshold wins and any of them can
+turn on probe confirmation. Built-in profiles set neither; a child profile
+inherits both from its parent.
 
 ```toml
-[profiles.dev-confirm]
+default_profile = "prod"            # unmatched hosts: read-only
+
+[profiles.prod-confirm]             # dev's access, but every write or exec asks
 extends = "dev"
 require_confirmation_above = "inspect"
+require_confirmation_for_probes = true
+
+[[groups]]
+name = "dev"                        # no prompts
+match_hosts = ["dev-k8s[mw][0-9]*"]
+
+[[groups]]
+name = "prod"
+profile = "prod-confirm"
+match_hosts = ["prod-*", "*-ilo"]
 ```
 
-The prompt names the tool, the host and the call's arguments; a long string
-such as file content shows its first 200 bytes and its size. Estus sends it as
-an `elicitation/create` request to a client that declares the `elicitation`
-capability (`{}` or `{ "form": {} }`), or, on protocol `2026-07-28` and later,
-as an `input_required` result the client answers by retrying the call; that
-answer is valid once, for the same tool, host and arguments. The form has one
-`confirm` field, set to no by default, so submitting it untouched does not run
-the call. The call runs only if the user accepts with `confirm` set to yes. If
-the client does not support form elicitation, or the user declines, cancels or
-doesn't answer within `limits.max_timeout_secs`, the call fails with
-`policy_denied` and nothing runs. The operation's own deadline starts after the
-user confirms, so time spent reading the prompt doesn't shorten it. Each
-prompt's outcome is written to the audit log as a `confirmation` event.
-`estus auth explain` shows the threshold and `auth can-i` reports whether a
-call will prompt. A call that policy denies anyway, such as one above the
+`estus auth explain` shows the threshold and lists the permitted tools that
+would ask under `tools.requires_confirmation`. `estus auth can-i --json` reports
+`requires_confirmation` and `confirmation_source`, the matched profile that
+asks, alongside `allowed`, `tier`, `matched` and `resolved_ssh_hostname`. The
+`estus://targets/{host}/policy` resource has the same answer under
+`confirmation` (`above`, `probes`, their sources and the server's `mode`), with
+`capabilities`, `max_tier`, `sudo_mode` and `sudo_policy` resolved from the
+matched profiles. A call that policy denies anyway, such as one above the
 host's `max_tier`, is refused without a prompt.
+
+#### How Estus asks
+
+By default (`--confirm-mode=elicit`) Estus asks through the MCP client:
+
+- with an `elicitation/create` request, to a client that declared the
+  `elicitation` capability (`{}` or `{ "form": {} }`);
+- on protocol `2026-07-28` and later, with an `input_required` result the
+  client answers by retrying the call. That answer is valid once, for the
+  same tool, host and arguments.
+
+The prompt is Markdown: the tool, tier and host, the `ssh -G` hostname when
+there is one, the matched groups and profiles, the profile that asks, the
+account for `exec_sudo`, and the command, argv or file content in a fenced
+block. Content beyond 30 lines or 2 KiB is cut, with its total size shown;
+`stdin` shows only its size. The form has one `confirm` field, set to no by
+default, so submitting it untouched does not run the call.
+
+The call runs only if the user accepts with `confirm` set to yes. If the client
+does not support form elicitation (a headless subagent, for example), or the
+user declines, cancels or doesn't answer within `limits.max_timeout_secs`, the
+call fails with `policy_denied` and nothing runs. The operation's own deadline
+starts after the user confirms, so time spent reading the prompt doesn't
+shorten it. Each prompt's outcome is written to the audit log as a
+`confirmation` event.
+
+#### Client plugins: `--confirm-mode=external`
+
+`estus --confirm-mode=external` tells Estus that a client plugin has already
+asked, so it doesn't send `elicitation/create`; it records each such call as a
+`confirmation` event with outcome `external`. `auth can-i` and `auth explain`
+answer the same in either mode, which is how the plugin finds out what to ask
+about. [OMP's extension](clients.md#confirming-calls-in-omp) works this way.
+
+The mode is a command-line flag of the MCP server entry, not an `estus.toml`
+key or an environment variable, because one config file usually serves several
+clients: a key would stop the prompts in all of them. Use it only in the entry
+of a client that loads the plugin in every session, subagents included. Estus
+cannot tell whether the plugin ran: with the flag and without the plugin,
+calls that need confirmation run unconfirmed. On a workstation, where the
+client, its plugins and Estus run as your user, that is the same trust you
+already give the client.
 
 Confirmation is answered by the client, which may be set to accept on its
 own. It is not a substitute for `max_tier`, capabilities or selection.
