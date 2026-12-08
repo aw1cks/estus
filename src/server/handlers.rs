@@ -213,7 +213,7 @@ impl Estus {
 impl Estus {
     #[tool(
         name = "observe_targets",
-        description = "List configured logical targets with advisory descriptions, permitted operations and resolved policy limits. Connects to nothing, so permitted operations do not prove remote support.",
+        description = "List configured logical targets with advisory descriptions, permitted operations and resolved policy limits. In open mode the list is empty and any OpenSSH destination is accepted as host. Connects to nothing, so permitted operations do not prove remote support.",
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true),
         input_schema = schema_for_type::<Empty>(),
         output_schema = schema_for_type::<ToolReply<TargetDiscovery<'static>>>()
