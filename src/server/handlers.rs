@@ -72,7 +72,7 @@ fn diagnose_schema_error(
         .unwrap_or_else(|| ("arguments".to_owned(), "invalid_type"))
 }
 
-fn shape_error(
+pub(super) fn shape_error(
     route: Option<&super::registration::RouteSchema>,
     value: &serde_json::Value,
 ) -> ErrorData {
