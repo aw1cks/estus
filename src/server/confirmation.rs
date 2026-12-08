@@ -265,7 +265,7 @@ fn message(
 ) -> String {
     let mut lines = vec![format!(
         "**Confirm `{tool}`** ({}) on `{host}`",
-        tier_name(kind.tier)
+        kind.tier.as_str()
     )];
     if let Some(resolved) = &effective.resolved_ssh_hostname {
         lines.push(format!("- SSH hostname: `{resolved}`"));
@@ -325,16 +325,6 @@ fn message(
         text.push_str(&block);
     }
     text
-}
-
-const fn tier_name(tier: RiskTier) -> &'static str {
-    match tier {
-        RiskTier::Observe => "observe",
-        RiskTier::Inspect => "inspect",
-        RiskTier::Preview => "preview",
-        RiskTier::Change => "change",
-        RiskTier::Exec => "exec",
-    }
 }
 
 impl Estus {
