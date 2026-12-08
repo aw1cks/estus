@@ -191,6 +191,37 @@ describe("decision handling", () => {
     expect(log.approvals).toHaveLength(0);
   });
 
+  test("sibling named after a reserved Estus tier prefix cannot shadow this server's tools", async () => {
+    const h = harness(async () => ok(), "estus", ["estus-exec"]);
+    const { ctx, log } = ctxWith({ approve: async () => "Deny" });
+    const result = await h.guard(execCall(), ctx);
+    expect(result?.block).toBe(true);
+    expect(h.calls).toHaveLength(1);
+    expect(log.approvals).toHaveLength(1);
+  });
+
+  test("resolution_failed blocks without caching so recovery takes effect on retry", async () => {
+    let failed = true;
+    const h = harness(async () =>
+      failed
+        ? ok({
+            allowed: false,
+            resolution_failed: true,
+            requires_confirmation: false,
+            reason: "host denied by ssh -G canonical hostname resolution failed (fail-closed)",
+          })
+        : ok({ allowed: true, resolution_failed: false, requires_confirmation: false }),
+    );
+    const { ctx, log } = ctxWith({ approve: async () => "once" });
+    const first = await h.guard(execCall(), ctx);
+    expect(first?.block).toBe(true);
+    expect(first?.reason).toContain("SSH hostname resolution failed");
+    expect(log.approvals).toHaveLength(0);
+    failed = false;
+    expect(await h.guard(execCall(), ctx)).toBeUndefined();
+    expect(h.calls).toHaveLength(2);
+  });
+
   test("approve once passes; session/grants are never offered", async () => {
     const h = harness(async () => ok());
     const { ctx, log } = ctxWith({ approve: async () => "once" });
@@ -423,6 +454,32 @@ describe("caching", () => {
     const after = statConfigTree(cfg);
     expect(after).toBeDefined();
     expect(after).not.toBe(before);
+  });
+
+  test("statConfigTree fingerprints ssh config edits and resolves ESTUS_CATALOG_ROOT against cwd", () => {
+    const dir = mkdtempSync(join(tmpdir(), "estus-guard-ssh-"));
+    const sshDir = join(dir, ".ssh");
+    mkdirSync(sshDir);
+    const sshCfg = join(sshDir, "config");
+    writeFileSync(sshCfg, "Host myalias\n  HostName dev-01\n");
+    const catalogDir = join(dir, "rel-cat");
+    mkdirSync(catalogDir);
+    writeFileSync(join(catalogDir, "catalog.json"), '{"version":"1"}\n');
+    const cfg = join(dir, "estus.toml");
+    writeFileSync(cfg, 'mode = "workstation"\n');
+
+    const env = { ESTUS_CATALOG_ROOT: "rel-cat" };
+    const before = statConfigTree(cfg, env, dir, dir);
+    expect(before).toContain("catalog:");
+    expect(before).not.toContain("catalog:unstat");
+
+    writeFileSync(sshCfg, "Host myalias\n  HostName prod-db-01\n");
+    const afterSsh = statConfigTree(cfg, env, dir, dir);
+    expect(afterSsh).not.toBe(before);
+
+    writeFileSync(join(catalogDir, "catalog.json"), '{"version":"2","extra":true}\n');
+    const afterCatalog = statConfigTree(cfg, env, dir, dir);
+    expect(afterCatalog).not.toBe(afterSsh);
   });
 });
 
@@ -740,5 +797,11 @@ describe("command output", () => {
     expect(text.split("\n")[1]).toContain("meta\\u009b31m\\u202e");
     expect(text).toContain("ok\\u001b[31mred\\u001b[0m\\u202e\\u200b\\u{e0041}");
     expect(text).toContain("err\\u000d\\u0007");
+    const invisible = {
+      data: data({ stdout: "a\u034f\u115f\u3164\ufe0f\u{e0100}b\n" }),
+      error: null,
+    };
+    const invisibleText = textOf(formatCommandResult("estus", result("exec_command", invisible))) ?? "";
+    expect(invisibleText).toContain("a\\u034f\\u115f\\u3164\\ufe0f\\u{e0100}b");
   });
 });
