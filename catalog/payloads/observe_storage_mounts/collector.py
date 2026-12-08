@@ -6,8 +6,8 @@ import sys
 
 import estus_runtime
 
-PROJECTION_BOUND = 4096
-MAX_NODES = 256
+PROJECTION_BOUND = 16384
+MAX_NODES = 1024
 MAX_MOUNTS = 256
 MAX_PATH = 4096
 FSTYPE_PATTERN = re.compile(r'[A-Za-z0-9._-]{1,32}')
@@ -95,48 +95,50 @@ def collect(rows, path=None, fstype=None):
     # Filters run before the row cap and the projection budget, so truncation
     # describes only the selected mounts.
     rows = select_rows(rows, path, fstype)
-    if len(rows) > MAX_MOUNTS:
-        rows = rows[:MAX_MOUNTS]
+    capped = max(0, len(rows) - MAX_MOUNTS)
+    rows = rows[:MAX_MOUNTS]
 
-    unavailable = []
     mounts = []
-    # Number of unavailable entries each mount contributed, so that dropping a
-    # mount from the projection drops its entries as well.
-    gaps = []
+    unreadable = 0
     for mount, device, kind in rows:
         record = {'mount': mount, 'device': device, 'fstype': kind}
         try:
             status = os.statvfs(mount)
         except OSError:
-            fields = ('size_total', 'size_available', 'inode_total', 'inode_available')
-            unavailable.extend(mount + '.' + field for field in fields)
-            gaps.append(len(fields))
+            # Kubelet and container mounts are often unreadable to the login
+            # account. The record stays, without capacity fields.
+            unreadable += 1
         else:
             record['size_total'] = status.f_blocks * status.f_frsize
             record['size_available'] = status.f_bavail * status.f_frsize
             record['inode_total'] = status.f_files
             record['inode_available'] = status.f_favail
-            gaps.append(0)
         mounts.append(record)
 
     result = {
         'source': 'proc mounts',
         'observed_at': datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds'),
-        'unavailable': unavailable,
+        'unavailable': ['mounts.capacity'] if unreadable else [],
         'mounts': mounts,
-        'truncated': False,
-        'omitted_records': 0,
+        'truncated': capped > 0,
+        'omitted_records': capped,
     }
+    # Over budget, drop the last mount without capacity first, so readable
+    # filesystems outlast unreadable kubelet and container mounts.
     while True:
         encoded = json.dumps(result, separators=(',', ':'), allow_nan=False)
         if len(encoded.encode('utf-8')) <= PROJECTION_BOUND and node_count(result) <= MAX_NODES:
             return result
         if not mounts:
-            raise ValueError('selected record exceeds projection budget')
-        mounts.pop()
-        dropped = gaps.pop()
-        if dropped:
-            del unavailable[-dropped:]
+            raise estus_runtime.BoundExceeded('selected record exceeds projection budget')
+        index = len(mounts) - 1
+        if unreadable:
+            while 'size_total' in mounts[index]:
+                index -= 1
+            unreadable -= 1
+            if not unreadable:
+                result['unavailable'] = []
+        del mounts[index]
         result['truncated'] = True
         result['omitted_records'] += 1
 
@@ -144,13 +146,15 @@ def collect(rows, path=None, fstype=None):
 def main():
     path, fstype = estus_runtime.request()
     validate_filters(path, fstype)
-    # /proc/mounts is a symlink and the runtime reads with O_NOFOLLOW.
-    data = estus_runtime.read_bytes('/proc/self/mounts', maximum=262144, optional=True)
+    # /proc/mounts is a symlink and the runtime reads with O_NOFOLLOW. A busy
+    # Kubernetes node can list well over a thousand mounts.
+    data = estus_runtime.read_bytes('/proc/self/mounts', maximum=1048576, optional=True)
     if data is None:
         print(json.dumps({'estus_error': {'code': 'unsupported_platform'}}))
         sys.exit(1)
     rows = []
-    for line in data.decode('utf-8', 'strict').splitlines():
+    # One mount point that is not UTF-8 must not fail the whole listing.
+    for line in data.decode('utf-8', 'replace').splitlines():
         columns = line.split()
         if len(columns) < 3:
             continue
