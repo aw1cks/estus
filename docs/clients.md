@@ -126,6 +126,18 @@ because clients read that field differently;
 [above](#connecting-a-client), computed from `settings.limits`, for your
 client's own setting.
 
+`programs.estus.omp` sets up [the OMP extension](#confirming-calls-in-omp):
+`omp.enable = true` links it into `omp.extensionsDir` (default
+`.omp/agent/extensions`; use `.config/omp/agent/extensions` if your OMP runs
+with `PI_CONFIG_DIR=.config/omp`), built with this module's `estus` and config
+path baked in. The read-only `omp.mcpServer` holds the `command` and `args`
+for OMP's MCP entry, including `--confirm-mode=external`. The module doesn't
+add that flag to `programs.mcp.servers.estus`, which other clients share, and
+doesn't write OMP's MCP config; put the entry there yourself, under the name in
+`omp.serverName` (default `estus`). The package itself is installed in
+`home.packages`, so `estus auth explain`, `auth can-i` and `doctor` are on
+`PATH`.
+
 Use `programs.estus.package = inputs.estus.packages.${pkgs.stdenv.hostPlatform.system}.automation`
 for the build that ships an Ansible bundle. The package puts its own OpenSSH
 first on `PATH`, but on macOS the module sets `settings.ssh.executable` to
@@ -243,7 +255,10 @@ doesn't ask a second time:
 Then copy or link the extension into OMP's `extensions` directory
 (`~/.omp/agent/extensions`, or `~/.config/omp/agent/extensions` with
 `PI_CONFIG_DIR=.config/omp`), or list it under `extensions:` in OMP's
-`config.yml`. The extension reads three environment variables:
+`config.yml`. With Home Manager, use [`programs.estus.omp`](#home-manager);
+`nix build github:aw1cks/estus#omp-extension` builds it with the `estus` path
+baked in. The extension reads three environment variables, which override any
+value baked in at build time:
 
 | Variable | Default |
 | --- | --- |

@@ -41,6 +41,9 @@ let
   # Home Manager throws on a failed assertion when `config` is read.
   evaluates = config: (builtins.tryEval config.programs.estus.enable).success;
   relativeDropIn = settings // { targets_dir = "targets.d"; };
+  ompExtension = "estus-approval-guard.ts";
+  ompOn = home { inherit settings; estus.omp.enable = true; };
+  ompCustom = home { inherit settings; estus = { omp.enable = true; omp.serverName = "estus-prod"; omp.extensionsDir = ".config/omp/agent/extensions"; }; };
 
   # Evaluation-time expectations: name => holds.
   expectations = {
@@ -62,6 +65,22 @@ let
       evaluates (home { settings = relativeDropIn; estus.validate = false; });
     "recommendedTimeoutMs follows limits.max_timeout_secs" =
       (home { settings = settings // { limits.max_timeout_secs = 900; }; }).programs.estus.mcp.recommendedTimeoutMs == 930000;
+    "omp.enable links the extension into OMP's default extensions directory" =
+      ompOn.home.file ? ".omp/agent/extensions/${ompExtension}"
+      && ompOn.home.file.".omp/agent/extensions/${ompExtension}".source == "${ompOn.programs.estus.omp.extension}/${ompExtension}";
+    "omp.extensionsDir moves the link" =
+      ompCustom.home.file ? ".config/omp/agent/extensions/${ompExtension}"
+      && !(ompCustom.home.file ? ".omp/agent/extensions/${ompExtension}");
+    "the extension is not linked unless omp.enable is set" =
+      !(base.home.file ? ".omp/agent/extensions/${ompExtension}");
+    "omp.mcpServer runs the package with external confirmation" =
+      ompOn.programs.estus.omp.mcpServer == {
+        command = "${ompOn.programs.estus.package}/bin/estus";
+        args = [ "--config" "${homeDirectory}/.config/estus/estus.toml" "--confirm-mode=external" ];
+      };
+    "the shared programs.mcp.servers.estus entry never asks for external confirmation" =
+      !(lib.any (lib.hasPrefix "--confirm-mode") ompOn.programs.mcp.servers.estus.args)
+      && ompOn.programs.mcp.servers.estus.args == base.programs.mcp.servers.estus.args;
   };
   failed = lib.attrNames (lib.filterAttrs (_: holds: !holds) expectations);
 
@@ -110,6 +129,18 @@ in
       }
       # programs.estus.skills holds the skill directories.
       test -f ${base.programs.estus.skills}/estus-sre/SKILL.md
+      # The extension has the package, the config path the MCP entry passes
+      # and the server name baked in, and no placeholder left.
+      ext=${ompOn.programs.estus.omp.extension}/${ompExtension}
+      grep -qF '"${ompOn.programs.estus.package}/bin/estus"' "$ext"
+      grep -qF '"${homeDirectory}/.config/estus/estus.toml"' "$ext"
+      grep -qF '"estus"' "$ext"
+      ! grep -qE '@(estusBin|estusConfig|serverName)@' "$ext" || {
+        echo "the extension still holds a placeholder:" >&2
+        grep -nE '@(estusBin|estusConfig|serverName)@' "$ext" >&2
+        exit 1
+      }
+      grep -qF '"estus-prod"' ${ompCustom.programs.estus.omp.extension}/${ompExtension}
       touch "$out"
     '';
   hm-module-validation = pkgs.runCommand "estus-hm-module-validation" { } ''
