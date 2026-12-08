@@ -65,6 +65,9 @@ let
       evaluates (home { settings = relativeDropIn; estus.validate = false; });
     "recommendedTimeoutMs follows limits.max_timeout_secs" =
       (home { settings = settings // { limits.max_timeout_secs = 900; }; }).programs.estus.mcp.recommendedTimeoutMs == 930000;
+    "recommendedElicitTimeoutMs covers confirmation wait plus operation timeout" =
+      base.programs.estus.mcp.recommendedElicitTimeoutMs == 1230000
+      && (home { settings = settings // { limits.max_timeout_secs = 900; }; }).programs.estus.mcp.recommendedElicitTimeoutMs == 1830000;
     "omp.enable links the extension into OMP's default extensions directory" =
       ompOn.home.file ? ".omp/agent/extensions/${ompExtension}"
       && ompOn.home.file.".omp/agent/extensions/${ompExtension}".source == "${ompOn.programs.estus.omp.extension}/${ompExtension}";

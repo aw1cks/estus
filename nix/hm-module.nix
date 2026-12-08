@@ -115,6 +115,20 @@ in
       '';
     };
 
+    mcp.recommendedElicitTimeoutMs = lib.mkOption {
+      type = lib.types.ints.positive;
+      readOnly = true;
+      default = (((cfg.settings.limits or { }).max_timeout_secs or 600) * 2 + 30) * 1000;
+      defaultText = lib.literalExpression "(settings.limits.max_timeout_secs * 2 + 30) * 1000";
+      description = ''
+        A request timeout, in milliseconds, for MCP clients that use Estus's
+        default `--confirm-mode=elicit` with confirmation-gated profiles.
+        Covers up to `limits.max_timeout_secs` waiting for user confirmation
+        plus up to `limits.max_timeout_secs` for the operation itself and
+        30 seconds of cleanup (1230000 ms with default limits).
+      '';
+    };
+
     skills = lib.mkOption {
       type = lib.types.package;
       readOnly = true;

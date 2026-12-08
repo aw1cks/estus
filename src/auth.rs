@@ -67,6 +67,7 @@ struct ToolsSummary {
 #[derive(Serialize)]
 struct CanIReport {
     allowed: bool,
+    known_tool: bool,
     tool: String,
     host: String,
     tier: Option<RiskTier>,
@@ -340,11 +341,13 @@ pub(crate) fn static_policy_denial(
 }
 
 fn build_can_i(config: &Config, tool_name: &str, host: &str) -> CanIReport {
+    let known_tool = is_known_tool(config, tool_name);
     let effective = config.evaluate_host_policy(host);
     let (host_ok, host_reason) = check_host_reachable(config, host, &effective);
     if !host_ok {
         return CanIReport {
             allowed: false,
+            known_tool,
             tool: tool_name.to_owned(),
             host: host.to_owned(),
             tier: lookup_tier(config, tool_name),
@@ -375,6 +378,13 @@ fn build_can_i(config: &Config, tool_name: &str, host: &str) -> CanIReport {
             } else {
                 decide_binding(config, binding, host, &effective)
             }
+        } else if known_tool {
+            ToolDecision {
+                allowed: false,
+                tier: lookup_tier(config, tool_name),
+                requires_preview: false,
+                reason: "tool is not published under the current configuration".to_owned(),
+            }
         } else {
             ToolDecision {
                 allowed: false,
@@ -395,6 +405,7 @@ fn build_can_i(config: &Config, tool_name: &str, host: &str) -> CanIReport {
         .map(str::to_owned);
     CanIReport {
         allowed: decision.allowed,
+        known_tool,
         tool: tool_name.to_owned(),
         host: host.to_owned(),
         tier: decision.tier,
@@ -748,15 +759,45 @@ fn is_preview_paired_binding(name: &str) -> bool {
     crate::server::preview::PREVIEW_PAIRED_CHANGES.contains(&name)
 }
 
+fn is_known_tool(config: &Config, tool_name: &str) -> bool {
+    ToolId::ALL.iter().any(|t| t.wire_name() == tool_name)
+        || config
+            .bindings()
+            .entries()
+            .any(|(_, b)| b.name == tool_name)
+        || crate::catalog::embedded::has_tool(tool_name)
+}
+
+fn catalog_tier_by_prefix(tool_name: &str) -> Option<RiskTier> {
+    if tool_name.starts_with("observe_") {
+        Some(RiskTier::Observe)
+    } else if tool_name.starts_with("inspect_") {
+        Some(RiskTier::Inspect)
+    } else if tool_name.starts_with("preview_") {
+        Some(RiskTier::Preview)
+    } else if tool_name.starts_with("change_") {
+        Some(RiskTier::Change)
+    } else if tool_name.starts_with("exec_") {
+        Some(RiskTier::Exec)
+    } else {
+        None
+    }
+}
+
 fn lookup_tier(config: &Config, tool_name: &str) -> Option<RiskTier> {
     if let Some(tool_id) = ToolId::ALL.into_iter().find(|t| t.wire_name() == tool_name) {
         return Some(risk_tier_for_builtin(tool_id));
     }
-    config
+    if let Some((_, binding)) = config
         .bindings()
         .entries()
         .find(|(_, b)| b.name == tool_name)
-        .map(|(_, b)| risk_tier_for_binding(b))
+    {
+        return Some(risk_tier_for_binding(binding));
+    }
+    crate::catalog::embedded::has_tool(tool_name)
+        .then(|| catalog_tier_by_prefix(tool_name))
+        .flatten()
 }
 
 fn required_cap_name(tool: ToolId) -> &'static str {
