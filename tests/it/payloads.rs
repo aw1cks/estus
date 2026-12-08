@@ -712,11 +712,12 @@ fn storage_mounts_fstype_filter_is_exact_and_combines_with_path() -> Result<()> 
 
 #[test]
 fn storage_mounts_filters_apply_before_truncation_and_reject_bad_input() -> Result<()> {
-    // Mount points that do not exist keep the result independent of the host.
-    let mut rows: Vec<Value> = (0..150)
+    // Mount points that do not exist keep the result independent of the host;
+    // like kubelet volumes, they cannot be statted and carry no capacity.
+    let mut rows: Vec<Value> = (0..300)
         .map(|i| {
             json!([
-                format!("/estus-fixture/kubelet/pods/{i:03}/volumes/kubernetes.io~projected/token"),
+                format!("/estus-fixture/var/lib/kubelet/pods/{i:03}/volumes/kubernetes.io~projected/kube-api-access-{i:05}/token"),
                 "tmpfs",
                 "tmpfs"
             ])
@@ -732,21 +733,21 @@ fn storage_mounts_filters_apply_before_truncation_and_reject_bad_input() -> Resu
     };
     let unfiltered = collect(Value::Null, Value::Null)?;
     assert_eq!(unfiltered["truncated"], true);
+    assert!(serde_json::to_vec(&unfiltered)?.len() <= 16384);
+    assert!(projection_items(&unfiltered) <= 1024);
+    let mounts = unfiltered["mounts"].as_array().context("mounts")?;
     assert!(
-        unfiltered["mounts"]
-            .as_array()
-            .context("mounts")?
-            .iter()
-            .all(|m| m["fstype"] == "tmpfs"),
+        mounts.iter().all(|m| m["fstype"] == "tmpfs"),
         "the xfs mount must be crowded out without a filter"
     );
+    assert!(mounts.iter().all(|m| m.get("size_total").is_none()));
+    // One entry names the missing field, however many mounts lack it and
+    // however long their paths are.
+    assert_eq!(unfiltered["unavailable"], json!(["mounts.capacity"]));
     assert_eq!(
-        unfiltered["unavailable"]
-            .as_array()
-            .context("unavailable")?
-            .len(),
-        4 * unfiltered["mounts"].as_array().context("mounts")?.len(),
-        "dropped mounts must not leave unavailable entries behind"
+        mounts.len() as u64 + unfiltered["omitted_records"].as_u64().context("omitted")?,
+        301,
+        "rows beyond MAX_MOUNTS count as omitted too"
     );
     for (path, fstype) in [
         (Value::Null, json!("xfs")),
@@ -766,7 +767,7 @@ fn storage_mounts_filters_apply_before_truncation_and_reject_bad_input() -> Resu
     assert_eq!(
         tmpfs["mounts"].as_array().context("mounts")?.len() as u64
             + tmpfs["omitted_records"].as_u64().context("omitted")?,
-        150
+        300
     );
     for (path, fstype) in [
         (json!("var"), Value::Null),
@@ -788,6 +789,43 @@ fn storage_mounts_filters_apply_before_truncation_and_reject_bad_input() -> Resu
             "ValueError",
         )?;
     }
+    Ok(())
+}
+
+#[test]
+fn storage_mounts_keep_readable_filesystems_when_over_budget() -> Result<()> {
+    // `/` can be statted on any test host; the kubelet fixtures cannot.
+    let mut rows: Vec<Value> = vec![json!(["/", "/dev/root", "ext4"])];
+    rows.extend((0..200).map(|i| {
+        json!([
+            format!(
+                "/estus-fixture/kubelet/pods/{i:03}/volumes/kubernetes.io~secret/{}",
+                "x".repeat(40)
+            ),
+            "tmpfs",
+            "tmpfs"
+        ])
+    }));
+    rows.push(json!(["/", "/dev/root", "ext4"]));
+    let result = parsed(
+        "observe_storage_mounts",
+        "collect",
+        json!([rows, null, null]),
+    )?;
+    assert_eq!(result["truncated"], true);
+    let mounts = result["mounts"].as_array().context("mounts")?;
+    // Unreadable mounts are dropped first, so both readable rows survive in order.
+    assert!(mounts[0]["size_total"].is_u64());
+    assert_eq!(mounts.last().context("last")?["mount"], "/");
+    assert!(mounts.last().context("last")?["size_total"].is_u64());
+    assert_eq!(
+        mounts
+            .iter()
+            .filter(|m| m.get("size_total").is_some())
+            .count(),
+        2
+    );
+    assert_eq!(result["unavailable"], json!(["mounts.capacity"]));
     Ok(())
 }
 

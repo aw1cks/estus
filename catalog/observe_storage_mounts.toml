@@ -1,6 +1,6 @@
 [tools.observe_storage_mounts]
-description = "List current mounts, including overmount duplicates, or filter to the mount containing a path and/or one filesystem type. Capacity is non-atomic and no labels or UUIDs are exposed."
-revision = "2_native1"
+description = "List current mounts, including overmount duplicates, or filter to the mount containing a path and/or one filesystem type. Mounts the login account cannot stat have no capacity fields. Capacity is non-atomic and no labels or UUIDs are exposed."
+revision = "3_native1"
 authority = "automation"
 effects = ["read"]
 execution = { kind = "native_payload", source = "/etc/estus/payloads/observe_storage_mounts/collector.py", no_log = false }
@@ -12,7 +12,7 @@ input_schema = { "type" = "object", "properties" = { "path" = { "type" = "string
 [tools.observe_storage_mounts.result]
 kind = "capability_projection"
 fields = { "source" = ["mcp_result", "source"], "observed_at" = ["mcp_result", "observed_at"], "unavailable" = ["mcp_result", "unavailable"], "mounts" = ["mcp_result", "mounts"], "truncated" = ["mcp_result", "truncated"], "omitted_records" = ["mcp_result", "omitted_records"] }
-max_bytes = 4096
-max_items = 256
+max_bytes = 16384
+max_items = 1024
 max_depth = 8
 schema = { "type" = "object", "properties" = { "truncated" = { "type" = "boolean" }, "omitted_records" = { "type" = "integer", "minimum" = 0, "maximum" = 9007199254740991 }, "source" = { "type" = "string", "maxLength" = 256 }, "observed_at" = { "type" = "string", "maxLength" = 64 }, "unavailable" = { "type" = "array", "items" = { "type" = "string", "maxLength" = 128 }, "maxItems" = 256 }, "mounts" = { "type" = "array", "items" = { "type" = "object", "properties" = { "mount" = { "type" = "string", "maxLength" = 4096 }, "device" = { "type" = "string", "maxLength" = 4096 }, "fstype" = { "type" = "string", "maxLength" = 4096 }, "size_total" = { "type" = "integer", "minimum" = 0, "maximum" = 9007199254740991 }, "size_available" = { "type" = "integer", "minimum" = 0, "maximum" = 9007199254740991 }, "inode_total" = { "type" = "integer", "minimum" = 0, "maximum" = 9007199254740991 }, "inode_available" = { "type" = "integer", "minimum" = 0, "maximum" = 9007199254740991 } }, "required" = ["mount", "device", "fstype"], "additionalProperties" = false }, "maxItems" = 256 } }, "required" = ["source", "observed_at", "unavailable", "mounts"], "additionalProperties" = false }
