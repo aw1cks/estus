@@ -530,6 +530,8 @@ export interface GuardDeps {
   runCanI: (tool: string, host: string) => Promise<CanIResult>;
   /** Config (and drop-in) identity for cache invalidation; undefined when unreadable. */
   statConfig: () => ConfigStamp | undefined;
+  /** Optional clock override for deterministic TTL tests. */
+  now?: () => number;
 }
 
 function parseTomlDocument(text: string): Record<string, unknown> | undefined {
@@ -587,16 +589,17 @@ export function statConfigTree(
       }
     }
     const catalogTable = parsed && isRecord(parsed.catalog) ? parsed.catalog : undefined;
-    const catalogPath =
+    const rawCatalogRoot =
       typeof catalogTable?.root === "string"
-        ? isAbsolute(catalogTable.root)
-          ? catalogTable.root
-          : join(baseDir, catalogTable.root)
-        : env.ESTUS_CATALOG_ROOT
-          ? isAbsolute(env.ESTUS_CATALOG_ROOT)
-            ? env.ESTUS_CATALOG_ROOT
-            : join(cwd, env.ESTUS_CATALOG_ROOT)
-          : undefined;
+        ? catalogTable.root
+        : env.ESTUS_CATALOG_ROOT || undefined;
+    // Both `[catalog].root` and `ESTUS_CATALOG_ROOT` resolve against `baseDir`
+    // in `src/config/loading.rs::resolve_selection`.
+    const catalogPath = rawCatalogRoot
+      ? isAbsolute(rawCatalogRoot)
+        ? rawCatalogRoot
+        : join(baseDir, rawCatalogRoot)
+      : undefined;
     if (catalogPath) {
       try {
         const manifestStat = statSync(join(catalogPath, "catalog.json"));
@@ -638,9 +641,12 @@ function messageOf(error: unknown): string {
 export type ToolCallGuard = (event: ToolCallEvent, ctx: GuardContext) => Promise<ToolCallResult>;
 
 const RESERVED_TIER_PREFIX = /^(?:observe|inspect|preview|change|exec)_/;
+/** Matches the server's 60s `ssh -G` hostname TTL so edits in SSH `Include` files expire promptly. */
+const DECISION_CACHE_TTL_MS = 60_000;
 
 export function createGuard(deps: GuardDeps): ToolCallGuard {
   const prefix = toolPrefix(deps.serverName);
+  const now = deps.now ?? Date.now;
   // Reject any sibling whose suffix collides with a reserved Estus tier prefix
   // (every Estus builtin and binding starts with one of these five prefixes).
   const siblingPrefixes = (deps.siblingServers ?? [])
@@ -649,7 +655,7 @@ export function createGuard(deps: GuardDeps): ToolCallGuard {
       if (sibling === prefix || !sibling.startsWith(prefix)) return false;
       return !RESERVED_TIER_PREFIX.test(sibling.slice(prefix.length));
     });
-  const cache = new Map<string, Decision>();
+  const cache = new Map<string, { decision: Decision; expiresAt: number }>();
   const inflight = new Map<string, Promise<Decision>>();
   let cacheStamp: string | undefined;
   const lookup = (tool: string, host: string): Promise<Decision> => {
@@ -665,9 +671,11 @@ export function createGuard(deps: GuardDeps): ToolCallGuard {
       cacheStamp = stamp;
     }
     const key = `${stamp ?? "unstat"}\0${host}\0${tool}`;
+    const current = now();
     if (stamp) {
       const hit = cache.get(key);
-      if (hit) return Promise.resolve(hit);
+      if (hit && hit.expiresAt > current) return Promise.resolve(hit.decision);
+      if (hit) cache.delete(key);
     }
     const pending = inflight.get(key);
     if (pending) return pending;
@@ -675,7 +683,9 @@ export function createGuard(deps: GuardDeps): ToolCallGuard {
       .runCanI(tool, host)
       .then(parseCanI)
       .then((decision) => {
-        if (stamp && stamp === cacheStamp && !decision.resolutionFailed) cache.set(key, decision);
+        if (stamp && stamp === cacheStamp && !decision.resolutionFailed) {
+          cache.set(key, { decision, expiresAt: now() + DECISION_CACHE_TTL_MS });
+        }
         return decision;
       })
       .finally(() => inflight.delete(key));

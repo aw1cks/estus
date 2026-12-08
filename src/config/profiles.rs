@@ -644,13 +644,15 @@ impl PolicyEngine {
         if !self.needs_ssh_hostname_resolution(destination) {
             return;
         }
-        if let Ok(mut cache) = self.ssh_hostname_cache.lock() {
-            cache.insert(
-                destination.to_owned(),
-                HostnameResolution::Unresolved,
-                Instant::now() + NEGATIVE_CACHE_TTL,
-            );
-        }
+        let mut cache = self
+            .ssh_hostname_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache.insert(
+            destination.to_owned(),
+            HostnameResolution::Unresolved,
+            Instant::now() + NEGATIVE_CACHE_TTL,
+        );
     }
 
     /// Asynchronously populate the `ssh -G` canonical-hostname cache for `destination`.
@@ -670,10 +672,14 @@ impl PolicyEngine {
             return;
         }
         let now = Instant::now();
-        if let Ok(cache) = self.ssh_hostname_cache.lock()
-            && cache.get(destination, now).is_some()
         {
-            return;
+            let cache = self
+                .ssh_hostname_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if cache.get(destination, now).is_some() {
+                return;
+            }
         }
         let outcome =
             query_ssh_canonical_hostname(ssh_executable, ssh_config, destination, timeout).await;
@@ -681,9 +687,11 @@ impl PolicyEngine {
             HostnameResolution::Resolved(_) => POSITIVE_CACHE_TTL,
             HostnameResolution::Unresolved => NEGATIVE_CACHE_TTL,
         };
-        if let Ok(mut cache) = self.ssh_hostname_cache.lock() {
-            cache.insert(destination.to_owned(), outcome, Instant::now() + ttl);
-        }
+        let mut cache = self
+            .ssh_hostname_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache.insert(destination.to_owned(), outcome, Instant::now() + ttl);
     }
 
     /// Evaluate the strictest-wins lattice for one host.
@@ -875,10 +883,11 @@ impl PolicyEngine {
         if !is_valid_ssh_destination(destination) {
             return None;
         }
-        self.ssh_hostname_cache
+        let cache = self
+            .ssh_hostname_cache
             .lock()
-            .ok()
-            .and_then(|cache| cache.get(destination, Instant::now()))
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache.get(destination, Instant::now())
     }
 }
 
@@ -1465,9 +1474,9 @@ async fn query_ssh_canonical_hostname(
                 group_guard.disarm();
                 status
             }
-            Err(error) => {
+            Err(_error) => {
                 #[cfg(unix)]
-                if error.raw_os_error() == Some(nix::libc::ECHILD) {
+                if _error.raw_os_error() == Some(nix::libc::ECHILD) {
                     group_guard.disarm();
                 }
                 return HostnameResolution::Unresolved;
