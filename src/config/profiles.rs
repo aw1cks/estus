@@ -1,10 +1,14 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    io::Read,
     net::IpAddr,
     path::Path,
-    process::Command,
+    process::{Command, Stdio},
     sync::Mutex,
+    time::{Duration, Instant},
 };
+
+use tokio::io::AsyncReadExt;
 
 use serde::{Deserialize, Serialize};
 
@@ -19,6 +23,7 @@ const MAX_EXTENDS_DEPTH: usize = 8;
 const MAX_PATTERNS_PER_GROUP: usize = 64;
 const MAX_PATTERN_BYTES: usize = 256;
 const MAX_SSH_HOSTNAME_CACHE: usize = 256;
+const SSH_POLICY_BYTES: usize = 65_536;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BuiltInProfile {
@@ -359,6 +364,34 @@ impl EffectivePolicy {
     }
 }
 
+#[derive(Default)]
+struct SshHostnameCache {
+    entries: BTreeMap<String, Option<String>>,
+    order: VecDeque<String>,
+}
+
+impl SshHostnameCache {
+    fn get(&self, destination: &str) -> Option<Option<String>> {
+        self.entries.get(destination).cloned()
+    }
+
+    fn insert(&mut self, destination: String, value: Option<String>) {
+        if self.entries.contains_key(&destination) {
+            self.entries.insert(destination, value);
+            return;
+        }
+        while self.entries.len() >= MAX_SSH_HOSTNAME_CACHE {
+            let Some(oldest) = self.order.pop_front() else {
+                self.entries.clear();
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+        self.order.push_back(destination.clone());
+        self.entries.insert(destination, value);
+    }
+}
+
 pub(crate) struct PolicyEngine {
     pub(crate) active: bool,
     pub(crate) yolo: bool,
@@ -367,9 +400,8 @@ pub(crate) struct PolicyEngine {
     pub(crate) ip_literal_profile: Option<String>,
     pub(crate) profiles: BTreeMap<String, CompiledProfile>,
     pub(crate) groups: Vec<CompiledGroup>,
-    ssh_hostname_cache: Mutex<BTreeMap<String, Option<String>>>,
+    ssh_hostname_cache: Mutex<SshHostnameCache>,
 }
-
 impl Default for PolicyEngine {
     fn default() -> Self {
         Self::inactive()
@@ -385,7 +417,7 @@ impl PolicyEngine {
             ip_literal_profile: None,
             profiles: builtin_profiles(),
             groups: Vec::new(),
-            ssh_hostname_cache: Mutex::new(BTreeMap::new()),
+            ssh_hostname_cache: Mutex::new(SshHostnameCache::default()),
         }
     }
 
@@ -557,7 +589,7 @@ impl PolicyEngine {
             ip_literal_profile,
             profiles: compiled,
             groups,
-            ssh_hostname_cache: Mutex::new(BTreeMap::new()),
+            ssh_hostname_cache: Mutex::new(SshHostnameCache::default()),
         })
     }
 
@@ -588,12 +620,40 @@ impl PolicyEngine {
     /// `ssh -G` (cached) to discover any OpenSSH config alias target `hostname`
     /// and matches groups against BOTH the caller string and the canonical
     /// hostname so an alias can never bypass a stricter group such as `prod`.
+    pub(super) async fn warm_ssh_hostname(
+        &self,
+        ssh_executable: &Path,
+        ssh_config: Option<&Path>,
+        destination: &str,
+        timeout: Duration,
+    ) {
+        if !self.active || !self.groups.iter().any(|g| !g.match_hosts.is_empty()) {
+            return;
+        }
+        if !is_valid_ssh_destination(destination) {
+            return;
+        }
+        if let Ok(cache) = self.ssh_hostname_cache.lock()
+            && cache.get(destination).is_some()
+        {
+            return;
+        }
+        if let Some(resolved) =
+            query_ssh_canonical_hostname_async(ssh_executable, ssh_config, destination, timeout)
+                .await
+            && let Ok(mut cache) = self.ssh_hostname_cache.lock()
+        {
+            cache.insert(destination.to_owned(), resolved);
+        }
+    }
+
     pub(super) fn evaluate(
         &self,
         host: &str,
         target: Option<&Target>,
         ssh_executable: &Path,
         ssh_config: Option<&Path>,
+        timeout: Duration,
     ) -> EffectivePolicy {
         if !self.active {
             return EffectivePolicy::unconstrained();
@@ -601,7 +661,7 @@ impl PolicyEngine {
 
         let has_host_groups = self.groups.iter().any(|g| !g.match_hosts.is_empty());
         let resolved_ssh_hostname = if target.is_none() && has_host_groups {
-            self.resolve_ssh_hostname(ssh_executable, ssh_config, host)
+            self.resolve_ssh_hostname(ssh_executable, ssh_config, host, timeout)
                 .filter(|resolved| !resolved.eq_ignore_ascii_case(host))
         } else {
             None
@@ -753,17 +813,22 @@ impl PolicyEngine {
         ssh_executable: &Path,
         ssh_config: Option<&Path>,
         destination: &str,
+        timeout: Duration,
     ) -> Option<String> {
+        if !is_valid_ssh_destination(destination) {
+            return None;
+        }
         if let Ok(cache) = self.ssh_hostname_cache.lock()
             && let Some(cached) = cache.get(destination)
         {
-            return cached.clone();
+            return cached;
         }
-        let resolved = query_ssh_canonical_hostname(ssh_executable, ssh_config, destination);
+        let Some(resolved) =
+            query_ssh_canonical_hostname_sync(ssh_executable, ssh_config, destination, timeout)
+        else {
+            return None;
+        };
         if let Ok(mut cache) = self.ssh_hostname_cache.lock() {
-            if cache.len() >= MAX_SSH_HOSTNAME_CACHE {
-                cache.clear();
-            }
             cache.insert(destination.to_owned(), resolved.clone());
         }
         resolved
@@ -1267,25 +1332,12 @@ pub(crate) fn is_ip_destination(destination: &str) -> bool {
     without_zone.parse::<IpAddr>().is_ok()
 }
 
-fn query_ssh_canonical_hostname(
-    ssh_executable: &Path,
-    ssh_config: Option<&Path>,
-    destination: &str,
-) -> Option<String> {
-    if destination.is_empty() || destination.starts_with('-') {
-        return None;
-    }
-    let mut cmd = Command::new(ssh_executable);
-    cmd.arg("-G");
-    if let Some(config) = ssh_config {
-        cmd.arg("-F").arg(config);
-    }
-    cmd.arg("--").arg(destination);
-    let output = cmd.output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let stdout = std::str::from_utf8(&output.stdout).ok()?;
+fn is_valid_ssh_destination(destination: &str) -> bool {
+    super::destination(destination, "host").is_ok()
+}
+
+fn parse_ssh_canonical_hostname(stdout: &[u8]) -> Option<String> {
+    let stdout = std::str::from_utf8(stdout).ok()?;
     for line in stdout.lines() {
         if let Some(rest) = line.strip_prefix("hostname ") {
             let trimmed = rest.trim();
@@ -1295,6 +1347,95 @@ fn query_ssh_canonical_hostname(
         }
     }
     None
+}
+
+async fn query_ssh_canonical_hostname_async(
+    ssh_executable: &Path,
+    ssh_config: Option<&Path>,
+    destination: &str,
+    timeout: Duration,
+) -> Option<Option<String>> {
+    if !is_valid_ssh_destination(destination) {
+        return Some(None);
+    }
+    let mut cmd = tokio::process::Command::new(ssh_executable);
+    cmd.kill_on_drop(true)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .arg("-G");
+    if let Some(config) = ssh_config {
+        cmd.arg("-F").arg(config);
+    }
+    cmd.arg("--").arg(destination);
+    let mut child = cmd.spawn().ok()?;
+    let fut = async {
+        let mut buf = Vec::new();
+        if let Some(stdout) = child.stdout.take() {
+            let _ = stdout
+                .take(SSH_POLICY_BYTES as u64)
+                .read_to_end(&mut buf)
+                .await;
+        }
+        let status = child.wait().await.ok()?;
+        if !status.success() {
+            return Some(None);
+        }
+        Some(parse_ssh_canonical_hostname(&buf))
+    };
+    tokio::time::timeout(timeout, fut).await.ok().flatten()
+}
+
+fn query_ssh_canonical_hostname_sync(
+    ssh_executable: &Path,
+    ssh_config: Option<&Path>,
+    destination: &str,
+    timeout: Duration,
+) -> Option<Option<String>> {
+    if !is_valid_ssh_destination(destination) {
+        return Some(None);
+    }
+    let mut cmd = Command::new(ssh_executable);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .arg("-G");
+    if let Some(config) = ssh_config {
+        cmd.arg("-F").arg(config);
+    }
+    cmd.arg("--").arg(destination);
+    let mut child = cmd.spawn().ok()?;
+    let stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.take(SSH_POLICY_BYTES as u64).read_to_end(&mut buf);
+        buf
+    });
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let buf = reader.join().ok()?;
+    let status = status?;
+    if !status.success() {
+        return Some(None);
+    }
+    Some(parse_ssh_canonical_hostname(&buf))
 }
 
 #[cfg(test)]
@@ -1746,5 +1887,53 @@ exclude_hosts = ["[unclosed"]
             overflow.to_string().starts_with("groups.*.exclude_hosts:"),
             "unexpected error: {overflow}"
         );
+    }
+
+    #[test]
+    fn ssh_hostname_cache_evicts_oldest_without_clearing_recent_entries() {
+        let mut cache = SshHostnameCache::default();
+        for i in 0..=MAX_SSH_HOSTNAME_CACHE {
+            cache.insert(format!("host-{i}"), Some(format!("real-{i}")));
+        }
+        assert_eq!(cache.entries.len(), MAX_SSH_HOSTNAME_CACHE);
+        assert_eq!(cache.get("host-0"), None, "oldest entry should be evicted");
+        assert_eq!(
+            cache.get(&format!("host-{MAX_SSH_HOSTNAME_CACHE}")),
+            Some(Some(format!("real-{MAX_SSH_HOSTNAME_CACHE}")))
+        );
+        assert_eq!(cache.get("host-1"), Some(Some("real-1".to_owned())));
+    }
+
+    #[tokio::test]
+    async fn async_ssh_canonical_hostname_enforces_timeout_and_validates_destination() {
+        // Invalid destinations (whitespace / control chars) are rejected without spawning.
+        assert_eq!(
+            query_ssh_canonical_hostname_async(
+                Path::new("/nonexistent/ssh"),
+                None,
+                "bad host",
+                Duration::from_millis(50),
+            )
+            .await,
+            Some(None)
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = tempfile::tempdir().unwrap();
+            let slow = dir.path().join("slow-ssh");
+            std::fs::write(&slow, "#!/bin/sh\nsleep 10\n").unwrap();
+            std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let started = Instant::now();
+            let result = query_ssh_canonical_hostname_async(
+                &slow,
+                None,
+                "alias-01",
+                Duration::from_millis(80),
+            )
+            .await;
+            assert_eq!(result, None);
+            assert!(started.elapsed() < Duration::from_secs(2));
+        }
     }
 }
