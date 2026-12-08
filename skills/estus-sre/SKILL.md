@@ -5,6 +5,11 @@ description: Safe observation-first Linux triage, journal inspection, and change
 
 # Estus SRE Operating Method
 
+## 0. Naming Hosts and Reading Policy
+- If `observe_targets` reports `"mode": "open"` with an empty `targets` list, Estus accepts any OpenSSH destination: pass the hostname or `~/.ssh/config` alias the user gave you as `host` straight away. Do not search SSH config or run `ssh` yourself to check it first.
+- Read `estus://targets/{host}/policy` for what that host allows: `allowed`, `capabilities`, `max_tier`, `permitted_operations`, `confirmation`, `sudo_mode`. `sudo_policy: "redacted"` means sudo is granted but its users and programs are not disclosed; when `exec_sudo` is in `permitted_operations`, try it before concluding that you lack privileges.
+- Catalog tools take their arguments in an `inputs` object; a tool with no required arguments can omit it (`{"host": "web-1"}`). Builtin tools such as `exec_command` and `inspect_file` take flat arguments.
+
 ## 1. Risk Tiers & Escalation
 - **`observe_*`** (auto-allow eligible): read-only system telemetry. Always start here (`observe_targets`, `observe_host_summary`, `observe_cpu`, `observe_memory`, `observe_pressure`, `observe_systemd_units`, `observe_network`). A permitted operation does not prove the target supports it; observed capabilities stay unknown until a call succeeds.
 - **`inspect_*`** (ask): sensitive reads (files, directories, processes, sockets, journal logs) or active network probes. Narrow scope before calling.

@@ -14,6 +14,9 @@ pub(crate) struct CleanupDiagnostics {
 #[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct TargetDiscovery<'a> {
     mode: TargetMode,
+    /// In open mode, how to name a host that `targets` cannot list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hint: Option<&'static str>,
     #[schemars(with = "Vec<TargetSummary<'a>>")]
     targets: TargetSummaries<'a>,
     limits: DiscoveryLimits,
@@ -168,14 +171,20 @@ struct DiscoveryLimits {
     max_directory_page_bytes: usize,
 }
 
+const OPEN_MODE_HINT: &str = "Open mode: no targets are configured, so `targets` is empty. \
+Pass any OpenSSH destination (a Host alias from ~/.ssh/config or a hostname) as `host`. \
+Read estus://targets/{host}/policy for what that host allows.";
+
 impl Config {
     pub(crate) fn targets<'a>(&'a self, tools: &'a ToolCatalog) -> TargetDiscovery<'a> {
+        let open = self.targets.is_none();
         TargetDiscovery {
-            mode: if self.targets.is_some() {
-                TargetMode::Configured
-            } else {
+            mode: if open {
                 TargetMode::Open
+            } else {
+                TargetMode::Configured
             },
+            hint: open.then_some(OPEN_MODE_HINT),
             targets: TargetSummaries {
                 config: self,
                 targets: self.targets.as_ref(),
@@ -423,6 +432,41 @@ match_hosts = ["lab-*"]
         assert_eq!(lab["sudo_users"], serde_json::json!(["root"]));
         assert_eq!(lab["confirmation"]["above"], "change");
         assert_eq!(lab["confirmation"]["probes"], false);
+    }
+
+    #[test]
+    fn open_mode_hints_at_destinations_and_redacts_profile_sudo() {
+        let config = load_text(
+            r#"
+mode = "workstation"
+[[groups]]
+name = "lab"
+profile = "lab"
+match_hosts = ["lab-*"]
+"#,
+            &[],
+        )
+        .unwrap();
+        let tools = catalog();
+        let discovery = serde_json::to_value(config.targets(&tools)).unwrap();
+        assert_eq!(discovery["mode"], "open");
+        assert_eq!(discovery["targets"], serde_json::json!([]));
+        assert!(
+            discovery["hint"]
+                .as_str()
+                .is_some_and(|hint| hint.contains("OpenSSH destination"))
+        );
+        // Sudo granted by a profile is never reported as disabled.
+        let lab = config
+            .target_policy_summary("lab-01", &tools, None)
+            .unwrap();
+        assert_eq!(lab["sudo_mode"], "same-account");
+        assert_eq!(lab["sudo_policy"], "redacted");
+        assert!(lab.get("sudo_users").is_none());
+
+        let configured = load_text("[targets.one]\nssh_host='private'", &[]).unwrap();
+        let discovery = serde_json::to_value(configured.targets(&tools)).unwrap();
+        assert!(discovery.get("hint").is_none());
     }
 
     #[test]

@@ -4,7 +4,7 @@ Use this reference to choose a builtin tool and construct its MCP arguments. Pre
 
 ## Find a target
 
-**`observe_targets` · `observe`** — Lists configured targets, their advisory descriptions and labels, permitted operations, and policy limits. Takes no arguments. It makes no SSH connection: permission to call a tool is not evidence that the host supports it. In open mode it returns an empty target list rather than enumerating your SSH config.
+**`observe_targets` · `observe`** — Lists configured targets, their advisory descriptions and labels, permitted operations, and policy limits. Takes no arguments. It makes no SSH connection: permission to call a tool is not evidence that the host supports it. In open mode it returns an empty target list rather than enumerating your SSH config, plus a `hint` saying that any OpenSSH destination works as `host` and that `estus://targets/{host}/policy` shows what a host allows.
 
 ```json
 {}
