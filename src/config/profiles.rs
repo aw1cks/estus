@@ -22,6 +22,7 @@ const MAX_PATTERNS_PER_GROUP: usize = 64;
 const MAX_PATTERN_BYTES: usize = 256;
 const MAX_SSH_HOSTNAME_CACHE: usize = 256;
 const SSH_POLICY_BYTES: usize = 65_536;
+const POSITIVE_CACHE_TTL: Duration = Duration::from_secs(60);
 const NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(10);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BuiltInProfile {
@@ -231,6 +232,7 @@ pub(crate) struct EffectivePolicy {
     pub(super) sudo: Sudo,
     pub(crate) selection: Option<BTreeSet<String>>,
     pub(crate) resolved_ssh_hostname: Option<String>,
+    pub(crate) ssh_resolution_failed: bool,
     pub(crate) is_ip_literal: bool,
     pub(crate) matched: Vec<PolicyMatch>,
     pub(crate) skipped_ip_groups: Vec<String>,
@@ -256,6 +258,7 @@ impl EffectivePolicy {
             sudo: Sudo::Disabled,
             selection: None,
             resolved_ssh_hostname: None,
+            ssh_resolution_failed: false,
             is_ip_literal: false,
             matched: Vec::new(),
             skipped_ip_groups: Vec::new(),
@@ -362,10 +365,15 @@ impl EffectivePolicy {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum HostnameResolution {
+    Resolved(Option<String>),
+    Unresolved,
+}
+
 struct CacheEntry {
-    resolved: Option<String>,
-    /// `None` for completed `ssh -G` results; short TTL for timeouts/spawn failures.
-    expires: Option<Instant>,
+    outcome: HostnameResolution,
+    expires: Instant,
 }
 
 #[derive(Default)]
@@ -375,16 +383,16 @@ struct SshHostnameCache {
 }
 
 impl SshHostnameCache {
-    fn get(&self, destination: &str, now: Instant) -> Option<Option<String>> {
+    fn get(&self, destination: &str, now: Instant) -> Option<HostnameResolution> {
         let entry = self.entries.get(destination)?;
-        if entry.expires.is_some_and(|expires| expires <= now) {
+        if entry.expires <= now {
             return None;
         }
-        Some(entry.resolved.clone())
+        Some(entry.outcome.clone())
     }
 
-    fn insert(&mut self, destination: String, resolved: Option<String>, expires: Option<Instant>) {
-        let entry = CacheEntry { resolved, expires };
+    fn insert(&mut self, destination: String, outcome: HostnameResolution, expires: Instant) {
+        let entry = CacheEntry { outcome, expires };
         if let Some(existing) = self.entries.get_mut(&destination) {
             *existing = entry;
             return;
@@ -629,10 +637,28 @@ impl PolicyEngine {
             && is_valid_ssh_destination(destination)
     }
 
+    /// Record an explicit unresolved outcome (for example when CLI runtime
+    /// initialization fails) so `evaluate` fails closed instead of falling back
+    /// to the literal alias name.
+    pub(super) fn mark_ssh_hostname_unresolved(&self, destination: &str) {
+        if !self.needs_ssh_hostname_resolution(destination) {
+            return;
+        }
+        if let Ok(mut cache) = self.ssh_hostname_cache.lock() {
+            cache.insert(
+                destination.to_owned(),
+                HostnameResolution::Unresolved,
+                Instant::now() + NEGATIVE_CACHE_TTL,
+            );
+        }
+    }
+
     /// Asynchronously populate the `ssh -G` canonical-hostname cache for `destination`.
     ///
-    /// Timed-out or failed spawns are cached briefly (`NEGATIVE_CACHE_TTL`) so
-    /// repeated checks in a burst do not re-spawn `ssh -G` on every call.
+    /// Completed resolutions are cached for `POSITIVE_CACHE_TTL` so SSH config
+    /// edits take effect promptly; timeouts and spawn failures are stored as
+    /// `HostnameResolution::Unresolved` for `NEGATIVE_CACHE_TTL` so `evaluate`
+    /// fails closed without re-spawning on every step.
     pub(super) async fn warm_ssh_hostname(
         &self,
         ssh_executable: &Path,
@@ -651,12 +677,12 @@ impl PolicyEngine {
         }
         let outcome =
             query_ssh_canonical_hostname(ssh_executable, ssh_config, destination, timeout).await;
-        let (resolved, expires) = match outcome {
-            Some(resolved) => (resolved, None),
-            None => (None, Some(Instant::now() + NEGATIVE_CACHE_TTL)),
+        let ttl = match outcome {
+            HostnameResolution::Resolved(_) => POSITIVE_CACHE_TTL,
+            HostnameResolution::Unresolved => NEGATIVE_CACHE_TTL,
         };
         if let Ok(mut cache) = self.ssh_hostname_cache.lock() {
-            cache.insert(destination.to_owned(), resolved, expires);
+            cache.insert(destination.to_owned(), outcome, Instant::now() + ttl);
         }
     }
 
@@ -666,7 +692,8 @@ impl PolicyEngine {
     /// any OpenSSH config alias target `hostname` previously cached by
     /// `warm_ssh_hostname` and matches groups against BOTH the caller string
     /// and the canonical hostname so an alias can never bypass a stricter group
-    /// such as `prod`. Never spawns a subprocess on the calling thread.
+    /// such as `prod`. Never spawns a subprocess on the calling thread; a
+    /// cached `Unresolved` failure fails closed.
     pub(super) fn evaluate(&self, host: &str, target: Option<&Target>) -> EffectivePolicy {
         if !self.active {
             return EffectivePolicy::unconstrained();
@@ -674,8 +701,32 @@ impl PolicyEngine {
 
         let has_host_groups = self.groups.iter().any(|g| !g.match_hosts.is_empty());
         let resolved_ssh_hostname = if target.is_none() && has_host_groups {
-            self.cached_ssh_hostname(host)
-                .filter(|resolved| !resolved.eq_ignore_ascii_case(host))
+            match self.cached_ssh_hostname(host) {
+                Some(HostnameResolution::Unresolved) => {
+                    let mut policy = EffectivePolicy::unconstrained();
+                    policy.active = true;
+                    policy.allowed = false;
+                    policy.ssh_resolution_failed = true;
+                    policy.max_tier = RiskTier::Observe;
+                    policy.require_preview = true;
+                    policy.capabilities = Capabilities {
+                        named: false,
+                        file_read: false,
+                        file_write: false,
+                        exec: false,
+                        sudo: false,
+                    };
+                    policy.is_ip_literal = is_ip_destination(host);
+                    policy.denied_source = Some(
+                        "ssh -G canonical hostname resolution failed (fail-closed)".to_owned(),
+                    );
+                    return policy;
+                }
+                Some(HostnameResolution::Resolved(resolved)) => {
+                    resolved.filter(|resolved| !resolved.eq_ignore_ascii_case(host))
+                }
+                None => None,
+            }
         } else {
             None
         };
@@ -820,7 +871,7 @@ impl PolicyEngine {
         policy
     }
 
-    fn cached_ssh_hostname(&self, destination: &str) -> Option<String> {
+    fn cached_ssh_hostname(&self, destination: &str) -> Option<HostnameResolution> {
         if !is_valid_ssh_destination(destination) {
             return None;
         }
@@ -828,7 +879,6 @@ impl PolicyEngine {
             .lock()
             .ok()
             .and_then(|cache| cache.get(destination, Instant::now()))
-            .flatten()
     }
 }
 
@@ -903,6 +953,7 @@ fn reduce_lattice(
         sudo: sudo.unwrap_or(Sudo::Disabled),
         selection,
         resolved_ssh_hostname,
+        ssh_resolution_failed: false,
         is_ip_literal,
         matched,
         skipped_ip_groups,
@@ -1379,9 +1430,9 @@ async fn query_ssh_canonical_hostname(
     ssh_config: Option<&Path>,
     destination: &str,
     timeout: Duration,
-) -> Option<Option<String>> {
+) -> HostnameResolution {
     if !is_valid_ssh_destination(destination) {
-        return Some(None);
+        return HostnameResolution::Resolved(None);
     }
     let mut cmd = tokio::process::Command::new(ssh_executable);
     cmd.kill_on_drop(true)
@@ -1395,7 +1446,9 @@ async fn query_ssh_canonical_hostname(
         cmd.arg("-F").arg(config);
     }
     cmd.arg("--").arg(destination);
-    let mut child = cmd.spawn().ok()?;
+    let Ok(mut child) = cmd.spawn() else {
+        return HostnameResolution::Unresolved;
+    };
     #[cfg(unix)]
     let mut group_guard = ProcessGroupGuard::new(child.id());
     let fut = async {
@@ -1406,15 +1459,28 @@ async fn query_ssh_canonical_hostname(
                 .read_to_end(&mut buf)
                 .await;
         }
-        let status = child.wait().await.ok()?;
-        #[cfg(unix)]
-        group_guard.disarm();
+        let status = match child.wait().await {
+            Ok(status) => {
+                #[cfg(unix)]
+                group_guard.disarm();
+                status
+            }
+            Err(error) => {
+                #[cfg(unix)]
+                if error.raw_os_error() == Some(nix::libc::ECHILD) {
+                    group_guard.disarm();
+                }
+                return HostnameResolution::Unresolved;
+            }
+        };
         if !status.success() {
-            return Some(None);
+            return HostnameResolution::Resolved(None);
         }
-        Some(parse_ssh_canonical_hostname(&buf))
+        HostnameResolution::Resolved(parse_ssh_canonical_hostname(&buf))
     };
-    tokio::time::timeout(timeout, fut).await.ok().flatten()
+    tokio::time::timeout(timeout, fut)
+        .await
+        .unwrap_or(HostnameResolution::Unresolved)
 }
 
 #[cfg(test)]
@@ -1869,11 +1935,15 @@ exclude_hosts = ["[unclosed"]
     }
 
     #[test]
-    fn ssh_hostname_cache_evicts_oldest_and_honors_negative_ttl() {
+    fn ssh_hostname_cache_evicts_oldest_and_honors_ttls() {
         let now = Instant::now();
         let mut cache = SshHostnameCache::default();
         for i in 0..=MAX_SSH_HOSTNAME_CACHE {
-            cache.insert(format!("host-{i}"), Some(format!("real-{i}")), None);
+            cache.insert(
+                format!("host-{i}"),
+                HostnameResolution::Resolved(Some(format!("real-{i}"))),
+                now + POSITIVE_CACHE_TTL,
+            );
         }
         assert_eq!(cache.entries.len(), MAX_SSH_HOSTNAME_CACHE);
         assert_eq!(
@@ -1883,22 +1953,41 @@ exclude_hosts = ["[unclosed"]
         );
         assert_eq!(
             cache.get(&format!("host-{MAX_SSH_HOSTNAME_CACHE}"), now),
-            Some(Some(format!("real-{MAX_SSH_HOSTNAME_CACHE}")))
+            Some(HostnameResolution::Resolved(Some(format!(
+                "real-{MAX_SSH_HOSTNAME_CACHE}"
+            ))))
         );
-        assert_eq!(cache.get("host-1", now), Some(Some("real-1".to_owned())));
+        assert_eq!(
+            cache.get("host-1", now),
+            Some(HostnameResolution::Resolved(Some("real-1".to_owned())))
+        );
+        // Positive entries expire after POSITIVE_CACHE_TTL so SSH config edits take effect.
+        assert_eq!(
+            cache.get("host-1", now + POSITIVE_CACHE_TTL + Duration::from_secs(1)),
+            None
+        );
 
-        // Short-TTL negative entries hit before expiry and expire afterwards.
+        // Short-TTL unresolved entries hit before expiry and expire afterwards.
         cache.insert(
             "slow-host".to_owned(),
-            None,
-            Some(now + Duration::from_secs(5)),
+            HostnameResolution::Unresolved,
+            now + NEGATIVE_CACHE_TTL,
         );
-        assert_eq!(cache.get("slow-host", now), Some(None));
-        assert_eq!(cache.get("slow-host", now + Duration::from_secs(6)), None);
+        assert_eq!(
+            cache.get("slow-host", now),
+            Some(HostnameResolution::Unresolved)
+        );
+        assert_eq!(
+            cache.get(
+                "slow-host",
+                now + NEGATIVE_CACHE_TTL + Duration::from_secs(1)
+            ),
+            None
+        );
     }
 
     #[tokio::test]
-    async fn async_ssh_canonical_hostname_enforces_timeout_and_caches_negative_outcome() {
+    async fn async_ssh_canonical_hostname_enforces_timeout_and_fails_closed() {
         assert_eq!(
             query_ssh_canonical_hostname(
                 Path::new("/nonexistent/ssh"),
@@ -1907,7 +1996,7 @@ exclude_hosts = ["[unclosed"]
                 Duration::from_millis(50),
             )
             .await,
-            Some(None)
+            HostnameResolution::Resolved(None)
         );
         #[cfg(unix)]
         {
@@ -1920,14 +2009,15 @@ exclude_hosts = ["[unclosed"]
             let result =
                 query_ssh_canonical_hostname(&slow, None, "alias-01", Duration::from_millis(80))
                     .await;
-            assert_eq!(result, None);
+            assert_eq!(result, HostnameResolution::Unresolved);
             assert!(started.elapsed() < Duration::from_secs(2));
 
-            // Warming caches the timed-out lookup briefly so evaluate never blocks
-            // and an immediate second warm returns without re-spawning.
+            // Warming caches the timed-out lookup as Unresolved so evaluate fails
+            // closed even with a permissive default_profile, and an immediate
+            // second warm returns without re-spawning.
             let policy = PolicyEngine::compile(
                 false,
-                None,
+                Some("dev".to_owned()),
                 None,
                 BTreeMap::new(),
                 vec![RawGroup {
@@ -1950,6 +2040,9 @@ exclude_hosts = ["[unclosed"]
                 .warm_ssh_hostname(&slow, None, "alias-02", Duration::from_millis(80))
                 .await;
             assert!(first.elapsed() < Duration::from_secs(2));
+            let evaluated = policy.evaluate("alias-02", None);
+            assert!(!evaluated.allowed, "unresolved alias must fail closed");
+            assert!(evaluated.ssh_resolution_failed);
             let second = Instant::now();
             policy
                 .warm_ssh_hostname(&slow, None, "alias-02", Duration::from_millis(80))

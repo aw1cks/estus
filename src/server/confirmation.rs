@@ -224,13 +224,22 @@ fn is_unsafe_control(ch: char, keep_newlines: bool) -> bool {
         || matches!(
             code,
             0x00AD
+                | 0x034F
                 | 0x061C
+                | 0x115F
+                | 0x1160
+                | 0x180E
                 | 0x200B..=0x200F
                 | 0x2028..=0x202E
                 | 0x2060..=0x2064
                 | 0x2066..=0x2069
+                | 0x3164
+                | 0xFE00..=0xFE0F
                 | 0xFEFF
+                | 0xFFA0
+                | 0xFFF9..=0xFFFB
                 | 0xE0000..=0xE007F
+                | 0xE0100..=0xE01EF
         )
 }
 
@@ -458,21 +467,62 @@ impl Estus {
         };
         // Fail closed before prompting on invalid argument shapes or static policy
         // denials so neither check can ever skip confirmation and dispatch.
-        let reject = |host: Option<&str>, error: &ToolError| {
+        let binding = match self.state.tools.key(&call.name) {
+            Some(ToolKey::Binding(id)) => self.state.config.bindings().get(id),
+            _ => None,
+        };
+        let reject = |host_arg: Option<&str>, error: &ToolError| {
+            let (identity_role, sudo_mode, user, binding_revision, executor) = match binding {
+                Some(binding) => {
+                    let mode = binding
+                        .targets
+                        .iter()
+                        .any(|allowed| allowed == host)
+                        .then(|| self.state.config.sudo_mode(host));
+                    let role = if let Some(authority) = binding.automation_authority() {
+                        authority.identity_role()
+                    } else if binding.sudo().is_some()
+                        && mode != Some(crate::config::SudoMode::SameAccount)
+                    {
+                        crate::config::IdentityRole::Elevated
+                    } else {
+                        crate::config::IdentityRole::Ordinary
+                    };
+                    let sudo_mode = if binding.automation_authority().is_some() {
+                        None
+                    } else {
+                        mode
+                    };
+                    (
+                        role,
+                        sudo_mode,
+                        binding.sudo().map(|(user, _)| user),
+                        Some(binding.revision.as_str()),
+                        Some(binding.executor_kind()),
+                    )
+                }
+                None => (
+                    if kind.sudo {
+                        crate::config::IdentityRole::Elevated
+                    } else {
+                        crate::config::IdentityRole::Ordinary
+                    },
+                    None,
+                    None,
+                    None,
+                    None,
+                ),
+            };
             crate::audit::Metadata {
                 call: crate::audit::Call::of(&context.extensions),
                 tool: &call.name,
-                host,
-                identity_role: if kind.sudo {
-                    crate::config::IdentityRole::Elevated
-                } else {
-                    crate::config::IdentityRole::Ordinary
-                },
-                sudo_mode: None,
-                user: None,
+                host: host_arg,
+                identity_role,
+                sudo_mode,
+                user,
                 program: None,
-                binding_revision: None,
-                executor: None,
+                binding_revision,
+                executor,
             }
             .reject(Instant::now(), error);
         };
@@ -480,11 +530,12 @@ impl Estus {
         if let Some(schema) = self.state.input_schemas.get(call.name.as_ref())
             && !schema.validator.is_valid(&raw_args)
         {
-            let error = ToolError::new(
-                ErrorCode::InvalidArgument,
-                "Arguments do not match the tool input schema",
-                false,
-            );
+            let message = if binding.is_some() {
+                "Invalid named tool argument shape"
+            } else {
+                "Arguments do not match the tool input schema"
+            };
+            let error = ToolError::new(ErrorCode::InvalidArgument, message, false);
             reject(None, &error);
             return Err(super::handlers::shape_error(Some(schema), &raw_args));
         }
@@ -764,6 +815,10 @@ mod tests {
         // Zero-width, soft hyphen, and tag characters are also escaped.
         let sneaky = code_span("prod\u{200b}\u{feff}\u{e0041}-01");
         assert_eq!(sneaky, "`prod\\u{200b}\\u{feff}\\u{e0041}-01`");
+        assert_eq!(
+            code_span("a\u{034f}\u{115f}\u{3164}\u{fe0f}\u{e0100}b"),
+            "`a\\u{034f}\\u{115f}\\u{3164}\\u{fe0f}\\u{e0100}b`"
+        );
         assert!(text.contains("\\x1b[31mhi\\x1b[0m\\u{202e}rm -rf /"));
     }
 }

@@ -77,6 +77,7 @@ struct CanIReport {
     confirmation_source: Option<String>,
     reason: String,
     resolved_ssh_hostname: Option<String>,
+    resolution_failed: bool,
     matched: Vec<PolicyMatch>,
 }
 
@@ -98,12 +99,13 @@ fn warm_host_policy_cli(config: &Config, host: &str) {
     if !config.needs_ssh_hostname_resolution(host) {
         return;
     }
-    if let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+    match tokio::runtime::Builder::new_current_thread()
         .enable_io()
         .enable_time()
         .build()
     {
-        runtime.block_on(config.warm_host_policy_cache(host));
+        Ok(runtime) => runtime.block_on(config.warm_host_policy_cache(host)),
+        Err(_) => config.mark_ssh_hostname_unresolved(host),
     }
 }
 
@@ -293,7 +295,7 @@ pub(crate) fn static_policy_denial(
             if !config.has_configured_targets() && destination(host, "host").is_err() {
                 (
                     ErrorCode::InvalidArgument,
-                    "Host must be a safe non-empty SSH destination",
+                    "Host must be a safe nonempty SSH destination",
                 )
             } else {
                 (ErrorCode::PolicyDenied, "Operation is not authorized")
@@ -328,7 +330,7 @@ pub(crate) fn static_policy_denial(
     } else if decision.requires_preview {
         Some(ToolError::new(
             ErrorCode::PreviewRequired,
-            "Operation requires a matching preview",
+            "Operation has no qualified preview path under require_preview policy",
             false,
         ))
     } else {
@@ -356,6 +358,7 @@ fn build_can_i(config: &Config, tool_name: &str, host: &str) -> CanIReport {
             confirmation_source: None,
             reason: host_reason.unwrap_or_else(|| "host is not authorized".to_owned()),
             resolved_ssh_hostname: effective.resolved_ssh_hostname,
+            resolution_failed: effective.ssh_resolution_failed,
             matched: effective.matched,
         };
     }
@@ -415,6 +418,7 @@ fn build_can_i(config: &Config, tool_name: &str, host: &str) -> CanIReport {
         reason: decision.reason,
         resolved_ssh_hostname: effective.resolved_ssh_hostname,
         matched: effective.matched,
+        resolution_failed: effective.ssh_resolution_failed,
     }
 }
 

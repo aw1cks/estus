@@ -517,6 +517,12 @@ impl Config {
             .await;
     }
 
+    pub(crate) fn mark_ssh_hostname_unresolved(&self, host: &str) {
+        if self.needs_ssh_hostname_resolution(host) {
+            self.policy.mark_ssh_hostname_unresolved(host);
+        }
+    }
+
     pub(crate) fn evaluate_host_policy(&self, host: &str) -> profiles::EffectivePolicy {
         let target = self.targets.as_ref().and_then(|targets| targets.get(host));
         self.policy.evaluate(host, target)
