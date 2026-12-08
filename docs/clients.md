@@ -196,6 +196,67 @@ config's `max_timeout_secs`, as [above](#connecting-a-client); 630000 fits the
 default limits. OMP hides the server's stderr and reports a failed start as a
 generic EOF; see [troubleshooting](troubleshooting.md).
 
+### Confirming calls in OMP
+
+OMP shows MCP elicitation as a generic form. The bundled extension,
+[`clients/omp/estus-approval-guard.ts`](../clients/omp/estus-approval-guard.ts),
+uses OMP's own approval dialog instead: the half-second arming delay, `Ctrl+O`
+to switch between the summary and the full call, and typing in the composer to
+deny. It decides nothing itself. For each Estus call with a `host`, it runs
+`estus --config <estus.toml> auth can-i --json` and asks only when Estus
+reports the call as allowed and needing
+[confirmation](policy.md#user-confirmation):
+
+- Allowed and no confirmation needed: the call goes ahead.
+- Not allowed: the call goes ahead, and Estus rejects it with `policy_denied`.
+- Needs confirmation: OMP's approval dialog. The title reads
+  `Estus <tool> (<tier>) → <host> [<group>]`; the details show the policy that
+  asks, the account for `exec_sudo`, shell, working directory, command or
+  argv, path, rename, content (six lines in the summary, all of it with
+  `Ctrl+O`), stdin size, timeout and the remaining arguments. There is no
+  "approve for this session": each call asks again.
+- No interactive UI (print mode, subagents): the call is blocked.
+- `auth can-i` fails, times out or prints something unexpected: the dialog
+  shows the failure and asks anyway; without a UI the call is blocked. It
+  never lets such a call through unasked.
+
+The extension handles `tool_call` before OMP's own approval rules, so it also
+asks under `--yolo` and `--auto-approve`. It caches each `(host, tool)` answer
+for the session and drops the cache when `estus.toml` changes.
+
+To use it, launch Estus for OMP with `--confirm-mode=external`, so Estus
+doesn't ask a second time:
+
+```json
+{
+  "mcpServers": {
+    "estus": {
+      "type": "stdio",
+      "command": "estus",
+      "args": ["--config", "/absolute/path/to/estus.toml", "--confirm-mode=external"],
+      "timeout": 630000
+    }
+  }
+}
+```
+
+Then copy or link the extension into OMP's `extensions` directory
+(`~/.omp/agent/extensions`, or `~/.config/omp/agent/extensions` with
+`PI_CONFIG_DIR=.config/omp`), or list it under `extensions:` in OMP's
+`config.yml`. The extension reads three environment variables:
+
+| Variable | Default |
+| --- | --- |
+| `ESTUS_OMP_BIN` | `estus` on `PATH` |
+| `ESTUS_OMP_CONFIG` | `$XDG_CONFIG_HOME/estus/estus.toml`, else `~/.config/estus/estus.toml` |
+| `ESTUS_OMP_SERVER` | `estus`, the server's name in OMP's MCP config |
+
+Point `ESTUS_OMP_CONFIG` at the same file as the server's `--config`. One
+extension guards one server entry, matched by OMP's tool prefix
+`mcp__<server>_`. Keep `--confirm-mode=external` off any server entry the
+extension doesn't guard, and off entries other clients use: Estus can't tell
+whether the extension ran, so without it those calls would run unconfirmed.
+
 ## Choosing approvals
 
 Suggested defaults, matching the tiers:
@@ -222,4 +283,5 @@ To prompt for the same calls in every client, set
 [`require_confirmation_above`](policy.md#user-confirmation) in a profile.
 Estus then asks through MCP elicitation, so the per-host rules live in one
 place instead of in each client's settings. The client must support form
-elicitation; a client that doesn't gets a denial for those calls.
+elicitation; a client that doesn't gets a denial for those calls. OMP users can
+get OMP's own approval dialog with [the extension](#confirming-calls-in-omp).
