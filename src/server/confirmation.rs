@@ -1,4 +1,5 @@
-//! User confirmation for calls above a profile's `require_confirmation_above`.
+//! User confirmation for calls a profile's `require_confirmation_above` or
+//! `require_confirmation_for_probes` covers.
 //!
 //! The client asks the user: with a server-to-client `elicitation/create` on
 //! protocols that allow it, or with an MRTR `InputRequiredResult` on
@@ -25,7 +26,7 @@ use rmcp::{
 use serde_json::{Value, json};
 
 use crate::{
-    config::{RiskTier, ToolKey, risk_tier_for_binding, risk_tier_for_builtin},
+    config::{RiskTier, ToolKey, binding_is_probe, risk_tier_for_binding, risk_tier_for_builtin},
     reply::{ErrorCode, ToolError, ToolReply},
     wire::ReplyBudget,
 };
@@ -211,15 +212,14 @@ const fn tier_name(tier: RiskTier) -> &'static str {
 }
 
 impl Estus {
-    fn call_tier(&self, name: &str) -> Option<RiskTier> {
+    /// The tier of a published tool and whether it is an active probe.
+    fn call_tier(&self, name: &str) -> Option<(RiskTier, bool)> {
         match self.state.tools.key(name)? {
-            ToolKey::Builtin(id) => Some(risk_tier_for_builtin(id)),
-            ToolKey::Binding(id) => self
-                .state
-                .config
-                .bindings()
-                .get(id)
-                .map(risk_tier_for_binding),
+            ToolKey::Builtin(id) => Some((risk_tier_for_builtin(id), false)),
+            ToolKey::Binding(id) => {
+                let binding = self.state.config.bindings().get(id)?;
+                Some((risk_tier_for_binding(binding), binding_is_probe(binding)))
+            }
         }
     }
 
@@ -238,22 +238,22 @@ impl Estus {
         else {
             return Ok(None);
         };
-        let Some(tier) = self.call_tier(&call.name) else {
+        let Some((tier, probe)) = self.call_tier(&call.name) else {
             return Ok(None);
         };
         let effective = self.state.config.evaluate_host_policy(host);
         // A call policy denies anyway is refused by its handler, unprompted.
-        if !effective.permits_tier(tier) || !effective.requires_confirmation(tier) {
+        if !effective.permits_tier(tier) {
             return Ok(None);
         }
+        let Some(source) = effective.confirmation_source(tier, probe) else {
+            return Ok(None);
+        };
         let message = format!(
             "Run {} on {host}? ({} tier; {} confirms above {})\n{}",
             call.name,
             tier_name(tier),
-            effective
-                .require_confirmation_source
-                .as_deref()
-                .unwrap_or("profile policy"),
+            source,
             effective
                 .require_confirmation_above
                 .map_or("exec", tier_name),

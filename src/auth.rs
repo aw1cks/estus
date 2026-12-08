@@ -5,7 +5,8 @@ use serde::Serialize;
 use crate::{
     bindings::{AutomationAuthority, CompiledBinding},
     config::{
-        AuthArgs, AuthCommand, Capabilities, Config, RiskTier, SudoMode, ToolId, destination,
+        AuthArgs, AuthCommand, Capabilities, Config, RiskTier, SudoMode, ToolId, binding_is_probe,
+        destination,
         profiles::{EffectivePolicy, PolicyMatch},
         risk_tier_for_binding, risk_tier_for_builtin,
     },
@@ -48,6 +49,8 @@ struct EffectiveSummary {
     require_preview_source: Option<String>,
     require_confirmation_above: Option<RiskTier>,
     require_confirmation_source: Option<String>,
+    require_confirmation_for_probes: bool,
+    require_confirmation_for_probes_source: Option<String>,
     capabilities: Capabilities,
     sudo_mode: SudoMode,
 }
@@ -57,6 +60,8 @@ struct ToolsSummary {
     total: usize,
     by_tier: TierCounts,
     permitted: Vec<String>,
+    /// Permitted tools that the user must confirm on this host.
+    requires_confirmation: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -67,6 +72,8 @@ struct CanIReport {
     tier: Option<RiskTier>,
     requires_preview: bool,
     requires_confirmation: bool,
+    /// The matched profile that requires confirmation, when one does.
+    confirmation_source: Option<String>,
     reason: String,
     resolved_ssh_hostname: Option<String>,
     matched: Vec<PolicyMatch>,
@@ -111,10 +118,10 @@ fn run_can_i(config: &Config, tool: &str, host: &str, json: bool) -> ExitCode {
             Err(_) => return ExitCode::from(2),
         }
     } else if report.allowed {
-        match (report.requires_preview, report.requires_confirmation) {
-            (false, false) => println!("yes"),
+        match (report.requires_preview, &report.confirmation_source) {
+            (false, None) => println!("yes"),
             (true, _) => println!("yes  ({})", report.reason),
-            (false, true) => println!("yes  (requires user confirmation in the client)"),
+            (false, Some(source)) => println!("yes  (the user must confirm: {source})"),
         }
     } else {
         println!("no   ({})", report.reason);
@@ -166,6 +173,7 @@ fn build_explain(config: &Config, host: &str) -> ExplainReport {
     let sudo_mode = config.sudo_mode(host);
 
     let mut permitted = Vec::new();
+    let mut requires_confirmation = Vec::new();
     let mut counts = TierCounts {
         observe: 0,
         inspect: 0,
@@ -187,6 +195,9 @@ fn build_explain(config: &Config, host: &str) -> ExplainReport {
                 permitted.push(tool_id.wire_name().to_owned());
                 if let Some(tier) = decision.tier {
                     bump_tier(&mut counts, tier);
+                    if effective.requires_confirmation(tier, false) {
+                        requires_confirmation.push(tool_id.wire_name().to_owned());
+                    }
                 }
             }
         }
@@ -199,11 +210,15 @@ fn build_explain(config: &Config, host: &str) -> ExplainReport {
                 permitted.push(binding.name.clone());
                 if let Some(tier) = decision.tier {
                     bump_tier(&mut counts, tier);
+                    if effective.requires_confirmation(tier, binding_is_probe(binding)) {
+                        requires_confirmation.push(binding.name.clone());
+                    }
                 }
             }
         }
     }
     permitted.sort();
+    requires_confirmation.sort();
 
     ExplainReport {
         host: host.to_owned(),
@@ -230,6 +245,10 @@ fn build_explain(config: &Config, host: &str) -> ExplainReport {
             require_preview_source,
             require_confirmation_above: effective.require_confirmation_above,
             require_confirmation_source: effective.require_confirmation_source.clone(),
+            require_confirmation_for_probes: effective.require_confirmation_for_probes,
+            require_confirmation_for_probes_source: effective
+                .require_confirmation_for_probes_source
+                .clone(),
             capabilities: effective_caps,
             sudo_mode,
         },
@@ -237,6 +256,7 @@ fn build_explain(config: &Config, host: &str) -> ExplainReport {
             total: permitted.len(),
             by_tier: counts,
             permitted,
+            requires_confirmation,
         },
     }
 }
@@ -252,6 +272,7 @@ fn build_can_i(config: &Config, tool_name: &str, host: &str) -> CanIReport {
             tier: lookup_tier(config, tool_name),
             requires_preview: false,
             requires_confirmation: false,
+            confirmation_source: None,
             reason: host_reason.unwrap_or_else(|| "host is not authorized".to_owned()),
             resolved_ssh_hostname: effective.resolved_ssh_hostname,
             matched: effective.matched,
@@ -284,17 +305,24 @@ fn build_can_i(config: &Config, tool_name: &str, host: &str) -> CanIReport {
                 reason: "unknown or unpublished tool".to_owned(),
             }
         };
-
+    let probe = config
+        .bindings()
+        .entries()
+        .find(|(_, b)| b.name == tool_name)
+        .is_some_and(|(_, binding)| binding_is_probe(binding));
+    let confirmation_source = decision
+        .tier
+        .filter(|_| decision.allowed)
+        .and_then(|tier| effective.confirmation_source(tier, probe))
+        .map(str::to_owned);
     CanIReport {
         allowed: decision.allowed,
         tool: tool_name.to_owned(),
         host: host.to_owned(),
         tier: decision.tier,
         requires_preview: decision.requires_preview,
-        requires_confirmation: decision.allowed
-            && decision
-                .tier
-                .is_some_and(|tier| effective.requires_confirmation(tier)),
+        requires_confirmation: confirmation_source.is_some(),
+        confirmation_source,
         reason: decision.reason,
         resolved_ssh_hostname: effective.resolved_ssh_hostname,
         matched: effective.matched,
@@ -842,6 +870,16 @@ fn print_explain_text(report: &ExplainReport) {
                 .unwrap_or("profile policy")
         );
     }
+    if report.effective.require_confirmation_for_probes {
+        println!(
+            "  confirm probes:  yes        ({})",
+            report
+                .effective
+                .require_confirmation_for_probes_source
+                .as_deref()
+                .unwrap_or("profile policy")
+        );
+    }
     println!(
         "  capabilities:    {}",
         format_caps(report.effective.capabilities)
@@ -859,4 +897,10 @@ fn print_explain_text(report: &ExplainReport) {
         report.tools.by_tier.change,
         report.tools.by_tier.exec,
     );
+    if !report.tools.requires_confirmation.is_empty() {
+        println!(
+            "  must confirm:    {}",
+            report.tools.requires_confirmation.join(", ")
+        );
+    }
 }

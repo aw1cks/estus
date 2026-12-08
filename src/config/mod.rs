@@ -27,7 +27,7 @@ pub(crate) use loading::{
     AuthArgs, AuthCommand, Cli, CliCommand, ConfigArgs, ConfigCommand, DoctorArgs, PathChecks,
     RuntimeKind,
 };
-pub(crate) use policy::{risk_tier_for_binding, risk_tier_for_builtin};
+pub(crate) use policy::{binding_is_probe, risk_tier_for_binding, risk_tier_for_builtin};
 pub(crate) use validation::{account_name, destination};
 #[cfg(test)]
 mod test_support;
