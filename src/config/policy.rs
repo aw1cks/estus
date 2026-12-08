@@ -42,6 +42,12 @@ pub(crate) fn risk_tier_for_binding(binding: &crate::bindings::CompiledBinding) 
     }
 }
 
+/// An active probe (an `inspect_*` tool that sends traffic, such as an ICMP or
+/// TCP connect probe) rather than a passive read.
+pub(crate) fn binding_is_probe(binding: &crate::bindings::CompiledBinding) -> bool {
+    binding.effects().contains(&crate::bindings::Effect::Probe)
+}
+
 impl Capabilities {
     pub(crate) fn permits(self, tool: ToolId) -> bool {
         // Keep every ID classified explicitly so a new binding requires a policy decision.

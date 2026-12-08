@@ -68,6 +68,7 @@ impl BuiltInProfile {
                 sudo: Sudo::Disabled,
                 allow_ip_literals: false,
                 require_confirmation_above: None,
+                require_confirmation_for_probes: false,
                 selection: None,
                 source_file: None,
             },
@@ -86,6 +87,7 @@ impl BuiltInProfile {
                 sudo: Sudo::Disabled,
                 allow_ip_literals: false,
                 require_confirmation_above: None,
+                require_confirmation_for_probes: false,
                 selection: None,
                 source_file: None,
             },
@@ -104,6 +106,7 @@ impl BuiltInProfile {
                 sudo: Sudo::Disabled,
                 allow_ip_literals: false,
                 require_confirmation_above: None,
+                require_confirmation_for_probes: false,
                 selection: None,
                 source_file: None,
             },
@@ -122,6 +125,7 @@ impl BuiltInProfile {
                 sudo: Sudo::Disabled,
                 allow_ip_literals: false,
                 require_confirmation_above: None,
+                require_confirmation_for_probes: false,
                 selection: None,
                 source_file: None,
             },
@@ -137,6 +141,7 @@ impl BuiltInProfile {
                 },
                 allow_ip_literals: true,
                 require_confirmation_above: None,
+                require_confirmation_for_probes: false,
                 selection: None,
                 source_file: None,
             },
@@ -155,6 +160,7 @@ pub(super) struct RawProfile {
     pub(super) sudo: Option<Sudo>,
     pub(super) allow_ip_literals: Option<bool>,
     pub(super) require_confirmation_above: Option<RiskTier>,
+    pub(super) require_confirmation_for_probes: Option<bool>,
     #[serde(skip)]
     pub(super) source_file: Option<String>,
 }
@@ -186,6 +192,8 @@ pub(crate) struct CompiledProfile {
     pub(crate) allow_ip_literals: bool,
     /// Calls above this tier need the user's confirmation through the client.
     pub(crate) require_confirmation_above: Option<RiskTier>,
+    /// Also confirm active probes, whatever their tier.
+    pub(crate) require_confirmation_for_probes: bool,
     pub(crate) selection: Option<BTreeSet<String>>,
     pub(crate) source_file: Option<String>,
 }
@@ -227,6 +235,8 @@ pub(crate) struct EffectivePolicy {
     pub(crate) excluded_groups: Vec<String>,
     pub(crate) require_confirmation_above: Option<RiskTier>,
     pub(crate) require_confirmation_source: Option<String>,
+    pub(crate) require_confirmation_for_probes: bool,
+    pub(crate) require_confirmation_for_probes_source: Option<String>,
     pub(crate) max_tier_source: Option<String>,
     pub(crate) require_preview_source: Option<String>,
     pub(crate) denied_source: Option<String>,
@@ -249,6 +259,8 @@ impl EffectivePolicy {
             excluded_groups: Vec::new(),
             require_confirmation_above: None,
             require_confirmation_source: None,
+            require_confirmation_for_probes: false,
+            require_confirmation_for_probes_source: None,
             max_tier_source: None,
             require_preview_source: None,
             denied_source: None,
@@ -259,12 +271,32 @@ impl EffectivePolicy {
         !self.active || (self.allowed && tier <= self.max_tier)
     }
 
-    /// Whether a call at `tier` must be confirmed by the user before it runs.
-    pub(crate) fn requires_confirmation(&self, tier: RiskTier) -> bool {
-        self.active
-            && self
-                .require_confirmation_above
-                .is_some_and(|threshold| tier > threshold)
+    /// The matched profile that requires the user to confirm a call at `tier`
+    /// (`probe` for an active probe), or `None` when it may run unconfirmed.
+    pub(crate) fn confirmation_source(&self, tier: RiskTier, probe: bool) -> Option<&str> {
+        if !self.active {
+            return None;
+        }
+        if self
+            .require_confirmation_above
+            .is_some_and(|threshold| tier > threshold)
+        {
+            return Some(
+                self.require_confirmation_source
+                    .as_deref()
+                    .unwrap_or("profile policy"),
+            );
+        }
+        (probe && self.require_confirmation_for_probes).then(|| {
+            self.require_confirmation_for_probes_source
+                .as_deref()
+                .unwrap_or("profile policy")
+        })
+    }
+
+    /// Whether a call must be confirmed by the user before it runs.
+    pub(crate) fn requires_confirmation(&self, tier: RiskTier, probe: bool) -> bool {
+        self.confirmation_source(tier, probe).is_some()
     }
 
     pub(crate) fn permits_builtin(&self, tool: ToolId) -> bool {
@@ -749,6 +781,7 @@ fn reduce_lattice(
     let mut denied_source: Option<String> = None;
     let mut require_confirmation_above: Option<RiskTier> = None;
     let mut require_confirmation_source: Option<String> = None;
+    let mut require_confirmation_for_probes_source: Option<String> = None;
 
     for (info, profile) in entries {
         let label = format!("{} -> profile \"{}\"", info.source, info.profile);
@@ -772,6 +805,11 @@ fn reduce_lattice(
         {
             require_confirmation_above = Some(threshold);
             require_confirmation_source = Some(label.clone());
+        }
+        if profile.require_confirmation_for_probes
+            && require_confirmation_for_probes_source.is_none()
+        {
+            require_confirmation_for_probes_source = Some(label.clone());
         }
         capabilities = intersect_capabilities(capabilities, profile.capabilities);
         sudo = Some(match sudo {
@@ -802,6 +840,8 @@ fn reduce_lattice(
         excluded_groups: Vec::new(),
         require_confirmation_above,
         require_confirmation_source,
+        require_confirmation_for_probes: require_confirmation_for_probes_source.is_some(),
+        require_confirmation_for_probes_source,
         max_tier_source,
         require_preview_source,
         denied_source,
@@ -1053,6 +1093,9 @@ fn resolve_profile(
     }
     if let Some(threshold) = raw.require_confirmation_above {
         base.require_confirmation_above = Some(threshold);
+    }
+    if let Some(probes) = raw.require_confirmation_for_probes {
+        base.require_confirmation_for_probes = probes;
     }
     if let Some(selection) = &raw.selection {
         let mut names = if selection.presets.is_empty() && selection.allow.is_empty() {
@@ -1624,6 +1667,7 @@ default_profile = "dev-confirmed"
 [profiles.dev-confirmed]
 extends = "dev"
 require_confirmation_above = "change"
+require_confirmation_for_probes = true
 
 [profiles.dev-confirmed-child]
 extends = "dev-confirmed"
@@ -1643,26 +1687,28 @@ match_hosts = ["*-01"]
 "#;
         let config = load_text(text, &[]).expect("load config");
         let default = config.evaluate_host_policy("web-02");
-        assert!(!default.requires_confirmation(RiskTier::Change));
-        assert!(default.requires_confirmation(RiskTier::Exec));
+        assert!(!default.requires_confirmation(RiskTier::Change, false));
+        assert!(default.requires_confirmation(RiskTier::Exec, false));
+        // Probes are inspect-tier; the probe setting confirms them below the threshold.
+        assert!(default.requires_confirmation(RiskTier::Inspect, true));
+        assert!(!default.requires_confirmation(RiskTier::Inspect, false));
         let inherited = config.evaluate_host_policy("web-01");
         assert_eq!(inherited.require_confirmation_above, Some(RiskTier::Change));
+        assert!(inherited.require_confirmation_for_probes);
         // Both groups match: the lower threshold confirms more and wins.
         let both = config.evaluate_host_policy("db-01");
         assert_eq!(both.require_confirmation_above, Some(RiskTier::Observe));
-        assert!(both.requires_confirmation(RiskTier::Inspect));
-        assert!(!both.requires_confirmation(RiskTier::Observe));
+        assert!(both.requires_confirmation(RiskTier::Inspect, false));
+        assert!(!both.requires_confirmation(RiskTier::Observe, false));
         assert!(
-            both.require_confirmation_source
-                .as_deref()
+            both.confirmation_source(RiskTier::Inspect, false)
                 .is_some_and(|source| source.contains("careful"))
         );
+        // Any matching profile that confirms probes makes probes confirmed.
+        assert!(both.require_confirmation_for_probes);
         // Built-in profiles never prompt.
         let plain = load_text("default_profile = 'dev'\n", &[]).expect("load config");
-        assert!(
-            !plain
-                .evaluate_host_policy("web-01")
-                .requires_confirmation(RiskTier::Exec)
-        );
+        let dev = plain.evaluate_host_policy("web-01");
+        assert!(!dev.requires_confirmation(RiskTier::Exec, true));
     }
 }
