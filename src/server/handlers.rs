@@ -760,16 +760,21 @@ impl Estus {
             );
             return Err(ErrorData::invalid_params("Tool is not registered", None));
         }
-        if let Some(host) = request
+        let request_host = request
             .arguments
             .as_ref()
             .and_then(|args| args.get("host"))
-            .and_then(serde_json::Value::as_str)
-        {
+            .and_then(serde_json::Value::as_str);
+        if let Some(host) = request_host {
             self.state.config.warm_host_policy_cache(host).await;
         }
         if let Some(response) = self.confirm_call(&request, &context).await? {
             return Ok(response);
+        }
+        // Re-warm after confirmation in case a long elicitation wait outlived
+        // the 60s hostname cache TTL or concurrent traffic evicted the entry.
+        if let Some(host) = request_host {
+            self.state.config.warm_host_policy_cache(host).await;
         }
         let scope = self
             .state

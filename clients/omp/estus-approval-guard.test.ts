@@ -456,8 +456,31 @@ describe("caching", () => {
     expect(after).not.toBe(before);
   });
 
-  test("statConfigTree fingerprints ssh config edits and resolves ESTUS_CATALOG_ROOT against cwd", () => {
+  test("cached decisions expire after 60s so SSH Include edits take effect", async () => {
+    let clock = 1_000;
+    const calls: number[] = [];
+    const guard = createGuard({
+      serverName: "estus",
+      runCanI: async () => {
+        calls.push(clock);
+        return ok({ requires_confirmation: false });
+      },
+      statConfig: () => ({ mtimeMs: 1, size: 10 }),
+      now: () => clock,
+    });
+    const { ctx } = ctxWith({});
+    await guard(execCall(), ctx);
+    clock += 30_000;
+    await guard(execCall(), ctx);
+    expect(calls).toHaveLength(1);
+    clock += 31_000;
+    await guard(execCall(), ctx);
+    expect(calls).toHaveLength(2);
+  });
+
+  test("statConfigTree fingerprints ssh config edits and resolves ESTUS_CATALOG_ROOT against config dir", () => {
     const dir = mkdtempSync(join(tmpdir(), "estus-guard-ssh-"));
+    const otherCwd = mkdtempSync(join(tmpdir(), "estus-guard-cwd-"));
     const sshDir = join(dir, ".ssh");
     mkdirSync(sshDir);
     const sshCfg = join(sshDir, "config");
@@ -469,16 +492,16 @@ describe("caching", () => {
     writeFileSync(cfg, 'mode = "workstation"\n');
 
     const env = { ESTUS_CATALOG_ROOT: "rel-cat" };
-    const before = statConfigTree(cfg, env, dir, dir);
+    const before = statConfigTree(cfg, env, dir, otherCwd);
     expect(before).toContain("catalog:");
     expect(before).not.toContain("catalog:unstat");
 
     writeFileSync(sshCfg, "Host myalias\n  HostName prod-db-01\n");
-    const afterSsh = statConfigTree(cfg, env, dir, dir);
+    const afterSsh = statConfigTree(cfg, env, dir, otherCwd);
     expect(afterSsh).not.toBe(before);
 
     writeFileSync(join(catalogDir, "catalog.json"), '{"version":"2","extra":true}\n');
-    const afterCatalog = statConfigTree(cfg, env, dir, dir);
+    const afterCatalog = statConfigTree(cfg, env, dir, otherCwd);
     expect(afterCatalog).not.toBe(afterSsh);
   });
 });
