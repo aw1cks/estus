@@ -81,10 +81,11 @@ fn check_audit_file_path(path: &Path) -> Result<(), ConfigError> {
         Ok(metadata) if metadata.is_file() => Ok(()),
         Ok(_) => Err(ConfigError::new("audit.file", "must be a regular file")),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let parent_ok = path
-                .parent()
-                .filter(|parent| !parent.as_os_str().is_empty())
-                .is_some_and(|parent| std::fs::metadata(parent).is_ok_and(|m| m.is_dir()));
+            let parent = match path.parent() {
+                Some(parent) if !parent.as_os_str().is_empty() => parent,
+                _ => Path::new("."),
+            };
+            let parent_ok = std::fs::metadata(parent).is_ok_and(|m| m.is_dir());
             if parent_ok {
                 Ok(())
             } else {

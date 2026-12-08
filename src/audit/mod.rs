@@ -111,6 +111,7 @@ pub(crate) fn configure(settings: &AuditSettings) -> Result<(), ConfigError> {
     if world_accessible_file {
         emit(&serde_json::json!({
             "event": "config_warning",
+            "code": "audit_file_world_accessible",
             "field": "audit.file",
             "message": "existing audit file is world-accessible",
         }));
