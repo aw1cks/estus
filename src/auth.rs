@@ -141,14 +141,11 @@ fn build_explain(config: &Config, host: &str) -> ExplainReport {
 
     let (host_ok, host_reason) = check_host_reachable(config, host, &effective);
 
-    let effective_caps = intersect_caps(
-        config.global_capabilities(),
-        if effective.active {
-            effective.capabilities
-        } else {
-            Capabilities::all()
-        },
-    );
+    let effective_caps = config.global_capabilities().intersect(if effective.active {
+        effective.capabilities
+    } else {
+        Capabilities::all()
+    });
 
     let target_tier = config.target_max_tier(host);
     let (max_tier, max_tier_source) = match (target_tier, effective.active) {
@@ -420,8 +417,8 @@ fn decide_builtin(
             requires_preview: false,
             reason: format!(
                 "tier \"{}\" exceeds max_tier \"{}\" from {src}{}",
-                tier_name(tier),
-                tier_name(effective.max_tier),
+                tier.as_str(),
+                effective.max_tier.as_str(),
                 format_ssh_hint(effective)
             ),
         };
@@ -435,8 +432,8 @@ fn decide_builtin(
             requires_preview: false,
             reason: format!(
                 "tier \"{}\" exceeds target max_tier \"{}\"",
-                tier_name(tier),
-                tier_name(target_tier)
+                tier.as_str(),
+                target_tier.as_str()
             ),
         };
     }
@@ -488,7 +485,7 @@ fn decide_builtin(
             requires_preview: true,
             reason: format!(
                 "builtin {} tool has no qualified preview path under require_preview = true ({src})",
-                tier_name(tier)
+                tier.as_str()
             ),
         };
     }
@@ -566,8 +563,8 @@ fn decide_binding(
             requires_preview: false,
             reason: format!(
                 "tier \"{}\" exceeds max_tier \"{}\" from {src}{}",
-                tier_name(tier),
-                tier_name(effective.max_tier),
+                tier.as_str(),
+                effective.max_tier.as_str(),
                 format_ssh_hint(effective)
             ),
         };
@@ -581,8 +578,8 @@ fn decide_binding(
             requires_preview: false,
             reason: format!(
                 "tier \"{}\" exceeds target max_tier \"{}\"",
-                tier_name(tier),
-                tier_name(target_tier)
+                tier.as_str(),
+                target_tier.as_str()
             ),
         };
     }
@@ -696,16 +693,6 @@ fn required_cap_name(tool: ToolId) -> &'static str {
     }
 }
 
-fn tier_name(tier: RiskTier) -> &'static str {
-    match tier {
-        RiskTier::Observe => "observe",
-        RiskTier::Inspect => "inspect",
-        RiskTier::Preview => "preview",
-        RiskTier::Change => "change",
-        RiskTier::Exec => "exec",
-    }
-}
-
 fn sudo_mode_name(mode: SudoMode) -> &'static str {
     match mode {
         SudoMode::Disabled => "disabled",
@@ -735,16 +722,6 @@ fn format_caps(caps: Capabilities) -> String {
         "none".to_owned()
     } else {
         parts.join(", ")
-    }
-}
-
-fn intersect_caps(a: Capabilities, b: Capabilities) -> Capabilities {
-    Capabilities {
-        named: a.named && b.named,
-        file_read: a.file_read && b.file_read,
-        file_write: a.file_write && b.file_write,
-        exec: a.exec && b.exec,
-        sudo: a.sudo && b.sudo,
     }
 }
 
@@ -845,12 +822,9 @@ fn print_explain_text(report: &ExplainReport) {
     match &report.effective.max_tier_source {
         Some(src) => println!(
             "  max_tier:        {:<10} ({src})",
-            tier_name(report.effective.max_tier)
+            report.effective.max_tier.as_str()
         ),
-        None => println!(
-            "  max_tier:        {}",
-            tier_name(report.effective.max_tier)
-        ),
+        None => println!("  max_tier:        {}", report.effective.max_tier.as_str()),
     }
     match &report.effective.require_preview_source {
         Some(src) => println!(
@@ -862,7 +836,7 @@ fn print_explain_text(report: &ExplainReport) {
     if let Some(threshold) = report.effective.require_confirmation_above {
         println!(
             "  confirmation:    above {:<4} ({})",
-            tier_name(threshold),
+            threshold.as_str(),
             report
                 .effective
                 .require_confirmation_source

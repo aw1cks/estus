@@ -326,13 +326,19 @@ struct QuarantineSettings {
 /// Resolve the two selection layers: the global `[selection]` publishes names,
 /// and each `[targets.<name>.selection]` narrows that set for its own target.
 /// Everything else about a tool lives in its `[tools]` definition.
+struct SelectionResolution {
+    policy: profiles::PolicyEngine,
+    workstation_catalog: Option<(crate::catalog::assets::Catalog, BTreeSet<String>)>,
+}
+
 fn resolve_selection(
     document: &mut Document,
     capabilities: Capabilities,
     yolo: bool,
+    include_lab: bool,
     base: &Path,
     env: &impl Fn(&str) -> Option<OsString>,
-) -> Result<profiles::PolicyEngine, ConfigError> {
+) -> Result<SelectionResolution, ConfigError> {
     // no local definition is a catalog template, which is what pulls the
     // installed inventory in at all. Presets are always catalog data.
     // Builtin wire names are always definable, so naming one never means "load
@@ -368,25 +374,39 @@ fn resolve_selection(
         .values()
         .filter_map(|p| p.selection.as_ref())
         .any(&selection_needs_catalog);
+    let workstation = document.mode == Mode::Workstation;
+    let has_catalog_overlays = document
+        .tools
+        .values()
+        .any(|value| value.get("execution").is_none());
+    let explicit_catalog_root = document
+        .catalog
+        .root
+        .as_ref()
+        .cloned()
+        .or_else(|| env("ESTUS_CATALOG_ROOT").map(PathBuf::from))
+        .map(|p| resolve_path(p, base, "catalog.root"))
+        .transpose()?;
     // A name that has no local definition is enabled from the installed catalog.
     let needs_catalog = selection_needs_catalog(&document.selection)
         || target_needs_catalog
         || profile_needs_catalog
+        || has_catalog_overlays
         || document.catalog.version.is_some()
         || document.catalog.root.is_some();
     let catalog = if needs_catalog {
-        let path = document
-            .catalog
-            .root
-            .as_ref()
-            .cloned()
-            .or_else(|| env("ESTUS_CATALOG_ROOT").map(PathBuf::from))
-            .map(|p| resolve_path(p, base, "catalog.root"))
-            .transpose()?;
         Some(
-            crate::catalog::assets::Catalog::load(path.as_deref())
+            crate::catalog::assets::Catalog::load(explicit_catalog_root.as_deref())
                 .map_err(|e| invalid("catalog", e.reason()))?,
         )
+    } else if workstation && capabilities.named {
+        match explicit_catalog_root.or_else(crate::catalog::assets::discover_default_root) {
+            Some(path) => Some(
+                crate::catalog::assets::Catalog::load(Some(&path))
+                    .map_err(|e| invalid("catalog", e.reason()))?,
+            ),
+            None => None,
+        }
     } else {
         None
     };
@@ -421,7 +441,28 @@ fn resolve_selection(
     // target may still name it, and the intersection below denies it.
     let mut definable = definitions.clone();
     definable.extend(ToolId::ALL.map(|tool| tool.wire_name().to_owned()));
+    let workstation_defaults: BTreeSet<String> = if workstation && capabilities.named {
+        catalog
+            .as_ref()
+            .map(|catalog| {
+                if yolo {
+                    catalog
+                        .yolo_tool_names(include_lab)
+                        .map(str::to_owned)
+                        .collect()
+                } else {
+                    catalog
+                        .workstation_tool_names()
+                        .map(str::to_owned)
+                        .collect()
+                }
+            })
+            .unwrap_or_default()
+    } else {
+        BTreeSet::new()
+    };
     let mut global = permitted_builtins.clone();
+    global.extend(workstation_defaults.iter().cloned());
     global.extend(
         crate::catalog::selection::expand(
             &definable,
@@ -438,7 +479,6 @@ fn resolve_selection(
     // reviewed workstation entry loads on its own unless the site overlays it,
     // and a definition without `targets` takes any destination the destination
     // policy and profiles allow instead of a fixed target list.
-    let workstation = document.mode == Mode::Workstation;
     if let Some(catalog) = &catalog {
         // Builtins have no catalog template and need no materialization.
         let named: BTreeSet<String> = global
@@ -446,15 +486,18 @@ fn resolve_selection(
             .filter(|name| {
                 !workstation
                     || document.tools.contains_key(*name)
-                    || catalog
-                        .manifest()
-                        .tools
-                        .get(*name)
-                        .is_none_or(|template| template.workstation.is_none())
+                    || !workstation_defaults.contains(*name)
             })
             .cloned()
             .collect();
         materialize_catalog_tools(document, catalog, &named, !workstation)?;
+        // Drop catalog overlays explicitly excluded by `[selection] deny` so
+        // the binding compiler does not see an unmaterialized partial table.
+        document.tools.retain(|name, value| {
+            value.get("execution").is_some()
+                || !document.selection.deny.contains(name)
+                || !definitions.contains(name)
+        });
     }
     if let Some(targets) = &mut document.targets {
         for target in targets.values_mut() {
@@ -499,6 +542,10 @@ fn resolve_selection(
         &global,
         &permitted_builtins,
     )?;
+    let allowed_workstation: BTreeSet<String> = workstation_defaults
+        .into_iter()
+        .filter(|name| global.contains(name))
+        .collect();
     // Builtins are published by the capability ceiling; only named tools are
     // compiled, so the compiler sees the difference.
     document.selection.builtins = global.intersection(&permitted_builtins).cloned().collect();
@@ -537,7 +584,14 @@ fn resolve_selection(
         .collect();
     document.selection.presets.clear();
     document.selection.deny.clear();
-    Ok(policy_engine)
+    Ok(SelectionResolution {
+        policy: policy_engine,
+        workstation_catalog: if workstation && capabilities.named {
+            catalog.map(|catalog| (catalog, allowed_workstation))
+        } else {
+            None
+        },
+    })
 }
 
 /// Replace selected catalog names with the installed definition, applying site
@@ -702,7 +756,9 @@ impl Config {
         if document.targets.is_none() && document.mode != Mode::Workstation {
             document.targets = Some(BTreeMap::new());
         }
-        let policy = resolve_selection(&mut document, capabilities, yolo, &base, &env)?;
+        let selection =
+            resolve_selection(&mut document, capabilities, yolo, include_lab, &base, &env)?;
+        let policy = selection.policy;
         let ssh_override = cli
             .ssh_config
             .or_else(|| env("ESTUS_SSH_CONFIG").map(PathBuf::from));
@@ -813,78 +869,50 @@ impl Config {
             document.mode == Mode::Workstation,
         )?;
         validate_bindings(&bindings, document.targets.as_ref(), &document.automation)?;
-        if document.mode == Mode::Workstation && capabilities.named {
-            let catalog_source = match document
-                .catalog
-                .root
-                .clone()
-                .or_else(|| env("ESTUS_CATALOG_ROOT").map(PathBuf::from))
-            {
-                Some(p) => Some(resolve_path(p, &base, "catalog.root")?),
-                None => crate::catalog::assets::discover_default_root(),
-            };
-            if let Some(path) = catalog_source {
-                let catalog = crate::catalog::assets::Catalog::load(Some(&path))
-                    .map_err(|e| invalid("catalog", e.reason()))?;
-                let names: Vec<String> = if yolo {
+        if let Some((catalog, allowed_workstation)) = selection.workstation_catalog {
+            for name in allowed_workstation {
+                if bindings.entries().any(|(_, b)| b.name == name) {
+                    continue;
+                }
+                let entry = if yolo {
                     catalog
-                        .yolo_tool_names(include_lab)
-                        .map(str::to_owned)
-                        .collect()
+                        .load_yolo_entry(&name, include_lab)
+                        .map_err(|e| invalid("catalog", e.reason()))?
                 } else {
                     catalog
-                        .workstation_tool_names()
-                        .map(str::to_owned)
-                        .collect()
+                        .load_workstation_entry(&name)
+                        .map_err(|e| invalid("catalog", e.reason()))?
                 };
-                for name in names {
-                    if bindings.entries().any(|(_, b)| b.name == name) {
-                        continue;
-                    }
-                    let entry = if yolo {
-                        catalog
-                            .load_yolo_entry(&name, include_lab)
-                            .map_err(|e| invalid("catalog", e.reason()))?
-                    } else {
-                        catalog
-                            .load_workstation_entry(&name)
-                            .map_err(|e| invalid("catalog", e.reason()))?
-                    };
-                    match entry {
-                        crate::catalog::assets::WorkstationEntry::Payload {
+                match entry {
+                    crate::catalog::assets::WorkstationEntry::Payload {
+                        definition,
+                        source,
+                        manifest,
+                    } => {
+                        let needs_sudo = definition
+                            .get("authority")
+                            .and_then(toml::Value::as_str)
+                            .is_some_and(|a| a.starts_with("automation:"));
+                        if needs_sudo && !capabilities.sudo {
+                            continue;
+                        }
+                        bindings.push_dynamic_payload(
+                            name,
                             definition,
                             source,
-                            manifest,
-                        } => {
-                            let needs_sudo = definition
-                                .get("authority")
-                                .and_then(toml::Value::as_str)
-                                .is_some_and(|a| a.starts_with("automation:"));
-                            if needs_sudo && !capabilities.sudo {
-                                continue;
-                            }
-                            bindings.push_dynamic_payload(
-                                name,
-                                definition,
-                                source,
-                                &manifest,
-                                &document.limits,
-                            )?;
+                            &manifest,
+                            &document.limits,
+                        )?;
+                    }
+                    crate::catalog::assets::WorkstationEntry::Module { definition } => {
+                        let needs_sudo = definition
+                            .get("authority")
+                            .and_then(toml::Value::as_str)
+                            .is_some_and(|a| a.starts_with("automation:"));
+                        if needs_sudo && !capabilities.sudo {
+                            continue;
                         }
-                        crate::catalog::assets::WorkstationEntry::Module { definition } => {
-                            let needs_sudo = definition
-                                .get("authority")
-                                .and_then(toml::Value::as_str)
-                                .is_some_and(|a| a.starts_with("automation:"));
-                            if needs_sudo && !capabilities.sudo {
-                                continue;
-                            }
-                            bindings.push_dynamic_ansible_module(
-                                name,
-                                definition,
-                                &document.limits,
-                            )?;
-                        }
+                        bindings.push_dynamic_ansible_module(name, definition, &document.limits)?;
                     }
                 }
             }
@@ -2285,6 +2313,71 @@ selection = {{ deny = ["observe"] }}
             ))
             .is_err()
         );
+    }
+
+    #[test]
+    fn workstation_selection_deny_and_standalone_overlays_work_with_default_tools() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("catalog");
+        // 1. Standalone overlay without repeating `[selection] allow` narrows a
+        //    default workstation catalog tool cleanly.
+        let narrowed = load(&format!(
+            "mode = 'workstation'\n[catalog]\nroot={root:?}\n[tools.observe_systemd_unit]\nfixed_args = {{ allowed_units = ['nginx.service'] }}\n"
+        ))
+        .expect("standalone workstation overlay");
+        let (id, unit) = narrowed
+            .bindings
+            .entries()
+            .find(|(_, b)| b.name == "observe_systemd_unit")
+            .expect("overlaid binding");
+        assert!(narrowed.binding_enabled(id));
+        assert!(unit.has_dynamic_targets());
+        assert!(
+            narrowed
+                .bindings
+                .entries()
+                .any(|(id, b)| b.name == "observe_cpu" && narrowed.binding_enabled(id)),
+            "other default workstation tools stay enabled"
+        );
+
+        // 2. Top-level `[selection] deny` removes a default workstation tool.
+        let denied = load(&format!(
+            "mode = 'workstation'\n[catalog]\nroot={root:?}\n[selection]\ndeny = ['inspect_sockets']\n"
+        ))
+        .expect("top-level deny of workstation tool");
+        assert!(
+            !denied
+                .bindings
+                .entries()
+                .any(|(_, b)| b.name == "inspect_sockets"),
+            "denied workstation tool must not be loaded"
+        );
+        assert!(
+            denied
+                .bindings
+                .entries()
+                .any(|(id, b)| b.name == "observe_cpu" && denied.binding_enabled(id))
+        );
+
+        // 3. A deny-only profile selection preserves default workstation catalog tools.
+        let profile_denied = load(&format!(
+            "mode = 'workstation'\n[catalog]\nroot={root:?}\n[profiles.no-shell]\nextends = 'dev'\nselection = {{ deny = ['exec_command'] }}\n[[groups]]\nname = 'no-shell'\nmatch_hosts = ['web-*']\n"
+        ))
+        .expect("deny-only profile selection");
+        let effective = profile_denied.evaluate_host_policy("web-01");
+        assert!(
+            effective.selection.as_ref().is_some_and(
+                |allowed| allowed.contains("observe_cpu") && !allowed.contains("exec_command")
+            ),
+            "deny-only profile must retain workstation catalog tools"
+        );
+
+        // 4. A deny-only target selection preserves default workstation catalog tools.
+        let target_denied = load(&format!(
+            "mode = 'workstation'\n[catalog]\nroot={root:?}\n[targets.web]\nssh_host = 'web'\nselection = {{ deny = ['exec_command'] }}\n"
+        ))
+        .expect("deny-only target selection");
+        assert!(target_denied.target_permits_tool_name("web", "observe_cpu"));
+        assert!(!target_denied.target_permits_tool_name("web", "exec_command"));
     }
 }
 

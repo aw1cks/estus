@@ -251,7 +251,7 @@ impl Config {
         // The policy a call to this host meets: the global ceiling narrowed by
         // every matched profile and the target's own `max_tier`.
         let capabilities = if effective.active {
-            intersect(self.capabilities, effective.capabilities)
+            self.capabilities.intersect(effective.capabilities)
         } else {
             self.capabilities
         };
@@ -351,16 +351,6 @@ impl Config {
             }
         }
         Some(summary)
-    }
-}
-
-fn intersect(a: Capabilities, b: Capabilities) -> Capabilities {
-    Capabilities {
-        named: a.named && b.named,
-        file_read: a.file_read && b.file_read,
-        file_write: a.file_write && b.file_write,
-        exec: a.exec && b.exec,
-        sudo: a.sudo && b.sudo,
     }
 }
 

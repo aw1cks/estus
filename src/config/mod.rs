@@ -132,6 +132,18 @@ pub(crate) enum RiskTier {
     Exec,
 }
 
+impl RiskTier {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Observe => "observe",
+            Self::Inspect => "inspect",
+            Self::Preview => "preview",
+            Self::Change => "change",
+            Self::Exec => "exec",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Capabilities {
@@ -166,6 +178,16 @@ impl Capabilities {
             file_write: false,
             exec: false,
             sudo: false,
+        }
+    }
+
+    pub(crate) const fn intersect(self, other: Self) -> Self {
+        Self {
+            named: self.named && other.named,
+            file_read: self.file_read && other.file_read,
+            file_write: self.file_write && other.file_write,
+            exec: self.exec && other.exec,
+            sudo: self.sudo && other.sudo,
         }
     }
 }

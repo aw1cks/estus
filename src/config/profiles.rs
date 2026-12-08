@@ -471,16 +471,23 @@ impl PolicyEngine {
                     "exclude_hosts narrows match_hosts and requires it",
                 ));
             }
-            if group.match_hosts.len() > MAX_PATTERNS_PER_GROUP
-                || group.exclude_hosts.len() > MAX_PATTERNS_PER_GROUP
-            {
+            if group.match_hosts.len() > MAX_PATTERNS_PER_GROUP {
                 return Err(invalid(
                     "groups.*.match_hosts",
                     "too many host patterns in a group",
                 ));
             }
-            for pattern in group.match_hosts.iter().chain(&group.exclude_hosts) {
-                validate_host_pattern(pattern)?;
+            if group.exclude_hosts.len() > MAX_PATTERNS_PER_GROUP {
+                return Err(invalid(
+                    "groups.*.exclude_hosts",
+                    "too many host patterns in a group",
+                ));
+            }
+            for pattern in &group.match_hosts {
+                validate_host_pattern(pattern, "groups.*.match_hosts")?;
+            }
+            for pattern in &group.exclude_hosts {
+                validate_host_pattern(pattern, "groups.*.exclude_hosts")?;
             }
             if group.match_labels.len() > 16 {
                 return Err(invalid(
@@ -811,7 +818,7 @@ fn reduce_lattice(
         {
             require_confirmation_for_probes_source = Some(label.clone());
         }
-        capabilities = intersect_capabilities(capabilities, profile.capabilities);
+        capabilities = capabilities.intersect(profile.capabilities);
         sudo = Some(match sudo {
             None => profile.sudo.clone(),
             Some(current) => intersect_sudo(current, &profile.sudo),
@@ -845,16 +852,6 @@ fn reduce_lattice(
         max_tier_source,
         require_preview_source,
         denied_source,
-    }
-}
-
-fn intersect_capabilities(a: Capabilities, b: Capabilities) -> Capabilities {
-    Capabilities {
-        named: a.named && b.named,
-        file_read: a.file_read && b.file_read,
-        file_write: a.file_write && b.file_write,
-        exec: a.exec && b.exec,
-        sudo: a.sudo && b.sudo,
     }
 }
 
@@ -1141,7 +1138,7 @@ fn validate_identifier(name: &str, field: &'static str) -> Result<(), ConfigErro
     Ok(())
 }
 
-fn validate_host_pattern(pattern: &str) -> Result<(), ConfigError> {
+fn validate_host_pattern(pattern: &str, field: &'static str) -> Result<(), ConfigError> {
     if pattern.is_empty()
         || pattern.len() > MAX_PATTERN_BYTES
         || pattern
@@ -1149,13 +1146,13 @@ fn validate_host_pattern(pattern: &str) -> Result<(), ConfigError> {
             .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
     {
         return Err(invalid(
-            "groups.*.match_hosts",
+            field,
             "host pattern must be a bounded non-empty string without whitespace or control characters",
         ));
     }
     if pattern.starts_with('!') {
         return Err(invalid(
-            "groups.*.match_hosts",
+            field,
             "a leading '!' does not negate a host pattern; list the pattern in exclude_hosts",
         ));
     }
@@ -1168,7 +1165,7 @@ fn validate_host_pattern(pattern: &str) -> Result<(), ConfigError> {
         }
         let Some((_, width)) = match_class(&bytes[index..], b'a') else {
             return Err(invalid(
-                "groups.*.match_hosts",
+                field,
                 "a '[' must open a non-empty character class such as [0-9] or [!a-c], closed by ']'",
             ));
         };
@@ -1710,5 +1707,44 @@ match_hosts = ["*-01"]
         let plain = load_text("default_profile = 'dev'\n", &[]).expect("load config");
         let dev = plain.evaluate_host_policy("web-01");
         assert!(!dev.requires_confirmation(RiskTier::Exec, true));
+    }
+
+    #[test]
+    fn exclude_hosts_validation_errors_report_exclude_hosts_field() {
+        use crate::config::test_support::load_text;
+        let bad_pattern = load_text(
+            r#"
+mode = "workstation"
+[[groups]]
+name = "prod"
+match_hosts = ["prod-*"]
+exclude_hosts = ["[unclosed"]
+"#,
+            &[],
+        )
+        .err()
+        .expect("bad exclude_hosts pattern should fail");
+        assert!(
+            bad_pattern
+                .to_string()
+                .starts_with("groups.*.exclude_hosts:"),
+            "unexpected error: {bad_pattern}"
+        );
+        let too_many: String = (0..65)
+            .map(|i| format!("\"host-{i}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let overflow = load_text(
+            &format!(
+                "mode = \"workstation\"\n[[groups]]\nname = \"prod\"\nmatch_hosts = [\"prod-*\"]\nexclude_hosts = [{too_many}]\n"
+            ),
+            &[],
+        )
+        .err()
+        .expect("too many exclude_hosts patterns should fail");
+        assert!(
+            overflow.to_string().starts_with("groups.*.exclude_hosts:"),
+            "unexpected error: {overflow}"
+        );
     }
 }
