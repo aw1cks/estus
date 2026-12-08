@@ -118,11 +118,14 @@ fn run_can_i(config: &Config, tool: &str, host: &str, json: bool) -> ExitCode {
             Err(_) => return ExitCode::from(2),
         }
     } else if report.allowed {
-        match (report.requires_preview, &report.confirmation_source) {
-            (false, None) => println!("yes"),
-            (true, _) => println!("yes  ({})", report.reason),
-            (false, Some(source)) => println!("yes  (the user must confirm: {source})"),
-        }
+        println!(
+            "{}",
+            format_can_i_allowed(
+                report.requires_preview,
+                &report.reason,
+                report.confirmation_source.as_deref(),
+            )
+        );
     } else {
         println!("no   ({})", report.reason);
     }
@@ -907,6 +910,41 @@ fn print_explain_text(report: &ExplainReport) {
         println!(
             "  must confirm:    {}",
             report.tools.requires_confirmation.join(", ")
+        );
+    }
+}
+
+fn format_can_i_allowed(
+    requires_preview: bool,
+    reason: &str,
+    confirmation_source: Option<&str>,
+) -> String {
+    match (requires_preview, confirmation_source) {
+        (false, None) => "yes".to_owned(),
+        (true, None) => format!("yes  ({reason})"),
+        (false, Some(source)) => format!("yes  (the user must confirm: {source})"),
+        (true, Some(source)) => format!("yes  ({reason}; the user must confirm: {source})"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_can_i_allowed;
+
+    #[test]
+    fn can_i_text_reports_both_preview_and_confirmation_when_both_apply() {
+        assert_eq!(format_can_i_allowed(false, "ok", None), "yes");
+        assert_eq!(
+            format_can_i_allowed(true, "requires a matching preview", None),
+            "yes  (requires a matching preview)"
+        );
+        assert_eq!(
+            format_can_i_allowed(false, "ok", Some("group \"prod\"")),
+            "yes  (the user must confirm: group \"prod\")"
+        );
+        assert_eq!(
+            format_can_i_allowed(true, "requires a matching preview", Some("group \"prod\"")),
+            "yes  (requires a matching preview; the user must confirm: group \"prod\")"
         );
     }
 }
