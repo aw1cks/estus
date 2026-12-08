@@ -9,6 +9,7 @@ import estus_runtime
 PROJECTION_BOUND = 16384
 MAX_NODES = 1024
 MAX_MOUNTS = 256
+MAX_PROBE_MOUNTS = 2048
 MAX_PATH = 4096
 FSTYPE_PATTERN = re.compile(r'[A-Za-z0-9._-]{1,32}')
 MOUNT_FIELDS = [
@@ -31,18 +32,23 @@ def node_count(value):
 
 
 def unescape_octal(value):
-    out = []
+    out = bytearray()
     index = 0
-    while index < len(value):
-        if value[index] == '\\' and index + 3 < len(value) and value[index + 1:index + 4].isdigit():
-            try:
-                out.append(chr(int(value[index + 1:index + 4], 8)))
-            except ValueError:
-                out.append(value[index])
+    length = len(value)
+    while index < length:
+        if (
+            value[index] == '\\'
+            and index + 3 < length
+            and value[index + 1] in '0123'
+            and value[index + 2] in '01234567'
+            and value[index + 3] in '01234567'
+        ):
+            out.append(int(value[index + 1:index + 4], 8))
+            index += 4
         else:
-            out.append(value[index])
-        index += 1
-    return ''.join(out)
+            out.extend(value[index].encode('utf-8'))
+            index += 1
+    return out.decode('utf-8', 'replace')
 
 
 def path_components(path):
@@ -95,8 +101,8 @@ def collect(rows, path=None, fstype=None):
     # Filters run before the row cap and the projection budget, so truncation
     # describes only the selected mounts.
     rows = select_rows(rows, path, fstype)
-    capped = max(0, len(rows) - MAX_MOUNTS)
-    rows = rows[:MAX_MOUNTS]
+    capped = max(0, len(rows) - MAX_PROBE_MOUNTS)
+    rows = rows[:MAX_PROBE_MOUNTS]
 
     mounts = []
     unreadable = 0
@@ -114,6 +120,17 @@ def collect(rows, path=None, fstype=None):
             record['inode_total'] = status.f_files
             record['inode_available'] = status.f_favail
         mounts.append(record)
+
+    # Enforce MAX_MOUNTS by dropping unreadable mounts from the end first, so
+    # readable filesystems beyond index 255 survive on busy container nodes.
+    while len(mounts) > MAX_MOUNTS:
+        index = len(mounts) - 1
+        if unreadable:
+            while 'size_total' in mounts[index]:
+                index -= 1
+            unreadable -= 1
+        del mounts[index]
+        capped += 1
 
     result = {
         'source': 'proc mounts',

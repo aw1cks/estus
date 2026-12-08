@@ -830,6 +830,84 @@ fn storage_mounts_keep_readable_filesystems_when_over_budget() -> Result<()> {
 }
 
 #[test]
+fn storage_mounts_unescape_octal_and_survive_past_max_mounts_when_readable() -> Result<()> {
+    assert_eq!(
+        parsed(
+            "observe_storage_mounts",
+            "unescape_octal",
+            json!(["/data\\040dir"])
+        )?,
+        json!("/data dir")
+    );
+    assert_eq!(
+        parsed(
+            "observe_storage_mounts",
+            "unescape_octal",
+            json!(["/a\\134b\\011c\\012d"])
+        )?,
+        json!("/a\\b\tc\nd")
+    );
+    assert_eq!(
+        parsed(
+            "observe_storage_mounts",
+            "unescape_octal",
+            json!(["/mnt/\\303\\251"])
+        )?,
+        json!("/mnt/é")
+    );
+    assert_eq!(
+        parsed(
+            "observe_storage_mounts",
+            "unescape_octal",
+            json!(["/mnt/\\999/\\400"])
+        )?,
+        json!("/mnt/\\999/\\400")
+    );
+    // Even with >256 (MAX_MOUNTS) unreadable kubelet mounts ahead of a readable
+    // filesystem, the readable filesystem survives eviction.
+    let mut rows: Vec<Value> = (0..300)
+        .map(|i| {
+            json!([
+                format!("/estus-fixture/kubelet/pods/{i:03}/volumes/kubernetes.io~projected/token"),
+                "tmpfs",
+                "tmpfs"
+            ])
+        })
+        .collect();
+    rows.push(json!(["/", "/dev/root", "ext4"]));
+    let result = parsed(
+        "observe_storage_mounts",
+        "collect",
+        json!([rows, null, null]),
+    )?;
+    assert_eq!(result["truncated"], true);
+    let mounts = result["mounts"].as_array().context("mounts")?;
+    let root = mounts.last().context("trailing readable mount")?;
+    assert_eq!(root["mount"], "/");
+    assert!(root["size_total"].is_u64());
+    Ok(())
+}
+
+#[test]
+fn inspect_sockets_parses_interface_scoped_addresses() -> Result<()> {
+    for (endpoint, expected_scoped, expected_bare, expected_port) in [
+        ("127.0.0.53%lo:53", "127.0.0.53%lo", "127.0.0.53", "53"),
+        ("[fe80::1]%eth0:22", "fe80::1%eth0", "fe80::1", "22"),
+        ("[fe80::1%eth0]:22", "fe80::1%eth0", "fe80::1", "22"),
+        ("[::1]:443", "::1", "::1", "443"),
+        ("127.0.0.1:8080", "127.0.0.1", "127.0.0.1", "8080"),
+        ("*:22", "*", "*", "22"),
+    ] {
+        assert_eq!(
+            parsed("inspect_sockets", "parse_endpoint", json!([endpoint]))?,
+            json!([expected_scoped, expected_bare, expected_port]),
+            "endpoint {endpoint}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn systemd_units_pages_cover_every_row_once_and_fail_closed() -> Result<()> {
     let head = json!({"scope":"system","unit_pattern":"*","view":"loaded","unit_type":"service","state":"active"});
     let rows: Vec<Value> = (0..300)

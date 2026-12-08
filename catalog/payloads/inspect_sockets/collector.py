@@ -1,4 +1,20 @@
 import estus_runtime
+def parse_endpoint(endpoint):
+    address, port = endpoint.rsplit(':', 1)
+    zone = ''
+    if address.startswith('['):
+        end = address.find(']')
+        if end != -1:
+            zone = address[end + 1:]
+            address = address[1:end]
+    if '%' in address:
+        bare, suffix = address.split('%', 1)
+        zone = '%' + suffix
+    else:
+        bare = address
+    return bare + zone, bare, port
+
+
 def main():
     import json, os
     p = {k:v for k,v in estus_runtime.request()[0].items() if v is not None}
@@ -49,11 +65,11 @@ def main():
         cells=line.split()
         if len(cells)!=5: raise ValueError('unexpected socket inspection format')
         state,rq,sq,local,peer=cells
-        la,lp=local.rsplit(':',1); pa,pp=peer.rsplit(':',1)
-        la=la.strip('[]'); pa=pa.strip('[]')
+        la,la_bare,lp=parse_endpoint(local)
+        pa,_pa_bare,pp=parse_endpoint(peer)
         if p.get('state')=='listening' and state not in ('LISTEN','UNCONN'): continue
         if p.get('state')=='established' and state!='ESTAB': continue
-        if 'address' in p and la!=p['address']: continue
+        if 'address' in p and p['address'] not in (la, la_bare): continue
         if 'local_port' in p and lp!=str(p['local_port']): continue
         # Only sockets bound to an approved local port are reported.
         if lp=='*' or ('*' not in ports and int(lp) not in ports): continue
