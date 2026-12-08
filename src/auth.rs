@@ -258,6 +258,38 @@ fn build_explain(config: &Config, host: &str) -> ExplainReport {
     }
 }
 
+/// Whether static policy (host reachability, capabilities, tier, selection,
+/// sudo route, and static `require_preview` eligibility) permits `tool_name`
+/// on `host`. Used by confirmation so calls policy will immediately deny are
+/// refused unprompted, matching `estus auth can-i`.
+pub(crate) fn static_policy_allows(
+    config: &Config,
+    tool_name: &str,
+    host: &str,
+    effective: &EffectivePolicy,
+) -> bool {
+    let (host_ok, _) = check_host_reachable(config, host, effective);
+    if !host_ok {
+        return false;
+    }
+    let decision =
+        if let Some(tool_id) = ToolId::ALL.into_iter().find(|t| t.wire_name() == tool_name) {
+            decide_builtin(config, tool_id, host, effective)
+        } else if let Some((id, binding)) = config
+            .bindings()
+            .entries()
+            .find(|(_, b)| b.name == tool_name)
+        {
+            if !config.binding_enabled(id) {
+                return false;
+            }
+            decide_binding(config, binding, host, effective)
+        } else {
+            return false;
+        };
+    decision.allowed
+}
+
 fn build_can_i(config: &Config, tool_name: &str, host: &str) -> CanIReport {
     let effective = config.evaluate_host_policy(host);
     let (host_ok, host_reason) = check_host_reachable(config, host, &effective);

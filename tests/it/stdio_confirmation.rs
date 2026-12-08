@@ -241,6 +241,20 @@ async fn input_required_confirmation_is_single_use_and_bound_to_the_call() -> Re
         swapped["requestState"] = json!(state);
         server.send(call(6, swapped)).await?;
         ensure!(error_code(&server.response(6).await?) == "policy_denied");
+
+        // Retrying with a requestState token but no inputResponses consumes
+        // the token and declines instead of re-prompting in a loop.
+        server.send(call(7, exec_params("true"))).await?;
+        let state = ask(server.response(7).await?)?;
+        let mut cancelled = exec_params("true");
+        cancelled["requestState"] = json!(state);
+        server.send(call(8, cancelled)).await?;
+        let declined = server.response(8).await?;
+        ensure!(
+            declined["result"]["resultType"] != "input_required",
+            "{declined}"
+        );
+        ensure!(error_code(&declined) == "policy_denied", "{declined}");
         Ok::<_, anyhow::Error>(())
     }
     .await;
@@ -248,7 +262,18 @@ async fn input_required_confirmation_is_single_use_and_bound_to_the_call() -> Re
     scenario?;
     let (status, stderr) = finished?;
     ensure!(status.success());
-    ensure!(confirmations(&stderr)? == ["accepted", "declined", "declined"]);
+    ensure!(
+        confirmations(&stderr)?
+            == [
+                "requested",
+                "accepted",
+                "declined",
+                "requested",
+                "declined",
+                "requested",
+                "declined"
+            ]
+    );
     Ok(())
 }
 
@@ -362,5 +387,60 @@ async fn external_mode_skips_the_prompt_but_not_the_policy() -> Result<()> {
         ensure!(confirmed.contains(&json!("exec_command")), "{explain}");
         ensure!(!confirmed.contains(&json!("observe_stat")), "{explain}");
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn malformed_or_policy_denied_calls_are_refused_without_prompting() -> Result<()> {
+    let cfg = format!(
+        "{}[profiles.limited]\nextends = 'prod-change'\nrequire_confirmation_above = 'inspect'\n[[groups]]\nname = 'limited'\nmatch_hosts = ['locked-*']\n",
+        config()?
+    );
+    let (mut server, _directory) = server_with_config(&cfg)?;
+    let scenario = async {
+        initialize_with(&mut server, json!({"elicitation": {"form": {}}})).await?;
+        // 1. Unknown argument field (fails schema validation) must not prompt.
+        server
+            .send(json!({
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": {
+                    "name": "exec_command",
+                    "arguments": {"host": "dev-01", "command": "true", "injected": "x"}
+                }
+            }))
+            .await?;
+        let malformed = next_correlated(&mut server).await?;
+        ensure!(malformed["id"] == 2, "malformed call prompted: {malformed}");
+        ensure!(malformed.get("error").is_some(), "{malformed}");
+
+        // 2. Call whose tier <= max_tier (change <= change) but capability is
+        //    disabled (prod-change sets file_write = false) must not prompt.
+        server
+            .send(json!({
+                "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                "params": {
+                    "name": "change_file_write",
+                    "arguments": {"host": "locked-01", "path": "/tmp/x", "content": "hi"}
+                }
+            }))
+            .await?;
+        let denied = next_correlated(&mut server).await?;
+        ensure!(
+            denied["id"] == 3,
+            "capability-denied call prompted: {denied}"
+        );
+        ensure!(error_code(&denied) == "policy_denied", "{denied}");
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    let finished = server.finish().await;
+    scenario?;
+    let (status, stderr) = finished?;
+    ensure!(status.success());
+    ensure!(
+        confirmations(&stderr)?.is_empty(),
+        "unexpected confirmation audit: {:?}",
+        confirmations(&stderr)?
+    );
     Ok(())
 }
