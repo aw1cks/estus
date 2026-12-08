@@ -212,7 +212,8 @@ fn clip(text: &str, max_bytes: usize, max_lines: usize) -> (String, Option<Strin
 }
 
 /// Characters that can spoof terminal or Markdown UI: C0/C1/DEL controls,
-/// Unicode line/paragraph separators, and bidirectional override/isolate marks.
+/// soft hyphen, zero-width/invisible formatting characters, Unicode
+/// line/paragraph separators, bidirectional overrides/isolates, and tag block.
 fn is_unsafe_control(ch: char, keep_newlines: bool) -> bool {
     let code = ch as u32;
     if keep_newlines && matches!(ch, '\n' | '\t') {
@@ -222,7 +223,14 @@ fn is_unsafe_control(ch: char, keep_newlines: bool) -> bool {
         || (0x7F..=0x9F).contains(&code)
         || matches!(
             code,
-            0x061C | 0x200E | 0x200F | 0x2028 | 0x2029 | 0x202A..=0x202E | 0x2066..=0x2069
+            0x00AD
+                | 0x061C
+                | 0x200B..=0x200F
+                | 0x2028..=0x202E
+                | 0x2060..=0x2064
+                | 0x2066..=0x2069
+                | 0xFEFF
+                | 0xE0000..=0xE007F
         )
 }
 
@@ -432,13 +440,6 @@ impl Estus {
         call: &CallToolRequestParams,
         context: &RequestContext<RoleServer>,
     ) -> Result<Option<CallToolResponse>, ErrorData> {
-        // Reject invalid argument shapes in the handler without prompting.
-        let raw_args = Value::Object(call.arguments.clone().unwrap_or_default());
-        if let Some(schema) = self.state.input_schemas.get(call.name.as_ref())
-            && !schema.validator.is_valid(&raw_args)
-        {
-            return Ok(None);
-        }
         let Some(host) = call
             .arguments
             .as_ref()
@@ -452,13 +453,49 @@ impl Estus {
         };
         let tier = kind.tier;
         let effective = self.state.config.evaluate_host_policy(host);
-        // A call static policy denies anyway is refused by its handler, unprompted.
-        if !crate::auth::static_policy_allows(&self.state.config, &call.name, host, &effective) {
-            return Ok(None);
-        }
         let Some(source) = effective.confirmation_source(tier, kind.probe) else {
             return Ok(None);
         };
+        // Fail closed before prompting on invalid argument shapes or static policy
+        // denials so neither check can ever skip confirmation and dispatch.
+        let reject = |host: Option<&str>, error: &ToolError| {
+            crate::audit::Metadata {
+                call: crate::audit::Call::of(&context.extensions),
+                tool: &call.name,
+                host,
+                identity_role: if kind.sudo {
+                    crate::config::IdentityRole::Elevated
+                } else {
+                    crate::config::IdentityRole::Ordinary
+                },
+                sudo_mode: None,
+                user: None,
+                program: None,
+                binding_revision: None,
+                executor: None,
+            }
+            .reject(Instant::now(), error);
+        };
+        let raw_args = Value::Object(call.arguments.clone().unwrap_or_default());
+        if let Some(schema) = self.state.input_schemas.get(call.name.as_ref())
+            && !schema.validator.is_valid(&raw_args)
+        {
+            let error = ToolError::new(
+                ErrorCode::InvalidArgument,
+                "Arguments do not match the tool input schema",
+                false,
+            );
+            reject(None, &error);
+            return Err(super::handlers::shape_error(Some(schema), &raw_args));
+        }
+        if let Some(error) =
+            crate::auth::static_policy_denial(&self.state.config, &call.name, host, &effective)
+        {
+            reject(Some(host), &error);
+            return ReplyBudget::new(&context.id)?
+                .result(ToolReply::<Value>::failure(error))
+                .map(|result| Some(result.into()));
+        }
         let audit = |outcome: &str| {
             crate::audit::emit(&json!({
                 "event": "confirmation",
@@ -724,6 +761,9 @@ mod tests {
             !text.contains('\u{202e}'),
             "bidi override must be escaped: {text}"
         );
+        // Zero-width, soft hyphen, and tag characters are also escaped.
+        let sneaky = code_span("prod\u{200b}\u{feff}\u{e0041}-01");
+        assert_eq!(sneaky, "`prod\\u{200b}\\u{feff}\\u{e0041}-01`");
         assert!(text.contains("\\x1b[31mhi\\x1b[0m\\u{202e}rm -rf /"));
     }
 }
