@@ -29,24 +29,49 @@ pub(super) enum Sink {
     File(File),
     #[cfg(target_os = "linux")]
     Journald(std::os::unix::net::UnixDatagram),
+    #[cfg(test)]
+    Buffer {
+        lines: Vec<Vec<u8>>,
+        fail_next: usize,
+    },
 }
 
 impl Sink {
-    /// Append-only, created owner-only, regular files only. Opened without
-    /// blocking so a FIFO cannot hang startup; the check below rejects it.
-    pub(super) fn file(path: &Path) -> Result<Self, &'static str> {
+    /// Append-only, created owner-only, regular files only (never follows symlinks).
+    /// Opened without blocking so a FIFO cannot hang startup; the metadata check
+    /// below rejects non-regular files and reports whether an existing file is
+    /// world-accessible (`mode & 0o007 != 0`).
+    pub(super) fn file(path: &Path) -> Result<(Self, bool), &'static str> {
         let mut options = std::fs::OpenOptions::new();
         options.create(true).append(true);
         #[cfg(unix)]
-        {
+        let file = {
             use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600).custom_flags(nix::libc::O_NONBLOCK);
-        }
+            options
+                .mode(0o600)
+                .custom_flags(nix::libc::O_NONBLOCK | nix::libc::O_NOFOLLOW);
+            options
+                .open(path)
+                .map_err(|_| "cannot open the audit file for appending")?
+        };
+        #[cfg(windows)]
+        let file = crate::windows_fs::open_no_follow(&mut options, path)
+            .map_err(|_| "cannot open the audit file for appending")?;
+        #[cfg(not(any(unix, windows)))]
         let file = options
             .open(path)
             .map_err(|_| "cannot open the audit file for appending")?;
         match file.metadata() {
-            Ok(metadata) if metadata.is_file() => Ok(Self::File(file)),
+            Ok(metadata) if metadata.is_file() => {
+                #[cfg(unix)]
+                let world_accessible = {
+                    use std::os::unix::fs::PermissionsExt;
+                    (metadata.permissions().mode() & 0o007) != 0
+                };
+                #[cfg(not(unix))]
+                let world_accessible = false;
+                Ok((Self::File(file), world_accessible))
+            }
             _ => Err("must be a regular file"),
         }
     }
@@ -75,6 +100,29 @@ impl Sink {
             Self::Journald(socket) => socket
                 .send_to(&journal_datagram(line), JOURNAL_SOCKET)
                 .map(drop),
+            #[cfg(test)]
+            Self::Buffer { lines, fail_next } => {
+                if *fail_next > 0 {
+                    *fail_next -= 1;
+                    return Err(io::Error::other("injected sink failure"));
+                }
+                lines.push(line.to_vec());
+                Ok(())
+            }
+        }
+    }
+}
+
+struct ActiveSink {
+    sink: Sink,
+    unsent_losses: u64,
+}
+
+impl ActiveSink {
+    fn new(sink: Sink) -> Self {
+        Self {
+            sink,
+            unsent_losses: 0,
         }
     }
 }
@@ -147,20 +195,22 @@ pub(super) fn spawn(
 
 fn run(receiver: &Receiver<Message>, delivery: &Delivery, pending: &Mutex<Vec<Sink>>) {
     let process = Id::process();
-    let mut active = vec![Sink::Stderr];
+    let mut active = vec![ActiveSink::new(Sink::Stderr)];
     let mut next = receiver.recv().ok();
     while let Some(message) = next {
-        active.append(&mut pending.lock().unwrap_or_else(PoisonError::into_inner));
-        if let Message::Record(record) = &message {
-            write_all(&mut active, &record.line, delivery);
+        for sink in pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .drain(..)
+        {
+            active.push(ActiveSink::new(sink));
         }
-        let dropped = delivery.dropped.swap(0, Ordering::Relaxed);
-        if dropped != 0 {
-            let loss = format!(
-                "{{\"event\":\"diagnostic_loss\",\"dropped_records\":{dropped},\"process_id\":\"{process}\"}}\n"
-            );
-            write_all(&mut active, loss.as_bytes(), delivery);
-        }
+        let record_line = match &message {
+            Message::Record(record) => Some(record.line.as_slice()),
+            Message::Wake => None,
+        };
+        let queue_drops = delivery.dropped.swap(0, Ordering::Relaxed);
+        deliver_step(&mut active, record_line, queue_drops, process);
         if active.is_empty() {
             break;
         }
@@ -172,15 +222,47 @@ fn run(receiver: &Receiver<Message>, delivery: &Delivery, pending: &Mutex<Vec<Si
     }
 }
 
-/// A closed stderr is terminal and never retried. A file or journal failure
-/// loses this record and is counted; the sink stays for the next one.
-fn write_all(active: &mut Vec<Sink>, line: &[u8], delivery: &Delivery) {
-    active.retain_mut(|sink| match sink.write(line) {
-        Ok(()) => true,
-        Err(_) if matches!(sink, Sink::Stderr) => false,
-        Err(_) => {
-            delivery.lost();
-            true
+/// Deliver one record and any accumulated losses per sink.
+///
+/// Each sink tracks its own unsent drop count so a transient failure on one
+/// durable sink (such as ENOSPC or EAGAIN) neither loses previous counts nor
+/// emits spurious `diagnostic_loss` records to other healthy sinks.
+fn deliver_step(
+    active: &mut Vec<ActiveSink>,
+    record_line: Option<&[u8]>,
+    queue_drops: u64,
+    process: Id,
+) {
+    if queue_drops != 0 {
+        for entry in active.iter_mut() {
+            entry.unsent_losses = entry.unsent_losses.saturating_add(queue_drops);
+        }
+    }
+    if let Some(line) = record_line {
+        active.retain_mut(|entry| match entry.sink.write(line) {
+            Ok(()) => true,
+            Err(_) if matches!(entry.sink, Sink::Stderr) => false,
+            Err(_) => {
+                entry.unsent_losses = entry.unsent_losses.saturating_add(1);
+                true
+            }
+        });
+    }
+    active.retain_mut(|entry| {
+        if entry.unsent_losses == 0 {
+            return true;
+        }
+        let dropped = entry.unsent_losses;
+        let loss = format!(
+            "{{\"event\":\"diagnostic_loss\",\"dropped_records\":{dropped},\"process_id\":\"{process}\"}}\n"
+        );
+        match entry.sink.write(loss.as_bytes()) {
+            Ok(()) => {
+                entry.unsent_losses = 0;
+                true
+            }
+            Err(_) if matches!(entry.sink, Sink::Stderr) => false,
+            Err(_) => true,
         }
     });
 }
@@ -222,13 +304,14 @@ mod tests {
     }
 
     #[test]
-    fn file_sink_appends_owner_only_and_rejects_non_files() {
+    fn file_sink_appends_owner_only_rejects_symlinks_and_flags_world_readable() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("audit.jsonl");
         for line in [&b"{\"a\":1}\n"[..], b"{\"b\":2}\n"] {
-            let Ok(mut sink) = Sink::file(&path) else {
+            let Ok((mut sink, world_accessible)) = Sink::file(&path) else {
                 panic!("file sink");
             };
+            assert!(!world_accessible);
             sink.write(line).unwrap();
         }
         assert_eq!(std::fs::read(&path).unwrap(), b"{\"a\":1}\n{\"b\":2}\n");
@@ -239,8 +322,61 @@ mod tests {
                 std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
                 0o600
             );
+            // Symlinks must be rejected via O_NOFOLLOW.
+            let link = dir.path().join("link.jsonl");
+            std::os::unix::fs::symlink(&path, &link).unwrap();
+            assert!(Sink::file(&link).is_err());
+
+            // Group-readable (0640) is accepted without warning; world-readable (0644) flags warning.
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+            assert!(!Sink::file(&path).unwrap().1);
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(Sink::file(&path).unwrap().1);
         }
         assert!(Sink::file(dir.path()).is_err());
         assert!(Sink::file(&dir.path().join("missing/audit.jsonl")).is_err());
+    }
+
+    #[test]
+    fn per_sink_loss_accounting_preserves_counts_and_isolates_healthy_sinks() {
+        let process = Id::call();
+        let mut active = vec![
+            ActiveSink::new(Sink::Buffer {
+                lines: Vec::new(),
+                fail_next: 0,
+            }),
+            ActiveSink::new(Sink::Buffer {
+                lines: Vec::new(),
+                fail_next: 2,
+            }),
+        ];
+        // 10 queue drops + 1 record: healthy sink receives the record and
+        // dropped_records=10; failing sink fails on the record (+1 => 11) and
+        // fails on its diagnostic_loss write (preserving 11).
+        deliver_step(&mut active, Some(b"{\"event\":\"a\"}\n"), 10, process);
+        assert_eq!(active[0].unsent_losses, 0);
+        assert_eq!(active[1].unsent_losses, 11);
+
+        // Next record succeeds on both: healthy sink gets ONLY the record (no
+        // spurious diagnostic_loss from sink 1); recovering sink gets the record
+        // followed by dropped_records=11.
+        deliver_step(&mut active, Some(b"{\"event\":\"b\"}\n"), 0, process);
+        assert_eq!(active[0].unsent_losses, 0);
+        assert_eq!(active[1].unsent_losses, 0);
+        let Sink::Buffer { lines: healthy, .. } = &active[0].sink else {
+            panic!("buffer");
+        };
+        let Sink::Buffer {
+            lines: recovered, ..
+        } = &active[1].sink
+        else {
+            panic!("buffer");
+        };
+        assert_eq!(healthy.len(), 3, "a + loss(10) + b");
+        assert!(String::from_utf8_lossy(&healthy[1]).contains("\"dropped_records\":10"));
+        assert_eq!(healthy[2], b"{\"event\":\"b\"}\n");
+        assert_eq!(recovered.len(), 2, "b + loss(11)");
+        assert_eq!(recovered[0], b"{\"event\":\"b\"}\n");
+        assert!(String::from_utf8_lossy(&recovered[1]).contains("\"dropped_records\":11"));
     }
 }

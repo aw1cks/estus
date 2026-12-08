@@ -37,7 +37,7 @@ journald = true
 
 | Key | Default | What it does |
 | --- | --- | --- |
-| `file` | Unset | Appends each record as one line. Estus creates the file with mode `0600`; an existing file keeps its mode. It must be a regular file. A relative path is resolved against the configuration file's directory. Estus does not call `fsync`. |
+| `file` | Unset | Appends each record as one line. Estus creates the file with mode `0600` and refuses symlinks; an existing regular file keeps its mode (and emits a `config_warning` if world-accessible). A relative path is resolved against the configuration file's directory. Estus does not call `fsync`. |
 | `journald` | `false` | Sends each record to `/run/systemd/journal/socket` with `SYSLOG_IDENTIFIER=estus`, the JSON line as `MESSAGE`, and the fields `ESTUS_CALL_ID`, `ESTUS_PROCESS_ID`, `ESTUS_EVENT`, `ESTUS_TOOL` and `ESTUS_HOST` where the record has them. Linux only; on other platforms it is a configuration error. |
 
 stderr stays on. These keys only add destinations, so a shared configuration
@@ -75,8 +75,8 @@ write or forge such entries. Treat the controller's records as the audit trail.
 ## Matching sshd logins
 
 `ssh_master` records the logical `target`, the local ssh `pid`, `started_ms`
-(Unix milliseconds) and `control_path`, the file name only of the local control
-socket. Like every record, it leaves out the resolved SSH destination, since
+(Unix milliseconds) and `control_path`, the unique master directory and socket
+name (such as `sm-XXXXXX/c`). Like every record, it leaves out the resolved SSH destination, since
 stderr reaches the MCP client. Compare `started_ms` with the `Accepted
 publickey` line in that target's `sshd` log. All calls to that target that
 reuse the master share the login.
