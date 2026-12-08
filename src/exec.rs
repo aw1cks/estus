@@ -16,6 +16,17 @@ pub(crate) struct RunContext<'a> {
     pub started: Instant,
     pub retention: Option<crate::output::Session>,
     pub progress: crate::progress::Reporter,
+    /// The audit call id, exported to the remote command as `ESTUS_CALL_ID`.
+    pub call_id: &'a str,
+}
+
+/// The `ESTUS_CALL_ID` assignment for the remote command. The id is a UUID
+/// that Estus generated, so the token needs no quoting; the encoder keeps it
+/// bare. Shell and sudo commands pass it through `env`, which works under any
+/// login shell (csh rejects a leading assignment); argv commands already need
+/// a POSIX login shell for `command --`, so they take it as a prefix.
+fn call_assignment(call_id: &str) -> String {
+    format!("ESTUS_CALL_ID={call_id}")
 }
 
 async fn send_stdin(stream: Option<ChildStdin>, input: Option<&str>) -> io::Result<()> {
@@ -56,15 +67,22 @@ fn argv_command<'s, 'a>(
     program: &str,
     arguments: impl IntoIterator<Item = &'a str>,
     cwd: Option<&str>,
+    call_id: &str,
 ) -> SshCommand<'s> {
+    let assignment = call_assignment(call_id);
     let mut command = if let Some(cwd) = cwd {
         let mut command = session.command("cd");
         // Only fixed syntax is raw; cwd, program and arguments remain escaped data.
-        command.arg("--").arg(cwd).raw_arg("&& command");
+        command
+            .arg("--")
+            .arg(cwd)
+            .raw_arg(format!("&& {assignment} command"));
         command
     } else {
         // POSIX command accepts -- in dash too; exec -- does not.
-        session.command("command")
+        let mut command = session.command(assignment);
+        command.arg("command");
+        command
     };
     command.arg("--").arg(program).args(arguments);
     command
@@ -98,13 +116,21 @@ pub(crate) async fn run(
                     shell,
                     cwd,
                 } => {
-                    let mut command = session.command(shell.program());
-                    command.arg("-c").arg(shell_script(script, cwd));
+                    let mut command = session.command("env");
+                    command.arg(call_assignment(context.call_id));
+                    command
+                        .arg(shell.program())
+                        .arg("-c")
+                        .arg(shell_script(script, cwd));
                     command
                 }
-                Invocation::Argv { argv, cwd } => {
-                    argv_command(session, &argv[0], argv[1..].iter().map(String::as_str), cwd)
-                }
+                Invocation::Argv { argv, cwd } => argv_command(
+                    session,
+                    &argv[0],
+                    argv[1..].iter().map(String::as_str),
+                    cwd,
+                    context.call_id,
+                ),
                 Invocation::BoundArgv {
                     program,
                     arguments,
@@ -114,9 +140,12 @@ pub(crate) async fn run(
                     program,
                     arguments.iter().map(|value| value.as_ref()),
                     cwd,
+                    context.call_id,
                 ),
                 Invocation::Sudo { argv, user } => {
-                    let mut command = session.command("sudo");
+                    let mut command = session.command("env");
+                    command.arg(call_assignment(context.call_id));
+                    command.arg("sudo");
                     command.args(sudo_arguments(user)).args(argv);
                     command
                 }
@@ -125,7 +154,9 @@ pub(crate) async fn run(
                     arguments,
                     user,
                 } => {
-                    let mut command = session.command("sudo");
+                    let mut command = session.command("env");
+                    command.arg(call_assignment(context.call_id));
+                    command.arg("sudo");
                     command
                         .args(sudo_arguments(user))
                         .arg(program)
@@ -369,5 +400,25 @@ mod tests {
         assert!(!connection_lost(&SshError::ChildIo(io::Error::other(
             "Connection reset by peer"
         ))));
+    }
+}
+
+#[cfg(test)]
+mod call_id_tests {
+    use super::call_assignment;
+    use std::borrow::Cow;
+
+    #[test]
+    fn call_id_assignment_stays_bare_under_the_pinned_encoder() {
+        let assignment = call_assignment("123e4567-e89b-42d3-a456-426614174000");
+        assert_eq!(
+            assignment,
+            "ESTUS_CALL_ID=123e4567-e89b-42d3-a456-426614174000"
+        );
+        // An unquoted token is what makes the shell read it as an assignment.
+        assert_eq!(
+            shell_escape::unix::escape(Cow::Borrowed(assignment.as_str())),
+            assignment
+        );
     }
 }

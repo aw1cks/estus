@@ -14,7 +14,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, de::DeserializeOwned};
 
 use crate::{
-    audit::{Audit, Metadata},
+    audit::{Audit, Call, Metadata},
     bindings::{ActivatedCall, ActivatedExecution, BindingId},
     command::{ExecRequest, RunRequest, SudoRequest},
     config::{IdentityRole, SudoMode, TargetDiscovery, ToolId},
@@ -98,7 +98,7 @@ impl<T: DeserializeOwned> FromContextPart<ToolCallContext<'_, Estus>> for Argume
                 false,
             );
             let metadata = Metadata {
-                request_id: &context.request_context.id,
+                call: Call::of(&context.request_context.extensions),
                 tool: &context.name,
                 host: None,
                 identity_role: if context.name == context.service.state.sudo_name {
@@ -165,7 +165,7 @@ impl Estus {
                 );
                 if binding.is_controller() {
                     self.state
-                        .controller_metadata(id, binding, &context.id)
+                        .controller_metadata(id, binding, Call::of(&context.extensions))
                         .reject_controller(
                             Instant::now(),
                             &ControllerError::new(
@@ -176,7 +176,7 @@ impl Estus {
                     return Err(error);
                 }
                 Metadata {
-                    request_id: &context.id,
+                    call: Call::of(&context.extensions),
                     tool: self.state.binding_name(id),
                     host: None,
                     identity_role: if let Some(authority) = binding.automation_authority() {
@@ -226,7 +226,7 @@ impl Estus {
         let started = Instant::now();
         let budget = ReplyBudget::new(&context.id)?;
         let metadata = Metadata {
-            request_id: &context.id,
+            call: Call::of(&context.extensions),
             tool: self.state.tool_name(ToolId::Targets),
             host: None,
             identity_role: IdentityRole::Ordinary,
@@ -284,7 +284,7 @@ impl Estus {
     ) -> Result<CallToolResult, ErrorData> {
         let started = Instant::now();
         let budget = ReplyBudget::new(&context.id)?;
-        let metadata = self.state.output_metadata(&context.id);
+        let metadata = self.state.output_metadata(Call::of(&context.extensions));
         if context.ct.is_cancelled() || self.state.shutdown.is_cancelled() {
             let error = ToolError::new(
                 ErrorCode::Cancelled,
@@ -316,9 +316,10 @@ impl Estus {
             }
         };
         let state = Arc::clone(&self.state);
+        use tracing::Instrument as _;
         let task = self.state.tasks.spawn(async move {
             let _permit = permit;
-            let audit = Audit::start(state.output_metadata(&context.id), started);
+            let audit = Audit::start(state.output_metadata(Call::of(&context.extensions)), started);
             let reply = tokio::select! {
                 biased;
                 () = context.ct.cancelled() => ToolReply::failure(ToolError::new(ErrorCode::Cancelled, "Output read cancelled", false)),
@@ -327,7 +328,8 @@ impl Estus {
             };
             audit.finish(None, reply.error());
             reply
-        });
+        }
+        .in_current_span());
         match task.await {
             Ok(reply) => budget.result(reply),
             Err(_) => budget.result(ToolReply::<ReadData>::failure(ToolError::new(
@@ -534,7 +536,7 @@ impl Estus {
         let budget = ReplyBudget::new(&context.id)?;
         let host_known = self.state.admission.contains(&request.host);
         let metadata = Metadata {
-            request_id: &context.id,
+            call: Call::of(&context.extensions),
             tool: self.state.tool_name(ToolId::ClearTargetQuarantine),
             host: host_known.then_some(request.host.as_str()),
             identity_role: IdentityRole::Ordinary,
@@ -704,12 +706,35 @@ impl ServerHandler for Estus {
         request: rmcp::model::CallToolRequestParams,
         mut context: RequestContext<RoleServer>,
     ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
+        use tracing::Instrument as _;
+        // One id and span per call: every audit record of this call, and every
+        // task it spawns, joins on it.
+        let tool = if self.tool_router.has_route(&request.name) {
+            request.name.as_ref()
+        } else if request.name == self.state.sudo_name {
+            self.state.sudo_name.as_ref()
+        } else {
+            "unknown"
+        };
+        let call = Arc::new(Call::begin(&context.id, tool));
+        let span = call.span().clone();
+        context.extensions.insert(call);
+        self.route_call(request, context).instrument(span).await
+    }
+}
+
+impl Estus {
+    async fn route_call(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        mut context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
         let _request_credit = self.state.pending_replies.enter_handler(&context.id);
         context.extensions.insert(_request_credit.clone());
         if !self.tool_router.has_route(&request.name) {
             let sudo = request.name == self.state.sudo_name;
             Metadata {
-                request_id: &context.id,
+                call: Call::of(&context.extensions),
                 tool: if sudo {
                     &self.state.sudo_name
                 } else {

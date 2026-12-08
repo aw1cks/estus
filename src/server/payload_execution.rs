@@ -1,6 +1,6 @@
 use super::{Estus, preparation::request_deadline};
 use crate::{
-    audit::{Audit, Metadata},
+    audit::{Audit, Call, Metadata},
     bindings::{AutomationRequest, BindingId},
     reply::{AutomationData, ErrorCode, ToolError, ToolReply},
     wire::ReplyBudget,
@@ -26,7 +26,7 @@ impl Estus {
         let identity_role = activated.authority.identity_role();
         let authority = activated.authority.label().into_owned();
         let metadata = Metadata {
-            request_id: &context.id,
+            call: Call::of(&context.extensions),
             tool: self.state.binding_name(id),
             host: binding
                 .permits_host(&request.host)
@@ -123,7 +123,7 @@ impl Estus {
                 let _credit = crate::progress::HandlerCredit::from_context(&context);
                 let _permits = (operation, runtime);
                 let metadata = Metadata {
-                    request_id: &context.id,
+                    call: Call::of(&context.extensions),
                     tool: state.binding_name(id),
                     host: Some(&request.host),
                     identity_role,
@@ -235,6 +235,8 @@ impl Estus {
                         deadline,
                         ct: &context.ct,
                         started,
+                        call_id: metadata.call.id().as_str(),
+                        tool: metadata.tool,
                     })
                     .await;
                 if is_preview

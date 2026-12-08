@@ -572,6 +572,18 @@ async fn remote_transport_failure_never_executes_controller_source_as_fallback()
     scenario?;
     let (status, stderr) = finished?;
     ensure!(status.success());
+    // One `ssh_master` record names the logical target; like every other
+    // record it leaves the resolved destination out.
+    let masters = stderr
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(serde_json::from_slice::<serde_json::Value>)
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .filter(|record| record["event"] == "ssh_master")
+        .collect::<Vec<_>>();
+    ensure!(masters.len() == 1, "expected one ssh_master record");
+    ensure!(masters[0]["target"] == "base");
     fixture.public_only(&stderr)?;
     ensure!(!marker.exists());
     ensure!(std::fs::read_dir(&fixture.root)?.next().is_none());

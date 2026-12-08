@@ -589,3 +589,99 @@ done
     ensure!(status.success());
     Ok(())
 }
+
+#[tokio::test]
+async fn audit_records_carry_call_and_process_ids_on_stderr_and_in_the_file_sink() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let audit = directory.path().join("audit.jsonl");
+    let config = directory.path().join("operator.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "[audit]\nfile = {:?}\n[targets.only]\nssh_host = 'never-connected.invalid'\n",
+            audit
+        ),
+    )?;
+    let mut server = Server::start(&["--config", config.to_str().context("config path")?])?;
+    let scenario = async {
+        server.initialize().await?;
+        for id in [2, 3] {
+            server
+                .send(json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+                    "params":{"name":"observe_targets","arguments":{}}}))
+                .await?;
+            server.response(id).await?;
+        }
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    let finished = server.finish().await;
+    scenario?;
+    let (status, stderr) = finished?;
+    ensure!(status.success());
+    let records = |bytes: &[u8]| -> Result<Vec<Value>> {
+        bytes
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| Ok(serde_json::from_slice(line)?))
+            .collect()
+    };
+    let on_stderr = records(&stderr)?;
+    let in_file = records(&std::fs::read(&audit)?)?;
+    ensure!(
+        on_stderr == in_file,
+        "file sink differs from stderr: {in_file:?}"
+    );
+    let process = on_stderr[0]["process_id"].as_str().context("process_id")?;
+    let mut calls = Vec::new();
+    for record in &on_stderr {
+        ensure!(record["process_id"] == process, "{record}");
+        if record["tool"] == "observe_targets" {
+            let call = record["call_id"].as_str().context("call_id")?;
+            ensure!(call.len() == 36 && call.as_bytes()[14] == b'4', "{record}");
+            calls.push((
+                record["request_id"].clone(),
+                record["event"].clone(),
+                call.to_owned(),
+            ));
+        }
+    }
+    // Each request has a start and a finish under one call id; calls differ.
+    ensure!(calls.len() == 4, "{calls:?}");
+    ensure!(calls[0].2 == calls[1].2 && calls[2].2 == calls[3].2 && calls[0].2 != calls[2].2);
+    ensure!(calls[0].0 == 2 && calls[2].0 == 3 && calls[0].1 == "start" && calls[1].1 == "finish");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        ensure!(std::fs::metadata(&audit)?.permissions().mode() & 0o777 == 0o600);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn unusable_audit_file_fails_startup_with_a_config_error() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let config = directory.path().join("operator.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "[audit]\nfile = {:?}\n",
+            directory.path().join("missing/audit.jsonl")
+        ),
+    )?;
+    let server = Server::start(&["--config", config.to_str().context("config path")?])?;
+    let (status, stderr) = server.finish().await?;
+    ensure!(!status.success());
+    let first = stderr
+        .split(|byte| *byte == b'\n')
+        .next()
+        .context("record")?;
+    let error: Value = serde_json::from_slice(first)?;
+    ensure!(
+        error["event"] == "error"
+            && error["schema_path"] == "audit.file"
+            && error["message"] == "cannot open the audit file for appending",
+        "{error}"
+    );
+    Ok(())
+}

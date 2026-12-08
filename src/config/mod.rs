@@ -321,6 +321,27 @@ fn invalid(field: &'static str, reason: &'static str) -> ConfigError {
     ConfigError::new(field, reason)
 }
 
+/// Extra audit sinks. Stderr is always on; these only add destinations, so a
+/// shared configuration cannot use them to weaken anything.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct AuditSettings {
+    /// Append one JSON record per line to this file.
+    file: Option<PathBuf>,
+    /// Send each record to the local journald socket (Linux only).
+    journald: bool,
+}
+
+impl AuditSettings {
+    pub(crate) fn file(&self) -> Option<&Path> {
+        self.file.as_deref()
+    }
+
+    pub(crate) fn journald(&self) -> bool {
+        self.journald
+    }
+}
+
 pub(crate) struct Config {
     mode: Mode,
     capabilities: Capabilities,
@@ -328,6 +349,7 @@ pub(crate) struct Config {
     ssh_config: Option<PathBuf>,
     ssh_executable: PathBuf,
     quarantine_state_dir: Option<PathBuf>,
+    audit: AuditSettings,
     limits: Limits,
     output: crate::output::Limits,
     targets: Option<BTreeMap<String, Target>>,

@@ -683,6 +683,10 @@ impl Config {
         &self.ssh_executable
     }
 
+    pub(crate) fn audit(&self) -> &AuditSettings {
+        &self.audit
+    }
+
     pub(crate) fn quarantine_state_dir(&self) -> Option<&Path> {
         self.quarantine_state_dir.as_deref()
     }

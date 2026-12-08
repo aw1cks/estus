@@ -4,7 +4,7 @@ use rmcp::{ErrorData, RoleServer, model::CallToolResult, service::RequestContext
 use serde::Serialize;
 
 use crate::{
-    audit::Audit,
+    audit::{Audit, Call},
     config::ToolId,
     filesystem::{
         data::{
@@ -17,6 +17,8 @@ use crate::{
     ssh::MasterHealth,
     wire::ReplyBudget,
 };
+
+use tracing::Instrument as _;
 
 use super::{
     Estus, State,
@@ -62,7 +64,8 @@ impl Estus {
         })() {
             Ok(pair) => pair,
             Err(error) => {
-                file_metadata(&host, tool, &self.state, &context.id).reject(started, &error);
+                file_metadata(&host, tool, &self.state, Call::of(&context.extensions))
+                    .reject(started, &error);
                 return budget.result(ToolReply::<T>::failure(error));
             }
         };
@@ -73,7 +76,8 @@ impl Estus {
         {
             Ok(permit) => permit,
             Err(error) => {
-                file_metadata(&host, tool, &self.state, &context.id).reject(started, &error);
+                file_metadata(&host, tool, &self.state, Call::of(&context.extensions))
+                    .reject(started, &error);
                 return budget.result(ToolReply::<T>::failure(error));
             }
         };
@@ -86,10 +90,13 @@ impl Estus {
             deadline,
             budget,
         );
-        let task = self.state.tasks.spawn(async move {
-            let reply = fut.await;
-            (permit, reply)
-        });
+        let task = self.state.tasks.spawn(
+            async move {
+                let reply = fut.await;
+                (permit, reply)
+            }
+            .in_current_span(),
+        );
         match task.await {
             Ok((_permit, reply)) => budget.result(reply),
             Err(_) => budget.result(ToolReply::<T>::failure(ToolError::new(
@@ -579,7 +586,7 @@ impl State {
         ToolReply<T>,
     > {
         let progress = crate::progress::Reporter::from_context(context);
-        let metadata = file_metadata(host, tool, self, &context.id);
+        let metadata = file_metadata(host, tool, self, Call::of(&context.extensions));
         if self.shutdown.is_cancelled() || context.ct.is_cancelled() {
             let error = ToolError::new(
                 ErrorCode::Cancelled,

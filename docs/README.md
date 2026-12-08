@@ -18,6 +18,7 @@ New here? Read [Getting started](getting-started.md), then [Concepts](concepts.m
 | [Ansible bundles](ansible-bundles.md) | Enable the optional Ansible-backed tools |
 | [Define your own Ansible tool](ansible-tools.md) | Turn an Ansible module into a typed tool |
 | [Troubleshooting](troubleshooting.md) | Fix an error code or a server that won't start |
+| [Audit records](audit.md) | Read audit records, keep them in a file or journald, or match them to target logs |
 | [Running on Windows](windows.md) | Run Estus on a Windows workstation |
 
 ## Running it safely

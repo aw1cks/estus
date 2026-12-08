@@ -251,6 +251,12 @@ Dedicate it to Estus: it restores up to 256 owned regular records of at most
 4 KiB each and refuses unexpected entries. It ignores temporary `.tmp-*`
 entries left by interrupted writes.
 
+## Audit sinks: `[audit]`
+
+Audit records always go to stderr. `file` appends them to a file and
+`journald = true` sends them to the local journal (Linux only). Both default
+to off. See [Audit records](audit.md) for the record fields, IDs and limits.
+
 ## Catalog assets: `[catalog]`
 
 | Key | Default | What it sets |

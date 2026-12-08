@@ -287,6 +287,9 @@ async fn run(mut config: config::Config, command: Option<Diagnostic>) -> ExitCod
     let Ok(mut signals) = Signals::new() else {
         return fail("signal_setup_failed");
     };
+    if let Err(error) = audit::configure(config.audit()) {
+        return invalid_config(&error);
+    }
     if let Some(command) = command {
         let shutdown = CancellationToken::new();
         let operation = async {

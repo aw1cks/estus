@@ -4,6 +4,7 @@
 //! deliver the result (for example before a pending cleanup finishes).
 
 use tokio_util::task::TaskTracker;
+use tracing::Instrument as _;
 
 /// Runs `body` on a tracked task and awaits the reply the body sends. The task
 /// owns any permits or leases it captures, so dropping the handler's future
@@ -16,8 +17,12 @@ where
     Body: Send + 'static + FnOnce(tokio::sync::oneshot::Sender<R>) -> B,
 {
     let (sender, receiver) = tokio::sync::oneshot::channel();
-    tracker.spawn(async move {
-        body(sender).await;
-    });
+    // The task joins the caller's tool-call span so its audit records do too.
+    tracker.spawn(
+        async move {
+            body(sender).await;
+        }
+        .in_current_span(),
+    );
     receiver.await.ok()
 }
