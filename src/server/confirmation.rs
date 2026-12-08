@@ -26,7 +26,10 @@ use rmcp::{
 use serde_json::{Value, json};
 
 use crate::{
-    config::{RiskTier, ToolKey, binding_is_probe, risk_tier_for_binding, risk_tier_for_builtin},
+    config::{
+        RiskTier, ToolId, ToolKey, binding_is_probe, profiles::EffectivePolicy,
+        risk_tier_for_binding, risk_tier_for_builtin,
+    },
     reply::{ErrorCode, ToolError, ToolReply},
     wire::ReplyBudget,
 };
@@ -39,8 +42,10 @@ const MAX_PENDING: usize = 32;
 const INPUT_KEY: &str = "estus_confirm";
 /// The boolean the user sets in the elicited form.
 const FIELD: &str = "confirm";
-const MAX_ARGUMENT_PREVIEW: usize = 1024;
-/// Longer strings (file content, scripts) show this many bytes and their size.
+/// Shell commands, argv and file content shown in the prompt.
+const MAX_BLOCK_BYTES: usize = 2048;
+const MAX_BLOCK_LINES: usize = 30;
+/// Any other string argument.
 const MAX_INLINE_STRING: usize = 200;
 const MAX_PREVIEW_DEPTH: usize = 4;
 
@@ -184,19 +189,138 @@ fn summarize(value: &Value, depth: usize) -> Value {
     }
 }
 
-fn preview(arguments: Option<&JsonObject>) -> String {
-    let Some(arguments) = arguments else {
-        return String::new();
-    };
-    let mut text = arguments
+/// Clip `text` to `max_bytes` and `max_lines`, saying how much was left out.
+fn clip(text: &str, max_bytes: usize, max_lines: usize) -> (String, Option<String>) {
+    let mut shown: String = text
+        .split_inclusive('\n')
+        .take(max_lines)
+        .collect::<String>();
+    let clipped_lines = shown.len() < text.len();
+    let clipped_bytes = truncate(&mut shown, max_bytes);
+    let shown = shown.trim_end_matches('\n').to_owned();
+    let note = (clipped_lines || clipped_bytes).then(|| {
+        format!(
+            "_Showing {} of {} bytes, {} lines in total._",
+            shown.len(),
+            text.len(),
+            text.lines().count()
+        )
+    });
+    (shown, note)
+}
+
+/// A fenced block that the text cannot close early.
+fn fenced(language: &str, text: &str) -> String {
+    let (shown, note) = clip(text, MAX_BLOCK_BYTES, MAX_BLOCK_LINES);
+    let longest = shown.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest.max(2) + 1);
+    let mut block = format!("{fence}{language}\n{shown}\n{fence}");
+    if let Some(note) = note {
+        block.push('\n');
+        block.push_str(&note);
+    }
+    block
+}
+
+fn shell_quote(word: &str) -> String {
+    let plain = !word.is_empty()
+        && word
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_./=:@%+,-".contains(&b));
+    if plain {
+        word.to_owned()
+    } else {
+        format!("'{}'", word.replace('\'', r"'\''"))
+    }
+}
+
+fn inline(value: &Value) -> String {
+    match summarize(value, 0) {
+        Value::String(text) => format!("`{}`", text.replace('`', "'")),
+        other => format!("`{}`", other.to_string().replace('`', "'")),
+    }
+}
+
+/// What the confirmation gate needs to know about a published tool.
+#[derive(Clone, Copy)]
+struct CallKind {
+    tier: RiskTier,
+    /// An active probe, which `require_confirmation_for_probes` covers.
+    probe: bool,
+    /// `exec_sudo`, whose `user` argument names the account it runs as.
+    sudo: bool,
+}
+
+/// The prompt as concise Markdown: what runs, where, under which policy, and
+/// the command, argv or content it carries.
+fn message(
+    tool: &str,
+    kind: CallKind,
+    host: &str,
+    effective: &EffectivePolicy,
+    source: &str,
+    arguments: Option<&JsonObject>,
+) -> String {
+    let mut lines = vec![format!(
+        "**Confirm `{tool}`** ({}) on `{host}`",
+        tier_name(kind.tier)
+    )];
+    if let Some(resolved) = &effective.resolved_ssh_hostname {
+        lines.push(format!("- SSH hostname: `{resolved}`"));
+    }
+    let matched: Vec<String> = effective
+        .matched
         .iter()
-        .filter(|(key, _)| key.as_str() != "host")
-        .map(|(key, value)| format!("{key}: {}", summarize(value, 0)))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let total = text.len();
-    if truncate(&mut text, MAX_ARGUMENT_PREVIEW) {
-        text.push_str(&format!("… [{total} bytes]"));
+        .map(|entry| format!("{} → `{}`", entry.source, entry.profile))
+        .collect();
+    if !matched.is_empty() {
+        lines.push(format!("- Matched: {}", matched.join(", ")));
+    }
+    lines.push(format!("- Requires confirmation: {source}"));
+    let empty = JsonObject::new();
+    let arguments = arguments.unwrap_or(&empty);
+    if kind.sudo {
+        let user = arguments
+            .get("user")
+            .and_then(Value::as_str)
+            .unwrap_or("root");
+        lines.push(format!("- Run as: `{user}` (sudo -n)"));
+    }
+    if let (Some(from), Some(to)) = (
+        arguments.get("source").and_then(Value::as_str),
+        arguments.get("destination").and_then(Value::as_str),
+    ) {
+        lines.push(format!("- Move: `{from}` → `{to}`"));
+    }
+    let mut blocks = Vec::new();
+    for (key, value) in arguments {
+        match (key.as_str(), value) {
+            ("host" | "source" | "destination", _) => {}
+            ("user", _) if kind.sudo => {}
+            ("command", Value::String(command)) => blocks.push(fenced("sh", command)),
+            ("argv", Value::Array(argv)) => {
+                let words: Vec<String> = argv
+                    .iter()
+                    .map(|word| word.as_str().map_or_else(|| word.to_string(), shell_quote))
+                    .collect();
+                blocks.push(fenced("sh", &words.join(" ")));
+            }
+            ("content", Value::String(content)) => blocks.push(fenced("", content)),
+            ("stdin", Value::String(stdin)) => {
+                lines.push(format!("- Stdin: {} bytes", stdin.len()));
+            }
+            ("inputs", Value::Object(inputs)) => {
+                for (name, input) in inputs {
+                    lines.push(format!("- `inputs.{name}`: {}", inline(input)));
+                }
+            }
+            (_, value) => lines.push(format!("- `{key}`: {}", inline(value))),
+        }
+    }
+    let mut text = lines.join("\n");
+    for block in blocks {
+        text.push_str("\n\n");
+        text.push_str(&block);
     }
     text
 }
@@ -212,13 +336,20 @@ const fn tier_name(tier: RiskTier) -> &'static str {
 }
 
 impl Estus {
-    /// The tier of a published tool and whether it is an active probe.
-    fn call_tier(&self, name: &str) -> Option<(RiskTier, bool)> {
+    fn call_kind(&self, name: &str) -> Option<CallKind> {
         match self.state.tools.key(name)? {
-            ToolKey::Builtin(id) => Some((risk_tier_for_builtin(id), false)),
+            ToolKey::Builtin(id) => Some(CallKind {
+                tier: risk_tier_for_builtin(id),
+                probe: false,
+                sudo: id == ToolId::Sudo,
+            }),
             ToolKey::Binding(id) => {
                 let binding = self.state.config.bindings().get(id)?;
-                Some((risk_tier_for_binding(binding), binding_is_probe(binding)))
+                Some(CallKind {
+                    tier: risk_tier_for_binding(binding),
+                    probe: binding_is_probe(binding),
+                    sudo: false,
+                })
             }
         }
     }
@@ -238,26 +369,35 @@ impl Estus {
         else {
             return Ok(None);
         };
-        let Some((tier, probe)) = self.call_tier(&call.name) else {
+        let Some(kind) = self.call_kind(&call.name) else {
             return Ok(None);
         };
+        let tier = kind.tier;
         let effective = self.state.config.evaluate_host_policy(host);
         // A call policy denies anyway is refused by its handler, unprompted.
         if !effective.permits_tier(tier) {
             return Ok(None);
         }
-        let Some(source) = effective.confirmation_source(tier, probe) else {
+        let Some(source) = effective.confirmation_source(tier, kind.probe) else {
             return Ok(None);
         };
-        let message = format!(
-            "Run {} on {host}? ({} tier; {} confirms above {})\n{}",
-            call.name,
-            tier_name(tier),
+        let audit = |outcome: &str| {
+            crate::audit::emit(&json!({
+                "event": "confirmation",
+                "request_id": context.id,
+                "tool": call.name,
+                "host": host,
+                "tier": tier,
+                "outcome": outcome,
+            }));
+        };
+        let message = message(
+            &call.name,
+            kind,
+            host,
+            &effective,
             source,
-            effective
-                .require_confirmation_above
-                .map_or("exec", tier_name),
-            preview(call.arguments.as_ref()),
+            call.arguments.as_ref(),
         );
         let supports_form = context
             .client_capabilities()
@@ -321,14 +461,7 @@ impl Estus {
                 () = self.state.shutdown.cancelled() => Outcome::Failed,
             }
         };
-        crate::audit::emit(&json!({
-            "event": "confirmation",
-            "request_id": context.id,
-            "tool": call.name,
-            "host": host,
-            "tier": tier,
-            "outcome": outcome.as_str(),
-        }));
+        audit(outcome.as_str());
         let Some(error) = outcome.error() else {
             return Ok(None);
         };
@@ -342,25 +475,114 @@ impl Estus {
 mod tests {
     use super::*;
 
+    fn kind(tier: RiskTier, sudo: bool) -> CallKind {
+        CallKind {
+            tier,
+            probe: false,
+            sudo,
+        }
+    }
+
+    fn policy() -> EffectivePolicy {
+        let mut policy = EffectivePolicy::unconstrained();
+        policy.resolved_ssh_hostname = Some("db-01.prod.example".to_owned());
+        policy.matched = vec![crate::config::profiles::PolicyMatch {
+            source: "group \"prod\"".to_owned(),
+            source_file: None,
+            profile: "prod-confirm".to_owned(),
+            profile_source_file: None,
+            reason: "host pattern \"db-*\"".to_owned(),
+        }];
+        policy
+    }
+
     #[test]
-    fn preview_keeps_short_arguments_and_sizes_long_payloads() {
+    fn message_names_the_call_policy_and_command() {
         let arguments = json!({
             "host": "db-01",
-            "command": "systemctl restart kubelet",
-            "path": "/etc/hosts",
-            "content": format!("{}\n", "x".repeat(99)).repeat(30),
+            "argv": ["systemctl", "restart", "kubelet's unit"],
+            "user": "postgres",
+            "stdin": "secret\n",
+            "timeout_secs": 30,
         });
-        let text = preview(arguments.as_object());
-        assert!(!text.contains("db-01"), "host is already in the prompt");
-        assert!(text.contains("command: \"systemctl restart kubelet\""));
-        assert!(text.contains("path: \"/etc/hosts\""));
-        assert!(text.contains("… [3000 bytes, 30 lines]"), "{text}");
-        assert!(text.len() < 400, "{text}");
+        let text = message(
+            "exec_sudo",
+            kind(RiskTier::Exec, true),
+            "db-01",
+            &policy(),
+            "group \"prod\" -> profile \"prod-confirm\"",
+            arguments.as_object(),
+        );
+        assert!(
+            text.starts_with("**Confirm `exec_sudo`** (exec) on `db-01`\n"),
+            "{text}"
+        );
+        assert!(text.contains("- SSH hostname: `db-01.prod.example`"));
+        assert!(text.contains("- Matched: group \"prod\" → `prod-confirm`"));
+        assert!(
+            text.contains("- Requires confirmation: group \"prod\" -> profile \"prod-confirm\"")
+        );
+        assert!(text.contains("- Run as: `postgres` (sudo -n)"));
+        assert!(
+            text.contains("- Stdin: 7 bytes"),
+            "stdin content is not shown"
+        );
+        assert!(!text.contains("secret"));
+        assert!(text.contains("- `timeout_secs`: `30`"));
+        assert!(
+            text.contains("```sh\nsystemctl restart 'kubelet'\\''s unit'\n```"),
+            "{text}"
+        );
+    }
 
-        let many = json!({ "argv": vec!["y".repeat(150); 40] });
-        let text = preview(many.as_object());
-        assert!(text.len() <= MAX_ARGUMENT_PREVIEW + 32, "{}", text.len());
-        assert!(text.ends_with(" bytes]"), "{text}");
+    #[test]
+    fn message_clips_large_content_and_keeps_its_fence_closed() {
+        let content = format!("``` not a fence\n{}", "line\n".repeat(500));
+        let arguments = json!({
+            "host": "web-01",
+            "path": "/etc/motd",
+            "content": content,
+            "overwrite": true,
+        });
+        let text = message(
+            "change_file_write",
+            kind(RiskTier::Change, false),
+            "web-01",
+            &EffectivePolicy::unconstrained(),
+            "default_profile -> profile \"prod-confirm\"",
+            arguments.as_object(),
+        );
+        assert!(text.contains("- `path`: `/etc/motd`"));
+        assert!(text.contains("- `overwrite`: `true`"));
+        assert!(text.contains("\n````\n``` not a fence\n"), "{text}");
+        assert!(
+            text.contains("_Showing 160 of 2516 bytes, 501 lines in total._"),
+            "{text}"
+        );
+        assert!(text.len() < 1024, "{}", text.len());
+
+        let renamed = json!({"host": "web-01", "source": "/a", "destination": "/b"});
+        let text = message(
+            "change_rename",
+            kind(RiskTier::Change, false),
+            "web-01",
+            &EffectivePolicy::unconstrained(),
+            "source",
+            renamed.as_object(),
+        );
+        assert!(text.contains("- Move: `/a` → `/b`"));
+
+        let catalog = json!({"host": "web-01", "inputs": {"unit": "kubelet.service", "operation": "restart"}});
+        let text = message(
+            "change_systemd_unit",
+            kind(RiskTier::Change, false),
+            "web-01",
+            &EffectivePolicy::unconstrained(),
+            "source",
+            catalog.as_object(),
+        );
+        assert!(text.contains("- `inputs.unit`: `kubelet.service`"));
+        assert!(text.contains("- `inputs.operation`: `restart`"));
     }
 
     #[test]
