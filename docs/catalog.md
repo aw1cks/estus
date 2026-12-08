@@ -119,6 +119,12 @@ its allowlist.
 | `constraints` | Supply an allowlist or a bound the collector enforces, such as `allowed_units`. |
 | `input_schema` | Limit caller input at validation, for example by making an argument an enum of approved names. |
 
+In workstation mode, `observe_systemd_unit`, `observe_network`,
+`observe_network_routes` and `inspect_sockets` are published without an
+overlay, with wildcard allowlists (all units, interfaces and ports).
+`observe_sysctl` and `observe_filesystem_usage` still need one; see the
+overlay example in [Overlays in workstation mode](policy.md#overlays-in-workstation-mode).
+
 This configuration lets the agent read status for `example.service` on
 `web-1`. It leaves the installed tool's system-manager scope and input mapping
 unchanged.

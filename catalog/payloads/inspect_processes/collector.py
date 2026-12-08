@@ -1,11 +1,23 @@
 import estus_runtime
+
+MAX_LIMIT = 8
+
+def filters(args):
+    # Every input is optional: no uid matches every owner, no name_contains
+    # every name, and no limit means the maximum.
+    args = {key: value for key, value in args.items() if value is not None}
+    return args.get('uid'), args.get('name_contains', ''), args.get('limit', MAX_LIMIT)
+
+def wanted(row, uid, needle):
+    return (uid is None or row['uid'] == uid) and needle in row['name']
+
 def main():
     import os, json, re, signal, platform, datetime, errno
     signal.signal(signal.SIGALRM, lambda *_: (_ for _ in ()).throw(TimeoutError('observation deadline')))
     signal.alarm(12)
     if platform.system() != 'Linux':
         raise ValueError('Linux required')
-    args = estus_runtime.request()[0]
+    uid,needle,limit=filters(estus_runtime.request()[0])
     MAX = 9007199254740991
     def number(value):
         value = int(value)
@@ -50,8 +62,8 @@ def main():
                 if not match: raise ValueError('missing process owner')
                 row['uid']=number(match[1])
                 if stat(directory)['start_ticks'] != row['start_ticks']: skipped+=1; continue
-                if row['uid']!=args['uid'] or args['name_contains'] not in row['name']: continue
-                if len(rows)==args['limit']: truncated=True; break
+                if not wanted(row,uid,needle): continue
+                if len(rows)==limit: truncated=True; break
                 rows.append(row)
             except OSError as error:
                 if error.errno not in (errno.ENOENT,errno.ESRCH,errno.EACCES,errno.EPERM): raise

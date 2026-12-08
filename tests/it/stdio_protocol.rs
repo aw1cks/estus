@@ -11,6 +11,22 @@ use serde_json::json;
 use std::time::Duration;
 use tokio::time::timeout;
 
+/// Whether the catalog definition behind `template` declares only `read` and
+/// `sensitive_read` effects.
+fn read_only_definition(dir: &std::path::Path, name: &str, template: &Value) -> Result<bool> {
+    let file = template["definition"]
+        .as_str()
+        .context("definition filename")?;
+    let text = std::fs::read_to_string(dir.join(file)).with_context(|| format!("read {file}"))?;
+    let def: toml::Value = toml::from_str(&text)?;
+    let effects = def["tools"][name]["effects"]
+        .as_array()
+        .context("effects")?;
+    Ok(effects
+        .iter()
+        .all(|effect| matches!(effect.as_str(), Some("read" | "sensitive_read"))))
+}
+
 #[tokio::test]
 async fn lifecycle_discovery_and_eof_keep_stdout_protocol_only() -> Result<()> {
     let mut server = Server::start(&["--workstation"])?;
@@ -74,6 +90,10 @@ async fn lifecycle_discovery_and_eof_keep_stdout_protocol_only() -> Result<()> {
         // added for host, storage, package and NIC inventory. They need no
         // elevation, so open mode must publish every one of them.
         for name in [
+            "observe_network",
+            "observe_network_routes",
+            "inspect_sockets",
+            "observe_systemd_unit",
             "inspect_journal",
             "inspect_processes",
             "observe_cpu",
@@ -117,8 +137,8 @@ async fn lifecycle_discovery_and_eof_keep_stdout_protocol_only() -> Result<()> {
                 "open workstation mode exposed named-authority tool {named}: {published:?}"
             );
         }
-        // Structurally, nothing policy-required, laboratory-only or
-        // non-payload may appear: those have no reviewed open-mode contract.
+        // Structurally, nothing laboratory-only or non-payload may appear, and a
+        // policy-required template only when its tool is read-only.
         let catalog_json_path = stdio::bundled_catalog_json();
         let catalog_dir = catalog_json_path.parent().context("catalog dir")?;
         let catalog_text =
@@ -132,7 +152,7 @@ async fn lifecycle_discovery_and_eof_keep_stdout_protocol_only() -> Result<()> {
             let Some(workstation) = template.get("workstation") else {
                 continue;
             };
-            if template["policy_required"] != false
+            if template["policy_required"] != false && !read_only_definition(catalog_dir, name, template)?
                 || template["qualification"] == "laboratory_only"
                 || template["executor"]["kind"] != "native_payload"
             {
@@ -167,6 +187,11 @@ async fn lifecycle_discovery_and_eof_keep_stdout_protocol_only() -> Result<()> {
             ("observe_systemd_units", json!({"view": "loaded", "unit_type": "service", "state": "failed", "unit_pattern": "*"}), json!({"view": "loaded", "unit_type": "service", "state": "broken", "unit_pattern": "*"})),
             ("observe_packages", json!({"limit": 100}), json!({"limit": 101})),
             ("observe_nic_stats", json!({"interface": "eth0"}), json!({"interface": ""})),
+            ("inspect_processes", json!({}), json!({"limit": 9})),
+            ("observe_network", json!({"aspect": "links"}), json!({"aspect": "stats"})),
+            ("observe_network_routes", json!({}), json!({"family": "ipx"})),
+            ("inspect_sockets", json!({}), json!({"local_port": 0})),
+            ("observe_systemd_unit", json!({"unit": "sshd.service"}), json!({})),
         ] {
             let tool = tools.iter().find(|tool| tool["name"] == name).context("workstation tool")?;
             ensure!(tool["_meta"]["authority"] == "automation", "{name} must use the ordinary SSH identity");
@@ -196,8 +221,6 @@ async fn lifecycle_discovery_and_eof_keep_stdout_protocol_only() -> Result<()> {
             "change_sysctl_runtime",
             "change_systemd_unit",
             "observe_filesystem_usage",
-            "observe_network",
-            "inspect_sockets",
             "change_host_reboot",
             "change_boot_clear_oneshot",
             "change_kernel_module_load",

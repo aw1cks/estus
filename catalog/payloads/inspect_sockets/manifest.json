@@ -3,7 +3,7 @@
   "protocol": 1,
   "adapter_version": 1,
   "change_policy": "read_only",
-  "source_sha256": "71ffe5d58f51314221cdcca9605060534a8b20b828747a50eed6097b4b5dfd2d",
+  "source_sha256": "29c27dea5e29ac65a8946c91ab76fe31d02e090942073b07a534e6c8ff6e953c",
   "max_source_bytes": 1048576,
   "argv": [
     {
@@ -90,7 +90,14 @@
             "ports": {
               "type": "array",
               "items": {
-                "type": "integer"
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "const": "*"
+                  }
+                ]
               }
             },
             "addresses": {

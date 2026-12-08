@@ -225,6 +225,9 @@ pub struct Template {
     pub qualification: Qualification,
     /// Explicit, reviewed workstation policy. A template without one is not
     /// loaded in workstation mode; nothing is widened or inferred at runtime.
+    /// A `policy_required` template may carry one only when its tool is
+    /// read-only (`read` and `sensitive_read` effects), with wildcard
+    /// allowlists; site mode still requires the site's own policy.
     #[serde(default)]
     pub workstation: Option<WorkstationPolicy>,
 }
@@ -338,6 +341,23 @@ fn risk_prefix_matches_effects(name: &str, effects: &[&str]) -> bool {
     } else {
         false
     }
+}
+
+/// Whether the definition's effects are `read` and/or `sensitive_read` only.
+/// Probes, writes and availability effects all disqualify it.
+fn definition_is_read_only(definition: &toml::Table, name: &str) -> bool {
+    definition
+        .get("tools")
+        .and_then(toml::Value::as_table)
+        .and_then(|tools| tools.get(name))
+        .and_then(|tool| tool.get("effects"))
+        .and_then(toml::Value::as_array)
+        .is_some_and(|effects| {
+            !effects.is_empty()
+                && effects
+                    .iter()
+                    .all(|effect| matches!(effect.as_str(), Some("read" | "sensitive_read")))
+        })
 }
 
 #[cfg(unix)]
@@ -531,10 +551,9 @@ impl Catalog {
                     .requires
                     .iter()
                     .any(|requirement| !name_valid(requirement))
-                // A workstation policy is only meaningful where no site policy
-                // is required; site-policy templates stay out of open mode, and
-                // an explicit workstation authority may only select ordinary SSH.
-                || template.workstation.is_some() && template.policy_required
+                // An explicit workstation authority may only select ordinary SSH.
+                // A workstation policy on a policy-required template is checked
+                // against the definition's effects below.
                 || template
                     .workstation
                     .as_ref()
@@ -543,7 +562,16 @@ impl Catalog {
             {
                 return Err(CatalogError::InvalidDefinition { tool: name.clone() });
             }
-            Self::validate_definition(&directory, name, &template.definition)?;
+            let definition = Self::validate_definition(&directory, name, &template.definition)?;
+            // Site-policy templates stay out of open mode unless the tool only
+            // reads: a reviewed wildcard allowlist is then the whole policy,
+            // and no mutating or probing tool is ever published that way.
+            if template.workstation.is_some()
+                && template.policy_required
+                && !definition_is_read_only(&definition, name)
+            {
+                return Err(CatalogError::InvalidDefinition { tool: name.clone() });
+            }
         }
         for (name, tools) in &manifest.presets {
             let mut seen = BTreeSet::new();
@@ -1586,6 +1614,79 @@ mod workstation_tests {
             }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// A site-policy template may ship a workstation policy only when its
+    /// tool is read-only; a mutating or probing one is refused at load.
+    #[test]
+    fn policy_required_workstation_policy_needs_read_only_effects() {
+        let load = |effects: &str| {
+            let temporary = tempfile::tempdir().expect("tempdir");
+            let root = temporary.path().canonicalize().expect("canonicalize");
+            let payload = root.join("payloads/inspect_cpu");
+            fs::create_dir_all(&payload).expect("payload dir");
+            fs::write(
+                root.join("catalog.json"),
+                serde_json::json!({
+                    "schema": 3,
+                    "version": "1",
+                    "presets": {},
+                    "tools": {
+                        "inspect_cpu": {
+                            "definition": "inspect_cpu.toml",
+                            "executor": {"kind": "native_payload", "path": "payloads/inspect_cpu"},
+                            "qualification": "site_policy_template",
+                            "policy_required": true,
+                            "requires": ["linux"],
+                            "workstation": {
+                                "fixed_args": {"target_python": "/usr/bin/python3"},
+                                "input_schema": {"type": "object", "properties": {}, "required": [], "additionalProperties": false},
+                                "input_map": {}
+                            }
+                        }
+                    }
+                })
+                .to_string(),
+            )
+            .expect("write catalog.json");
+            fs::write(
+                root.join("inspect_cpu.toml"),
+                format!("[tools.inspect_cpu]\ndescription = 'fixture'\neffects = {effects}\n"),
+            )
+            .expect("write definition");
+            fs::write(payload.join("collector.py"), "raise SystemExit(0)\n").expect("collector");
+            fs::write(payload.join("manifest.json"), "{}\n").expect("manifest");
+            Catalog::load(Some(&root)).map(|_| ())
+        };
+        load("[\"sensitive_read\"]").expect("read-only policy-required template");
+        assert!(load("[\"sensitive_read\", \"probe\"]").is_err());
+        assert!(load("[\"runtime_write\"]").is_err());
+    }
+
+    /// Every shipped workstation entry on a policy-required template belongs to a
+    /// read-only tool; `observe_sysctl` and `observe_filesystem_usage` (whose key
+    /// enum and path map are the policy) stay overlay-only.
+    #[test]
+    fn bundled_policy_required_workstation_entries_are_read_only() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("catalog");
+        let catalog = Catalog::load(Some(&root)).expect("load catalog");
+        let mut published = Vec::new();
+        for (name, template) in &catalog.manifest().tools {
+            if template.policy_required && template.workstation.is_some() {
+                let definition = catalog.definition(name).expect("definition");
+                assert!(definition_is_read_only(&definition, name), "{name}");
+                published.push(name.as_str());
+            }
+        }
+        assert_eq!(
+            published,
+            [
+                "inspect_sockets",
+                "observe_network",
+                "observe_network_routes",
+                "observe_systemd_unit"
+            ]
+        );
     }
 
     #[test]

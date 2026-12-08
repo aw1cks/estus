@@ -1594,3 +1594,42 @@ fn host_runnable_native_preview_collector_contracts() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn inspect_processes_inputs_are_all_optional() -> Result<()> {
+    // No inputs, or inputs the adapter left null: every owner, every name, maximum limit.
+    for args in [
+        json!({}),
+        json!({"uid": null, "name_contains": null, "limit": null}),
+    ] {
+        assert_eq!(
+            parsed("inspect_processes", "filters", json!([args]))?,
+            json!([null, "", 8])
+        );
+    }
+    assert_eq!(
+        parsed(
+            "inspect_processes",
+            "filters",
+            json!([{"uid": 0, "name_contains": "ssh", "limit": 2}])
+        )?,
+        json!([0, "ssh", 2])
+    );
+    let row = json!({"uid": 1000, "name": "sshd"});
+    let cases = [
+        (json!(null), "", true),
+        (json!(null), "ssh", true),
+        (json!(null), "nginx", false),
+        (json!(1000), "", true),
+        (json!(0), "", false),
+        (json!(0), "ssh", false),
+    ];
+    for (case, (owner, needle, expected)) in cases.into_iter().enumerate() {
+        assert_eq!(
+            parsed("inspect_processes", "wanted", json!([row, owner, needle]))?,
+            json!(expected),
+            "case {case}"
+        );
+    }
+    Ok(())
+}

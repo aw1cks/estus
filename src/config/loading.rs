@@ -2250,7 +2250,13 @@ selection = {{ deny = ["observe"] }}
                 .count(),
             1
         );
-        // A policy-required template still needs site policy.
-        assert!(load(&header).is_err());
+        // A policy-required template without a workstation policy still needs
+        // site policy.
+        assert!(
+            load(&format!(
+                "mode = 'workstation'\n[catalog]\nroot={root:?}\n[selection]\nallow = ['observe_sysctl']\n"
+            ))
+            .is_err()
+        );
     }
 }
