@@ -22,6 +22,7 @@ const PREFIX = "mcp__estus_";
 function report(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     allowed: true,
+    known_tool: true,
     tool: "exec_command",
     host: "dev-01",
     tier: "exec",
@@ -47,7 +48,11 @@ interface Harness {
   setStamp(stamp: { mtimeMs: number; size: number } | undefined): void;
 }
 
-function harness(run: (tool: string, host: string) => Promise<CanIResult>, serverName = "estus"): Harness {
+function harness(
+  run: (tool: string, host: string) => Promise<CanIResult>,
+  serverName = "estus",
+  siblingServers: string[] = [],
+): Harness {
   const state: Harness = {
     calls: [],
     stamp: { mtimeMs: 1, size: 10 },
@@ -57,6 +62,7 @@ function harness(run: (tool: string, host: string) => Promise<CanIResult>, serve
   } as Harness;
   state.guard = createGuard({
     serverName,
+    siblingServers,
     runCanI: (tool, host) => {
       state.calls.push({ tool, host });
       return run(tool, host);
@@ -135,17 +141,53 @@ describe("decision handling", () => {
     expect(log.approvals).toHaveLength(1);
   });
 
-  test("unknown tool with null tier passes through so a sibling server guard can handle it", async () => {
+  test("unknown tool without declared sibling fails closed (prompts in UI, blocks without UI)", async () => {
     const h = harness(async () =>
       ok({
         allowed: false,
+        known_tool: false,
         tier: null,
         requires_confirmation: false,
         reason: "unknown or unpublished tool",
       }),
     );
-    const { ctx, log } = ctxWith({ approve: async () => "once" });
+    const denied = ctxWith({ approve: async () => "Deny" });
+    const uiResult = await h.guard(call("prod_exec_command", { host: "prod-01", command: "uptime" }), denied.ctx);
+    expect(uiResult?.block).toBe(true);
+    expect(denied.log.approvals).toHaveLength(1);
+    expect(denied.log.approvals[0]?.compact).toContain("ESTUS_OMP_SERVER");
+
+    const headless = ctxWith({ approve: async () => "once" }, false);
+    const headlessResult = await h.guard(
+      call("prod_exec_command", { host: "prod-01", command: "uptime" }),
+      headless.ctx,
+    );
+    expect(headlessResult?.block).toBe(true);
+    expect(headlessResult?.reason).toContain("ESTUS_OMP_SIBLINGS");
+  });
+
+  test("declared sibling server prefix is skipped before can-i", async () => {
+    const h = harness(async () => ok(), "estus", ["estus-dev"]);
+    const { ctx, log } = ctxWith({ approve: async () => "Deny" });
     expect(await h.guard(call("dev_exec_command", { host: "dev-01", command: "uptime" }), ctx)).toBeUndefined();
+    expect(h.calls).toHaveLength(0);
+    expect(log.approvals).toHaveLength(0);
+  });
+
+  test("known catalog tool removed mid-session is blocked instead of treated as unknown", async () => {
+    const h = harness(async () =>
+      ok({
+        allowed: false,
+        known_tool: true,
+        tier: "inspect",
+        requires_confirmation: false,
+        reason: "tool is not published under the current configuration",
+      }),
+    );
+    const { ctx, log } = ctxWith({ approve: async () => "once" });
+    const result = await h.guard(call("inspect_sockets", { host: "prod-01" }), ctx);
+    expect(result?.block).toBe(true);
+    expect(result?.reason).toContain("not published");
     expect(log.approvals).toHaveLength(0);
   });
 
@@ -523,22 +565,30 @@ describe("formatting", () => {
 describe("settings", () => {
   const unbaked = { bin: "@estusBin@", config: "@estusConfig@", server: "@serverName@" };
 
-  test("defaults when nothing is set or baked", () => {
+  test("defaults when nothing is set or baked, honoring ESTUS_CONFIG fallback", () => {
     expect(resolveSettings({}, unbaked, "/home/u")).toEqual({
       bin: "estus",
       config: "/home/u/.config/estus/estus.toml",
       server: "estus",
+      siblings: [],
     });
+    expect(resolveSettings({ ESTUS_CONFIG: "/etc/estus/prod.toml" }, unbaked, "/home/u").config).toBe(
+      "/etc/estus/prod.toml",
+    );
     expect(resolveSettings({ XDG_CONFIG_HOME: "/xdg" }, unbaked, "/home/u").config).toBe("/xdg/estus/estus.toml");
     expect(resolveSettings({ XDG_CONFIG_HOME: "" }, unbaked, "/home/u").config).toBe("/home/u/.config/estus/estus.toml");
+    expect(resolveSettings({ ESTUS_OMP_SIBLINGS: "estus-dev, estus-lab" }, unbaked, "/home/u").siblings).toEqual([
+      "estus-dev",
+      "estus-lab",
+    ]);
   });
 
   test("baked values beat defaults; environment beats baked", () => {
     const baked = { bin: "/nix/store/x/bin/estus", config: "/etc/estus.toml", server: "estus-dev" };
-    expect(resolveSettings({}, baked, "/h")).toEqual(baked);
+    expect(resolveSettings({}, baked, "/h")).toEqual({ ...baked, siblings: [] });
     expect(
       resolveSettings({ ESTUS_OMP_BIN: "/opt/estus", ESTUS_OMP_CONFIG: "/c.toml", ESTUS_OMP_SERVER: "s" }, baked, "/h"),
-    ).toEqual({ bin: "/opt/estus", config: "/c.toml", server: "s" });
+    ).toEqual({ bin: "/opt/estus", config: "/c.toml", server: "s", siblings: [] });
     expect(resolveSettings({ ESTUS_OMP_BIN: "" }, baked, "/h").bin).toBe(baked.bin);
   });
 });
@@ -669,9 +719,13 @@ describe("command output", () => {
     expect(formatCommandResult("estus", { ...result("exec_command", reply), toolName: "bash" })).toBeUndefined();
   });
 
-  test("escapes terminal control and bidi sequences in host, stdout and stderr", () => {
+  test("escapes terminal control, zero-width, bidi, and tag sequences in host, meta, stdout and stderr", () => {
     const reply = {
-      data: data({ stdout: "ok\u001b[31mred\u001b[0m\u202e\n", stderr: "err\r\u0007\n" }),
+      data: data({
+        stdout: "ok\u001b[31mred\u001b[0m\u202e\u200b\u{e0041}\n",
+        stderr: "err\r\u0007\n",
+        note: "meta\u009b31m\u202e",
+      }),
       error: null,
     };
     const event = {
@@ -681,9 +735,10 @@ describe("command output", () => {
       isError: false,
     };
     const text = textOf(formatCommandResult("estus", event)) ?? "";
-    expect(text).not.toMatch(/[\u001b\r\u0007\u202e]/);
+    expect(text).not.toMatch(/[\u001b\r\u0007\u009b\u202e\u200b]|[\u{e0000}-\u{e007f}]/u);
     expect(text.split("\n")[0]).toContain("dev-01\\u001b[2J\\nforged");
-    expect(text).toContain("ok\\u001b[31mred\\u001b[0m\\u202e");
+    expect(text.split("\n")[1]).toContain("meta\\u009b31m\\u202e");
+    expect(text).toContain("ok\\u001b[31mred\\u001b[0m\\u202e\\u200b\\u{e0041}");
     expect(text).toContain("err\\u000d\\u0007");
   });
 });

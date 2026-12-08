@@ -4,6 +4,8 @@
 
 include!(concat!(env!("OUT_DIR"), "/embedded_catalog.rs"));
 
+use std::{collections::BTreeSet, sync::LazyLock};
+
 pub(crate) fn files() -> &'static [(&'static str, &'static [u8])] {
     FILES
 }
@@ -19,6 +21,28 @@ pub(crate) fn version() -> Option<String> {
         .get("version")?
         .as_str()
         .map(str::to_owned)
+}
+
+/// Whether `name` is declared in the bundled catalog's `catalog.json`.
+pub(crate) fn has_tool(name: &str) -> bool {
+    static NAMES: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
+        let Some((_, manifest)) = FILES
+            .iter()
+            .find(|(relative, _)| *relative == "catalog.json")
+        else {
+            return BTreeSet::new();
+        };
+        serde_json::from_slice::<serde_json::Value>(manifest)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("tools")
+                    .and_then(serde_json::Value::as_object)
+                    .map(|tools| tools.keys().cloned().collect())
+            })
+            .unwrap_or_default()
+    });
+    NAMES.contains(name)
 }
 
 #[cfg(test)]

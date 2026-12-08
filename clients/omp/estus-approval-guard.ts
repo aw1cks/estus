@@ -26,16 +26,15 @@
  *   - Only `"once"` from the dialog counts as approval. The guard never offers
  *     `session` or `grants`, so one approval covers exactly one call.
  *   - Calls the policy denies are blocked in the guard (never passed through
- *     unprompted to a potentially stale `--confirm-mode=external` server),
- *     except `"unknown or unpublished tool"` (`tier: null`) so a sibling guard
- *     copy for a prefix-colliding server (e.g. `estus-dev`) can handle it.
+ *     unprompted to a potentially stale `--confirm-mode=external` server).
  *   - Tools without a string `host` argument (local control tools such as
  *     observe_targets or inspect_output, and controller tools) are not gated.
  *   - One extension instance guards ONE server entry (prefix match on the
- *     sanitized server name). A server named `estus` also prefix-matches tools
- *     of a server named `estus-dev`; those resolve to an unknown tool in the
- *     can-i lookup, which reports them as not allowed, so they pass through
- *     unprompted. Use distinct server names, or one extension copy per entry.
+ *     sanitized server name). If another MCP server shares that prefix (for
+ *     example `estus-dev` under `estus`), list it in `ESTUS_OMP_SIBLINGS` (or
+ *     use non-overlapping names); unrecognized tool names that still match
+ *     this server's prefix fail closed with a mismatch warning instead of
+ *     silently passing through unconfirmed.
  *   - Prompt text is derived from model-controlled arguments; control and
  *     bidi characters are escaped and continuation lines are indented so a
  *     value cannot forge extra `Key: value` lines.
@@ -45,7 +44,9 @@
  *   ESTUS_OMP_CONFIG  estus.toml passed as --config
  *                     default $XDG_CONFIG_HOME/estus/estus.toml,
  *                     else ~/.config/estus/estus.toml
- *   ESTUS_OMP_SERVER  MCP server name in OMP     default `estus`
+ *   ESTUS_OMP_SERVER   MCP server name in OMP     default `estus`
+ *   ESTUS_OMP_SIBLINGS Comma-separated sibling MCP server names whose tool
+ *                      prefixes overlap `ESTUS_OMP_SERVER` (e.g. `estus-dev`)
  *   OMP names MCP tools `mcp__<sanitized_server>_<tool>`; the sanitized name is
  *   lowercase with every character outside [a-z0-9_] replaced by `_`, repeated
  *   `_` collapsed and edge `_` trimmed (`estus-dev` -> `mcp__estus_dev_`).
@@ -123,6 +124,7 @@ export interface Settings {
   bin: string;
   config: string;
   server: string;
+  siblings: string[];
 }
 
 /** True for a placeholder that was not substituted at build time. */
@@ -139,12 +141,19 @@ export function resolveSettings(
 ): Settings {
   const pick = (override: string | undefined, bakedValue: string, fallback: () => string) =>
     override || (isUnbaked(bakedValue) ? fallback() : bakedValue);
+  const siblings = (env.ESTUS_OMP_SIBLINGS ?? "")
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry !== "");
   return {
     bin: pick(env.ESTUS_OMP_BIN, baked.bin, () => "estus"),
-    config: pick(env.ESTUS_OMP_CONFIG, baked.config, () =>
-      join(env.XDG_CONFIG_HOME || join(home, ".config"), "estus", "estus.toml"),
+    config: pick(
+      env.ESTUS_OMP_CONFIG,
+      baked.config,
+      () => env.ESTUS_CONFIG || join(env.XDG_CONFIG_HOME || join(home, ".config"), "estus", "estus.toml"),
     ),
     server: pick(env.ESTUS_OMP_SERVER, baked.server, () => "estus"),
+    siblings,
   };
 }
 
@@ -170,6 +179,7 @@ export interface PolicyMatch {
 
 export interface Decision {
   allowed: boolean;
+  knownTool: boolean | null;
   requiresConfirmation: boolean;
   tier: string | null;
   confirmationSource: string | null;
@@ -284,6 +294,7 @@ export function parseCanI(result: CanIResult): Decision {
   }
   return {
     allowed: json.allowed,
+    knownTool: typeof json.known_tool === "boolean" ? json.known_tool : null,
     requiresConfirmation: json.requires_confirmation,
     tier: stringOrNull(json.tier),
     confirmationSource: stringOrNull(json.confirmation_source),
@@ -311,12 +322,16 @@ export interface FormattedPrompt {
   body: string;
 }
 
-/** Make a value safe to show: no terminal control or bidi characters. */
+/** Make a value safe to show: no terminal control, zero-width, bidi, or tag characters. */
 function escapeControl(text: string): string {
   return text.replace(
-    // C0 controls except \n and \t, DEL, C1 controls, bidi embeddings/isolates.
-    /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g,
-    (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`,
+    // C0 controls except \n and \t, DEL, C1 controls, soft hyphen, zero-width/invisible
+    // formatting, line/paragraph separators, bidi marks/isolates, and Unicode tag block.
+    /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\ufeff]|[\u{e0000}-\u{e007f}]/gu,
+    (ch) => {
+      const code = ch.codePointAt(0) ?? 0;
+      return code <= 0xffff ? `\\u${code.toString(16).padStart(4, "0")}` : `\\u{${code.toString(16)}}`;
+    },
   );
 }
 
@@ -509,24 +524,47 @@ export type ConfigStamp = { mtimeMs: number; size: number } | string;
 export interface GuardDeps {
   /** Sanitized-name source: the MCP server name as configured in OMP. */
   serverName: string;
+  /** Sibling MCP server names whose prefixes overlap `serverName` and have their own guard. */
+  siblingServers?: string[];
   runCanI: (tool: string, host: string) => Promise<CanIResult>;
   /** Config (and drop-in) identity for cache invalidation; undefined when unreadable. */
   statConfig: () => ConfigStamp | undefined;
 }
 
+function parseTomlDocument(text: string): Record<string, unknown> | undefined {
+  const maybeBun: unknown = Reflect.get(globalThis, "Bun");
+  if (isRecord(maybeBun) && isRecord(maybeBun.TOML) && typeof maybeBun.TOML.parse === "function") {
+    try {
+      const parsed: unknown = maybeBun.TOML.parse(text);
+      if (isRecord(parsed)) return parsed;
+    } catch {
+      return undefined;
+    }
+  }
+  const fallback: Record<string, unknown> = {};
+  for (const key of ["profiles_dir", "groups_dir", "targets_dir"]) {
+    const match = text.match(new RegExp(`^\\s*${key}\\s*=\\s*(?:"([^"\\n]+)"|'([^'\\n]+)')`, "m"));
+    const raw = match?.[1] ?? match?.[2];
+    if (raw) fallback[key] = raw;
+  }
+  return fallback;
+}
+
 /**
  * Fingerprint `configPath` plus any configured `profiles_dir`, `groups_dir`,
- * or `targets_dir` drop-in directories so live drop-in edits invalidate cache.
+ * `targets_dir`, or `catalog.root` directories so live edits invalidate cache.
  */
-export function statConfigTree(configPath: string): string | undefined {
+export function statConfigTree(
+  configPath: string,
+  env: Record<string, string | undefined> = process.env,
+): string | undefined {
   try {
     const root = statSync(configPath);
     const parts = [`${root.mtimeMs}:${root.size}`];
-    const text = readFileSync(configPath, "utf8");
+    const parsed = parseTomlDocument(readFileSync(configPath, "utf8"));
     const baseDir = dirname(configPath);
     for (const key of ["profiles_dir", "groups_dir", "targets_dir"]) {
-      const match = text.match(new RegExp(`^\\s*${key}\\s*=\\s*(?:"([^"\\n]+)"|'([^'\\n]+)')`, "m"));
-      const raw = match?.[1] ?? match?.[2];
+      const raw = parsed && typeof parsed[key] === "string" ? (parsed[key] as string) : undefined;
       if (!raw) continue;
       const dirPath = isAbsolute(raw) ? raw : join(baseDir, raw);
       try {
@@ -542,6 +580,18 @@ export function statConfigTree(configPath: string): string | undefined {
         }
       } catch {
         parts.push(`${key}:unstat`);
+      }
+    }
+    const catalogTable = parsed && isRecord(parsed.catalog) ? parsed.catalog : undefined;
+    const rawCatalogRoot =
+      typeof catalogTable?.root === "string" ? catalogTable.root : env.ESTUS_CATALOG_ROOT || undefined;
+    if (rawCatalogRoot) {
+      const catalogPath = isAbsolute(rawCatalogRoot) ? rawCatalogRoot : join(baseDir, rawCatalogRoot);
+      try {
+        const manifestStat = statSync(join(catalogPath, "catalog.json"));
+        parts.push(`catalog:${manifestStat.mtimeMs}:${manifestStat.size}`);
+      } catch {
+        parts.push("catalog:unstat");
       }
     }
     return parts.join("|");
@@ -562,10 +612,12 @@ export type ToolCallGuard = (event: ToolCallEvent, ctx: GuardContext) => Promise
 
 export function createGuard(deps: GuardDeps): ToolCallGuard {
   const prefix = toolPrefix(deps.serverName);
+  const siblingPrefixes = (deps.siblingServers ?? [])
+    .map(toolPrefix)
+    .filter((sibling) => sibling !== prefix);
   const cache = new Map<string, Decision>();
   const inflight = new Map<string, Promise<Decision>>();
   let cacheStamp: string | undefined;
-
   const lookup = (tool: string, host: string): Promise<Decision> => {
     const rawStamp = deps.statConfig();
     const stamp =
@@ -599,6 +651,7 @@ export function createGuard(deps: GuardDeps): ToolCallGuard {
 
   return async (event, ctx) => {
     if (typeof event.toolName !== "string" || !event.toolName.startsWith(prefix)) return undefined;
+    if (siblingPrefixes.some((sibling) => event.toolName.startsWith(sibling))) return undefined;
     const tool = event.toolName.slice(prefix.length);
     const input = isRecord(event.input) ? event.input : {};
     const host = input.host;
@@ -614,31 +667,33 @@ export function createGuard(deps: GuardDeps): ToolCallGuard {
     if (decision && decision.allowed && !decision.requiresConfirmation) return undefined;
 
     const where = `${tool} on ${host}`;
-    if (decision && !decision.allowed) {
-      // An unknown tool with no tier can come from a sibling server whose name
-      // shares our prefix (e.g. `estus-dev` matched by `mcp__estus_`); let its
-      // own guard handle it rather than blocking it here.
-      if (decision.tier === null && decision.reason === "unknown or unpublished tool") {
-        return undefined;
-      }
+    const unknownTool =
+      decision !== undefined &&
+      !decision.allowed &&
+      (decision.knownTool === false ||
+        (decision.knownTool === null && decision.tier === null && decision.reason === "unknown or unpublished tool"));
+    if (decision && !decision.allowed && !unknownTool) {
       return block(`Estus ${where} denied by policy (${decision.reason ?? "denied"}).`);
     }
     if (!ctx.hasUI) {
       return block(
-        decision
-          ? `Estus ${where} requires confirmation (${decision.confirmationSource ?? "policy"}), ` +
-              "but no interactive UI is available to confirm it."
-          : `Estus policy lookup failed for ${where} (${failure}); confirmation cannot be ruled out ` +
-              "and no interactive UI is available to confirm it.",
+        unknownTool
+          ? `Estus tool "${tool}" is unknown under server "${deps.serverName}" ` +
+              "(check ESTUS_OMP_SERVER or ESTUS_OMP_SIBLINGS) and no interactive UI is available to confirm it."
+          : decision
+            ? `Estus ${where} requires confirmation (${decision.confirmationSource ?? "policy"}), ` +
+                "but no interactive UI is available to confirm it."
+            : `Estus policy lookup failed for ${where} (${failure}); confirmation cannot be ruled out ` +
+                "and no interactive UI is available to confirm it.",
       );
     }
 
-    const prompt = formatPrompt(
-      tool,
-      input,
-      decision,
-      failure === undefined ? undefined : `Estus policy lookup failed (${failure}); confirm manually.`,
-    );
+    const warning = unknownTool
+      ? `Unknown Estus tool "${tool}" (check ESTUS_OMP_SERVER or ESTUS_OMP_SIBLINGS); confirm manually.`
+      : failure === undefined
+        ? undefined
+        : `Estus policy lookup failed (${failure}); confirm manually.`;
+    const prompt = formatPrompt(tool, input, unknownTool ? undefined : decision, warning);
     let approved = false;
     try {
       if (typeof ctx.ui?.approve === "function") {
@@ -719,7 +774,7 @@ export function formatCommandResult(serverName: string, event: ToolResultEvent):
     const meta: Record<string, unknown> = { ...rest };
     if (reply.error !== null && reply.error !== undefined) meta.error = reply.error;
 
-    const lines = [commandSummary(tool, host, reply.data, reply.error), JSON.stringify(meta)];
+    const lines = [commandSummary(tool, host, reply.data, reply.error), escapeControl(JSON.stringify(meta))];
     // Raw text follows; it is untrusted and can imitate a section label.
     for (const [label, text] of [["stdout", stdout], ["stderr", stderr]] as const) {
       if (text === "") continue;
@@ -737,6 +792,10 @@ export function formatCommandResult(serverName: string, event: ToolResultEvent):
 // ---------------------------------------------------------------------------
 
 export default function estusApprovalGuard(pi: ExtensionAPI): void {
+  const maybeSetLabel: unknown = Reflect.get(pi, "setLabel");
+  if (typeof maybeSetLabel === "function") {
+    maybeSetLabel.call(pi, "Estus approval guard");
+  }
   const settings = resolveSettings(process.env, {
     bin: BAKED_ESTUS_BIN,
     config: BAKED_ESTUS_CONFIG,
@@ -744,6 +803,7 @@ export default function estusApprovalGuard(pi: ExtensionAPI): void {
   });
   const guard = createGuard({
     serverName: settings.server,
+    siblingServers: settings.siblings,
     runCanI: (tool, host) => spawnCanI(settings, tool, host),
     statConfig: () => statConfigTree(settings.config),
   });
