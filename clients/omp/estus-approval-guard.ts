@@ -180,6 +180,7 @@ export interface PolicyMatch {
 export interface Decision {
   allowed: boolean;
   knownTool: boolean | null;
+  resolutionFailed: boolean;
   requiresConfirmation: boolean;
   tier: string | null;
   confirmationSource: string | null;
@@ -295,6 +296,7 @@ export function parseCanI(result: CanIResult): Decision {
   return {
     allowed: json.allowed,
     knownTool: typeof json.known_tool === "boolean" ? json.known_tool : null,
+    resolutionFailed: json.resolution_failed === true,
     requiresConfirmation: json.requires_confirmation,
     tier: stringOrNull(json.tier),
     confirmationSource: stringOrNull(json.confirmation_source),
@@ -322,12 +324,11 @@ export interface FormattedPrompt {
   body: string;
 }
 
-/** Make a value safe to show: no terminal control, zero-width, bidi, or tag characters. */
+/** Make a value safe to show: no terminal control, zero-width, bidi, filler, variation, or tag characters. */
 function escapeControl(text: string): string {
   return text.replace(
-    // C0 controls except \n and \t, DEL, C1 controls, soft hyphen, zero-width/invisible
-    // formatting, line/paragraph separators, bidi marks/isolates, and Unicode tag block.
-    /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\ufeff]|[\u{e0000}-\u{e007f}]/gu,
+    // Matches `src/server/confirmation.rs::is_unsafe_control`.
+    /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb]|[\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu,
     (ch) => {
       const code = ch.codePointAt(0) ?? 0;
       return code <= 0xffff ? `\\u${code.toString(16).padStart(4, "0")}` : `\\u{${code.toString(16)}}`;
@@ -552,11 +553,14 @@ function parseTomlDocument(text: string): Record<string, unknown> | undefined {
 
 /**
  * Fingerprint `configPath` plus any configured `profiles_dir`, `groups_dir`,
- * `targets_dir`, or `catalog.root` directories so live edits invalidate cache.
+ * `targets_dir`, `catalog.root`/`ESTUS_CATALOG_ROOT`, and SSH config file so
+ * live policy or SSH alias edits invalidate the guard's decision cache.
  */
 export function statConfigTree(
   configPath: string,
   env: Record<string, string | undefined> = process.env,
+  home: string = homedir(),
+  cwd: string = process.cwd(),
 ): string | undefined {
   try {
     const root = statSync(configPath);
@@ -583,16 +587,39 @@ export function statConfigTree(
       }
     }
     const catalogTable = parsed && isRecord(parsed.catalog) ? parsed.catalog : undefined;
-    const rawCatalogRoot =
-      typeof catalogTable?.root === "string" ? catalogTable.root : env.ESTUS_CATALOG_ROOT || undefined;
-    if (rawCatalogRoot) {
-      const catalogPath = isAbsolute(rawCatalogRoot) ? rawCatalogRoot : join(baseDir, rawCatalogRoot);
+    const catalogPath =
+      typeof catalogTable?.root === "string"
+        ? isAbsolute(catalogTable.root)
+          ? catalogTable.root
+          : join(baseDir, catalogTable.root)
+        : env.ESTUS_CATALOG_ROOT
+          ? isAbsolute(env.ESTUS_CATALOG_ROOT)
+            ? env.ESTUS_CATALOG_ROOT
+            : join(cwd, env.ESTUS_CATALOG_ROOT)
+          : undefined;
+    if (catalogPath) {
       try {
         const manifestStat = statSync(join(catalogPath, "catalog.json"));
         parts.push(`catalog:${manifestStat.mtimeMs}:${manifestStat.size}`);
       } catch {
         parts.push("catalog:unstat");
       }
+    }
+    const sshTable = parsed && isRecord(parsed.ssh) ? parsed.ssh : undefined;
+    const sshConfigPath = env.ESTUS_SSH_CONFIG
+      ? isAbsolute(env.ESTUS_SSH_CONFIG)
+        ? env.ESTUS_SSH_CONFIG
+        : join(cwd, env.ESTUS_SSH_CONFIG)
+      : typeof sshTable?.config_file === "string"
+        ? isAbsolute(sshTable.config_file)
+          ? sshTable.config_file
+          : join(baseDir, sshTable.config_file)
+        : join(home, ".ssh", "config");
+    try {
+      const sshStat = statSync(sshConfigPath);
+      parts.push(`ssh:${sshStat.mtimeMs}:${sshStat.size}`);
+    } catch {
+      parts.push("ssh:absent");
     }
     return parts.join("|");
   } catch {
@@ -610,11 +637,18 @@ function messageOf(error: unknown): string {
 
 export type ToolCallGuard = (event: ToolCallEvent, ctx: GuardContext) => Promise<ToolCallResult>;
 
+const RESERVED_TIER_PREFIX = /^(?:observe|inspect|preview|change|exec)_/;
+
 export function createGuard(deps: GuardDeps): ToolCallGuard {
   const prefix = toolPrefix(deps.serverName);
+  // Reject any sibling whose suffix collides with a reserved Estus tier prefix
+  // (every Estus builtin and binding starts with one of these five prefixes).
   const siblingPrefixes = (deps.siblingServers ?? [])
     .map(toolPrefix)
-    .filter((sibling) => sibling !== prefix);
+    .filter((sibling) => {
+      if (sibling === prefix || !sibling.startsWith(prefix)) return false;
+      return !RESERVED_TIER_PREFIX.test(sibling.slice(prefix.length));
+    });
   const cache = new Map<string, Decision>();
   const inflight = new Map<string, Promise<Decision>>();
   let cacheStamp: string | undefined;
@@ -641,7 +675,7 @@ export function createGuard(deps: GuardDeps): ToolCallGuard {
       .runCanI(tool, host)
       .then(parseCanI)
       .then((decision) => {
-        if (stamp && stamp === cacheStamp) cache.set(key, decision);
+        if (stamp && stamp === cacheStamp && !decision.resolutionFailed) cache.set(key, decision);
         return decision;
       })
       .finally(() => inflight.delete(key));
@@ -651,8 +685,10 @@ export function createGuard(deps: GuardDeps): ToolCallGuard {
 
   return async (event, ctx) => {
     if (typeof event.toolName !== "string" || !event.toolName.startsWith(prefix)) return undefined;
-    if (siblingPrefixes.some((sibling) => event.toolName.startsWith(sibling))) return undefined;
     const tool = event.toolName.slice(prefix.length);
+    if (!RESERVED_TIER_PREFIX.test(tool) && siblingPrefixes.some((sibling) => event.toolName.startsWith(sibling))) {
+      return undefined;
+    }
     const input = isRecord(event.input) ? event.input : {};
     const host = input.host;
     if (!tool || typeof host !== "string" || host === "") return undefined;
@@ -664,9 +700,16 @@ export function createGuard(deps: GuardDeps): ToolCallGuard {
     } catch (error) {
       failure = messageOf(error);
     }
-    if (decision && decision.allowed && !decision.requiresConfirmation) return undefined;
+    if (decision && decision.allowed && !decision.requiresConfirmation && !decision.resolutionFailed) {
+      return undefined;
+    }
 
     const where = `${tool} on ${host}`;
+    if (decision?.resolutionFailed) {
+      return block(
+        `Estus ${where} blocked: SSH hostname resolution failed (${decision.reason ?? "unresolved"}).`,
+      );
+    }
     const unknownTool =
       decision !== undefined &&
       !decision.allowed &&
