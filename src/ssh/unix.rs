@@ -497,6 +497,8 @@ impl Pool {
                 let shutdown = self.shutdown.clone();
                 let stopping = self.stopping.clone();
                 let worker_key = key.clone();
+                // The master outlives this call, so keep only its id.
+                let launcher = audit::current_call_id();
                 // This task is never aborted: it owns initialization and cleanup even
                 // if the request future is dropped at the very next await point.
                 tokio::spawn(async move {
@@ -507,6 +509,7 @@ impl Pool {
                         deadline: connection_deadline,
                         shutdown,
                         stopping,
+                        launcher,
                     };
                     run_entry(
                         owner,
@@ -914,6 +917,8 @@ struct EntryControl {
     deadline: Option<Instant>,
     shutdown: CancellationToken,
     stopping: CancellationToken,
+    /// The tool call that happened to start this master.
+    launcher: Option<audit::Id>,
 }
 
 async fn connect_deadline(deadline: Option<Instant>) {
@@ -1057,6 +1062,7 @@ async fn run_entry(
     control: EntryControl,
 ) {
     let role = key.2;
+    let target = key.0.clone();
     let mut finalizer = Some(EntryFinalizer {
         owner,
         key,
@@ -1103,6 +1109,13 @@ async fn run_entry(
             .as_ref()
             .map(|directory| directory.path().join("c"));
         lifecycle("master_start", pid, socket.as_ref(), role, None);
+        ssh_master(
+            role,
+            &target,
+            pid,
+            socket.as_deref(),
+            control.launcher.as_ref(),
+        );
         let result = ready(master, session, &entry, &control).await;
         {
             let mut state = lock(&entry.state);
@@ -1153,6 +1166,34 @@ fn lifecycle(
     // No destination, backend error, or stderr payload may enter this record.
     audit::emit(&serde_json::json!({
         "event": event, "pid": pid, "socket": socket, "role": role, "status": status,
+    }));
+}
+
+/// One record per ControlMaster started, to match against the target's sshd
+/// `Accepted` line by time. The resolved destination stays out, as in every
+/// other record: stderr reaches the client. The control path is reduced to its
+/// file name; the directory is private to this process. Controller-role
+/// masters leave out the target, as every controller record does.
+fn ssh_master(
+    role: IdentityRole,
+    target: &str,
+    pid: Option<u32>,
+    socket: Option<&Path>,
+    launcher: Option<&audit::Id>,
+) {
+    let started_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+        });
+    audit::emit(&serde_json::json!({
+        "event": "ssh_master",
+        "role": role,
+        "target": (role != IdentityRole::Controller).then_some(target),
+        "pid": pid,
+        "started_ms": started_ms,
+        "control_path": socket.and_then(Path::file_name).and_then(std::ffi::OsStr::to_str),
+        "launch_call_id": launcher.map(audit::Id::as_str),
     }));
 }
 

@@ -1,201 +1,15 @@
-use std::{
-    io::{self, Write},
-    sync::{
-        Arc, OnceLock,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
-        mpsc::{self, Receiver, SyncSender},
-    },
-    thread::JoinHandle,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
-};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use rmcp::model::RequestId;
 use serde::Serialize;
 
+use super::{Call, emit, emit_in_span};
 #[cfg(unix)]
 use crate::reply::ControllerReply;
 use crate::{
     config::{IdentityRole, SudoMode},
     reply::{ControllerError, ErrorCode, GroupCleanup, ToolError},
 };
-
-// These bounds include serialization, queued records and the in-flight write:
-// at most 64 records, each retaining at most 4096 bytes (256 KiB total).
-const MAX_RECORDS: usize = 64;
-const MAX_RECORD_BYTES: usize = 4096;
-const SHUTDOWN_GRACE: Duration = Duration::from_millis(100);
-static DIAGNOSTICS: OnceLock<Diagnostics> = OnceLock::new();
-
-#[derive(Default)]
-struct Delivery {
-    retained: AtomicUsize,
-    dropped: AtomicU64,
-    closing: AtomicBool,
-}
-
-impl Delivery {
-    fn lost(&self) {
-        let mut current = self.dropped.load(Ordering::Relaxed);
-        while let Err(next) = self.dropped.compare_exchange_weak(
-            current,
-            current.saturating_add(1),
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-        ) {
-            current = next;
-        }
-    }
-}
-
-struct PendingRecord {
-    line: Vec<u8>,
-    delivery: Arc<Delivery>,
-}
-
-impl Write for PendingRecord {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        // Leave space for the newline in this record's fixed allocation.
-        if bytes.len() > MAX_RECORD_BYTES - 1 - self.line.len() {
-            return Err(io::Error::other("diagnostic record limit"));
-        }
-        self.line.extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-impl Drop for PendingRecord {
-    fn drop(&mut self) {
-        self.delivery.retained.fetch_sub(1, Ordering::Relaxed);
-    }
-}
-
-enum Message {
-    Record(PendingRecord),
-    Wake,
-}
-
-struct Diagnostics {
-    sender: SyncSender<Message>,
-    delivery: Arc<Delivery>,
-}
-
-impl Diagnostics {
-    fn emit(&self, record: &impl Serialize) {
-        if self.delivery.closing.load(Ordering::Acquire) {
-            return;
-        }
-        let mut retained = self.delivery.retained.load(Ordering::Relaxed);
-        loop {
-            if retained >= MAX_RECORDS {
-                self.delivery.lost();
-                return;
-            }
-            match self.delivery.retained.compare_exchange_weak(
-                retained,
-                retained + 1,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => break,
-                Err(next) => retained = next,
-            }
-        }
-        let mut pending = PendingRecord {
-            line: Vec::with_capacity(MAX_RECORD_BYTES),
-            delivery: Arc::clone(&self.delivery),
-        };
-        if serde_json::to_writer(&mut pending, record).is_err() {
-            self.delivery.lost();
-            // Wake an idle writer to report serialization/size loss as well.
-            let _ = self.sender.try_send(Message::Wake);
-            return;
-        }
-        pending.line.push(b'\n');
-        if self.sender.try_send(Message::Record(pending)).is_err() {
-            self.delivery.lost();
-        }
-    }
-}
-
-/// Owns only diagnostics, never requests, admission permits or cleanup work.
-pub(crate) struct Writer {
-    done: Receiver<()>,
-    thread: Option<JoinHandle<()>>,
-}
-
-/// Initialize once, before any application diagnostics or async work.
-pub(crate) fn start() -> io::Result<Writer> {
-    let (sender, receiver) = mpsc::sync_channel(MAX_RECORDS);
-    let (finished, done) = mpsc::sync_channel(1);
-    let delivery = Arc::new(Delivery::default());
-    let writer_delivery = Arc::clone(&delivery);
-    let thread = std::thread::Builder::new()
-        .name("estus-diagnostics".into())
-        .spawn(move || {
-            let stderr = io::stderr();
-            let mut next = receiver.recv().ok();
-            while let Some(message) = next {
-                // Lock only while writing: CLI parsing may also use stderr.
-                let result = (|| -> io::Result<()> {
-                    let mut output = stderr.lock();
-                    if let Message::Record(record) = message {
-                        output.write_all(&record.line)?;
-                    }
-                    let dropped = writer_delivery.dropped.swap(0, Ordering::Relaxed);
-                    if dropped != 0 {
-                        writeln!(
-                            output,
-                            "{{\"event\":\"diagnostic_loss\",\"dropped_records\":{dropped}}}"
-                        )?;
-                    }
-                    Ok(())
-                })();
-                if result.is_err() {
-                    // A closed/broken sink is terminal; never retry or block callers.
-                    break;
-                }
-                next = if writer_delivery.closing.load(Ordering::Acquire) {
-                    receiver.try_recv().ok()
-                } else {
-                    receiver.recv().ok()
-                };
-            }
-            let _ = finished.send(());
-        })?;
-    let _ = DIAGNOSTICS.set(Diagnostics { sender, delivery });
-    Ok(Writer {
-        done,
-        thread: Some(thread),
-    })
-}
-
-impl Drop for Writer {
-    fn drop(&mut self) {
-        if let Some(diagnostics) = DIAGNOSTICS.get() {
-            diagnostics.delivery.closing.store(true, Ordering::Release);
-            // A full queue already wakes the writer; an empty queue needs this.
-            let _ = diagnostics.sender.try_send(Message::Wake);
-        }
-        if self.done.recv_timeout(SHUTDOWN_GRACE).is_ok()
-            && let Some(thread) = self.thread.take()
-        {
-            let _ = thread.join();
-        }
-        // A blocked OS write cannot be cancelled safely. Detach after the grace;
-        // process exit terminates this diagnostic-only thread.
-    }
-}
-
-/// Best-effort JSON diagnostics; never wait for stderr or queue capacity.
-pub(crate) fn emit(record: &impl Serialize) {
-    if let Some(diagnostics) = DIAGNOSTICS.get() {
-        diagnostics.emit(record);
-    }
-}
 
 #[cfg(unix)]
 #[derive(Serialize)]
@@ -268,7 +82,7 @@ pub(crate) fn target_quarantine(
 
 #[derive(Clone, Copy)]
 pub(crate) struct Metadata<'a> {
-    pub(crate) request_id: &'a RequestId,
+    pub(crate) call: &'a Call,
     pub(crate) tool: &'a str,
     pub(crate) host: Option<&'a str>,
     pub(crate) identity_role: IdentityRole,
@@ -322,14 +136,17 @@ impl<'a> Metadata<'a> {
         exit_code: Option<i32>,
         error: Option<&ToolError>,
     ) {
-        emit(&self.record(
-            event,
-            duration_ms,
-            exit_code,
-            error.map(|error| ErrorCode::as_str(error.code())),
-            duration_ms.map(|_| error.is_some_and(|error| error.remote_state_unknown)),
-            None,
-        ));
+        emit_in_span(
+            self.call.span(),
+            &self.record(
+                event,
+                duration_ms,
+                exit_code,
+                error.map(|error| ErrorCode::as_str(error.code())),
+                duration_ms.map(|_| error.is_some_and(|error| error.remote_state_unknown)),
+                None,
+            ),
+        );
     }
 
     fn record(
@@ -345,6 +162,10 @@ impl<'a> Metadata<'a> {
         // Even validated/configured identifiers belong only to execution
         // records. No rejection path may disclose caller sudo user/program.
         let execution_identity = !controller && event != "reject";
+        let host = if controller { None } else { self.host };
+        if let Some(host) = host {
+            self.call.span().record("host", host);
+        }
         Record {
             event,
             timestamp_ms: millis(
@@ -352,9 +173,9 @@ impl<'a> Metadata<'a> {
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default(),
             ),
-            request_id: self.request_id,
+            request_id: self.call.request_id(),
             tool: self.tool,
-            host: if controller { None } else { self.host },
+            host,
             identity_role: self.identity_role,
             sudo_mode: if controller { None } else { self.sudo_mode },
             user: if execution_identity { self.user } else { None },
@@ -384,14 +205,17 @@ impl<'a> Metadata<'a> {
     }
 
     pub(crate) fn reject_controller(self, started: Instant, error: &ControllerError) {
-        emit(&self.record(
-            "reject",
-            Some(millis(started.elapsed())),
-            None,
-            Some(error.code()),
-            None,
-            None,
-        ));
+        emit_in_span(
+            self.call.span(),
+            &self.record(
+                "reject",
+                Some(millis(started.elapsed())),
+                None,
+                Some(error.code()),
+                None,
+                None,
+            ),
+        );
     }
 
     pub(crate) fn reject(self, started: Instant, error: &ToolError) {
@@ -427,14 +251,17 @@ impl<'a> Audit<'a> {
 
     #[cfg(unix)]
     pub(crate) fn finish_controller(mut self, reply: &ControllerReply) {
-        emit(&self.metadata.record(
-            "finish",
-            Some(millis(self.started.elapsed())),
-            reply.data().and_then(|data| data.exit_code),
-            reply.error().map(ControllerError::code),
-            None,
-            reply.data().map(|data| data.owned_group_cleanup),
-        ));
+        emit_in_span(
+            self.metadata.call.span(),
+            &self.metadata.record(
+                "finish",
+                Some(millis(self.started.elapsed())),
+                reply.data().and_then(|data| data.exit_code),
+                reply.error().map(ControllerError::code),
+                None,
+                reply.data().map(|data| data.owned_group_cleanup),
+            ),
+        );
         self.finished = true;
     }
 
@@ -456,7 +283,7 @@ impl<'a> Audit<'a> {
         );
         record.status = reply.data().map(|data| data.status);
         record.complete = reply.data().map(|data| data.complete);
-        emit(&record);
+        emit_in_span(self.metadata.call.span(), &record);
         self.finished = true;
     }
 }
@@ -487,47 +314,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn oversized_diagnostics_are_dropped_whole_and_capacity_recovers() {
-        let (sender, receiver) = mpsc::sync_channel(MAX_RECORDS);
-        let delivery = Arc::new(Delivery::default());
-        let diagnostics = Diagnostics {
-            sender,
-            delivery: Arc::clone(&delivery),
-        };
-        diagnostics.emit(&serde_json::json!({"private": "\n".repeat(MAX_RECORD_BYTES)}));
-        assert!(matches!(receiver.try_recv(), Ok(Message::Wake)));
-        assert_eq!(delivery.retained.load(Ordering::Relaxed), 0);
-        assert_eq!(delivery.dropped.load(Ordering::Relaxed), 1);
-        for sequence in 0..MAX_RECORDS {
-            diagnostics.emit(&serde_json::json!({"sequence": sequence}));
-        }
-        diagnostics.emit(&serde_json::json!({"overflow": true}));
-        assert_eq!(delivery.dropped.load(Ordering::Relaxed), 2);
-        for sequence in 0..MAX_RECORDS {
-            let Message::Record(record) = receiver.try_recv().unwrap() else {
-                panic!("expected a complete diagnostic");
-            };
-            assert!(record.line.len() <= MAX_RECORD_BYTES);
-            assert_eq!(record.line.last(), Some(&b'\n'));
-            let value: serde_json::Value = serde_json::from_slice(&record.line).unwrap();
-            assert_eq!(value["sequence"], sequence);
-        }
-        assert_eq!(delivery.retained.load(Ordering::Relaxed), 0);
-        diagnostics.emit(&serde_json::json!({"recovered": true}));
-        let Message::Record(record) = receiver.try_recv().unwrap() else {
-            panic!("expected recovered delivery");
-        };
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&record.line).unwrap()["recovered"],
-            true
-        );
-    }
-
-    #[test]
     fn controller_records_exclude_remote_and_private_identity_even_on_drop_path() {
         let id = RequestId::Number(7);
+        let call = Call::begin(&id, "observe_controller");
         let metadata = Metadata {
-            request_id: &id,
+            call: &call,
             tool: "observe_controller",
             host: Some("private-host"),
             identity_role: IdentityRole::Controller,

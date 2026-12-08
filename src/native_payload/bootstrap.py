@@ -4,9 +4,11 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import selectors
 import shutil
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -343,7 +345,7 @@ def classify_stderr_exception(stderr_bytes, stdout_bytes=b''):
 
 SAFE_ENV_KEYS = ('PATH', 'HOME', 'USER', 'LOGNAME', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS')
 
-def build_child_env(selected_execs, utf8_locale=False):
+def build_child_env(selected_execs, utf8_locale=False, call_id=None):
     env = {}
     for key in SAFE_ENV_KEYS:
         if key in os.environ:
@@ -359,7 +361,47 @@ def build_child_env(selected_execs, utf8_locale=False):
     env['TZ'] = 'UTC'
     for norm, selected_path in selected_execs.items():
         env['ESTUS_EXEC_' + norm] = selected_path
+    if call_id is not None:
+        env['ESTUS_CALL_ID'] = call_id
     return env
+
+CALL_ID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
+TOOL_NAME = re.compile(r'[A-Za-z0-9_.-]{1,128}')
+JOURNAL_SOCKET = '/run/systemd/journal/socket'
+
+def call_identity(spec):
+    """The controller's call id and tool name; both optional.
+
+    The id must be a lowercase UUID so it cannot carry journal fields or shell
+    syntax. An unusable tool name is dropped; it is only a label.
+    """
+    call_id = spec.get('call_id')
+    if call_id is None:
+        return None, None
+    if not isinstance(call_id, str) or not CALL_ID.fullmatch(call_id):
+        raise ValueError('call id')
+    tool = spec.get('tool')
+    if not isinstance(tool, str) or not TOOL_NAME.fullmatch(tool):
+        tool = None
+    return call_id, tool
+
+def journal_note(call_id, tool):
+    """One best-effort entry in the target's journal, so the controller's
+    record joins target activity on ESTUS_CALL_ID. Written by the agent's own
+    account: a convenience for the operator, not evidence. Silent on any failure."""
+    try:
+        label = tool or 'unknown'
+        lines = ['SYSLOG_IDENTIFIER=estus', 'PRIORITY=6',
+                 'MESSAGE=estus %s call %s' % (label, call_id),
+                 'ESTUS_CALL_ID=' + call_id, 'ESTUS_TOOL=' + label]
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        try:
+            sock.settimeout(0.2)
+            sock.sendto(('\n'.join(lines) + '\n').encode('ascii'), JOURNAL_SOCKET)
+        finally:
+            sock.close()
+    except Exception:
+        pass
 MAX_REQUEST = 65536
 COLLECTOR_FRAME = b'ESTUSCL1'
 
@@ -383,6 +425,7 @@ def run():
         raise ValueError('protocol')
     response = {'schema': 1, 'id': spec['id'], 'phase': 'rejected'}
     try:
+        call_id, tool = call_identity(spec)
         try:
             selected_execs = check_requirements(spec['requirements'])
         except Prerequisite as missing:
@@ -409,7 +452,7 @@ def run():
                 raise ValueError('request') from None
             if len(encoded_request) > MAX_REQUEST or '\0' in encoded_request:
                 raise ValueError('request')
-            child_env = build_child_env(selected_execs, utf8_locale=False)
+            child_env = build_child_env(selected_execs, utf8_locale=False, call_id=call_id)
             stdin_bytes = collector_frame(source, request)
             cmd = [sys.executable, '-I', '-c', COLLECTOR_HARNESS]
         else:
@@ -431,8 +474,10 @@ def run():
                 'params': spec['params'],
             }
             stdin_bytes = json.dumps(abz_payload, separators=(',', ':'), allow_nan=False).encode('utf-8')
-            child_env = build_child_env(selected_execs, utf8_locale=True)
+            child_env = build_child_env(selected_execs, utf8_locale=True, call_id=call_id)
             cmd = [sys.executable, '-I', '-X', 'utf8', '-c', ANSIBALLZ_HARNESS]
+        if call_id is not None:
+            journal_note(call_id, tool)
         child = subprocess.Popen(cmd, stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=child_env,
                                  start_new_session=True)

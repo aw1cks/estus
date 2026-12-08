@@ -1,9 +1,7 @@
 use std::time::{Duration, Instant};
 
-use rmcp::model::RequestId;
-
 use crate::{
-    audit::Metadata,
+    audit::{Call, Metadata},
     bindings::{BindingId, BindingRequest, CompiledBinding},
     command::{ExecRequest, Invocation, RunRequest, SudoRequest},
     config::{Config, IdentityRole, ResolvedTarget, SudoMode, ToolId, ToolKey},
@@ -80,11 +78,7 @@ impl Operation {
 
     // Safe before validation, authorization, admission or cancellation checks.
     // Caller-supplied sudo identifiers are added only from a prepared invocation.
-    pub(super) fn metadata<'a>(
-        &'a self,
-        state: &'a State,
-        request_id: &'a RequestId,
-    ) -> Metadata<'a> {
+    pub(super) fn metadata<'a>(&'a self, state: &'a State, call: &'a Call) -> Metadata<'a> {
         let (tool, host, user, program, revision, executor) = match self {
             Self::Exec(request) => (
                 ToolKey::Builtin(ToolId::Exec),
@@ -128,7 +122,7 @@ impl Operation {
         };
         let mode = host.map(|host| state.config.sudo_mode(host));
         Metadata {
-            request_id,
+            call,
             tool: state
                 .tools
                 .name(tool)
@@ -228,10 +222,10 @@ pub(super) fn file_metadata<'a>(
     host: &'a str,
     tool: ToolId,
     state: &'a State,
-    request_id: &'a RequestId,
+    call: &'a Call,
 ) -> Metadata<'a> {
     Metadata {
-        request_id,
+        call,
         tool: state.tool_name(tool),
         host: Some(host),
         identity_role: IdentityRole::Ordinary,
@@ -299,9 +293,9 @@ impl State {
         }
     }
 
-    pub(super) fn output_metadata<'a>(&'a self, request_id: &'a RequestId) -> Metadata<'a> {
+    pub(super) fn output_metadata<'a>(&'a self, call: &'a Call) -> Metadata<'a> {
         Metadata {
-            request_id,
+            call,
             tool: self.tool_name(ToolId::ReadOutput),
             host: None,
             identity_role: IdentityRole::Controller,
@@ -329,10 +323,10 @@ impl State {
         &'a self,
         id: BindingId,
         binding: &'a CompiledBinding,
-        request_id: &'a RequestId,
+        call: &'a Call,
     ) -> Metadata<'a> {
         Metadata {
-            request_id,
+            call,
             tool: self.binding_name(id),
             host: None,
             identity_role: IdentityRole::Controller,

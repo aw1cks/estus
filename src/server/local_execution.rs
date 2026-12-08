@@ -6,7 +6,7 @@ use std::{
 use rmcp::{ErrorData, RoleServer, model::CallToolResult, service::RequestContext};
 
 use crate::{
-    audit::{Audit, Metadata},
+    audit::{Audit, Call, Metadata},
     bindings::{self, BindingId},
     reply::{ToolError, ToolReply},
     wire::ReplyBudget,
@@ -40,7 +40,7 @@ impl Estus {
         let authority_label = activated.authority.label().into_owned();
         let executor = binding.executor_kind();
         let metadata = Metadata {
-            request_id: &context.id,
+            call: Call::of(&context.extensions),
             tool: self.state.binding_name(id),
             host: binding
                 .permits_host(&request.host)
@@ -137,7 +137,7 @@ impl Estus {
                 let _credit = crate::progress::HandlerCredit::from_context(&context);
                 let _permits = (operation, runtime);
                 let metadata = Metadata {
-                    request_id: &context.id,
+                    call: Call::of(&context.extensions),
                     tool: state.binding_name(id),
                     host: Some(&request.host),
                     identity_role: authority_role,
@@ -254,6 +254,8 @@ impl Estus {
                         deadline,
                         ct: &context.ct,
                         started,
+                        call_id: metadata.call.id().as_str(),
+                        tool: metadata.tool,
                     })
                     .await;
                 if is_preview {
@@ -337,7 +339,9 @@ impl Estus {
         let started = Instant::now();
         // Resolved once at dispatch (see Estus::binding).
         let binding = super::preparation::Operation::binding(id, &self.state.config);
-        let metadata = self.state.controller_metadata(id, binding, &context.id);
+        let metadata = self
+            .state
+            .controller_metadata(id, binding, Call::of(&context.extensions));
         let budget = ReplyBudget::new(&context.id)?;
         let capture_limit = match budget.controller_capture_limit(request.retain_output) {
             Ok(limit) => limit,
@@ -423,7 +427,7 @@ impl Estus {
                 let metadata = state.controller_metadata(
                     id,
                     super::preparation::Operation::binding(id, &state.config),
-                    &context.id,
+                    Call::of(&context.extensions),
                 );
                 let audit = Audit::start(metadata, started);
                 let retention = request.retain_output.then(|| state.outputs.reserve());

@@ -274,6 +274,7 @@ struct Document {
     limits: Limits,
     output: crate::output::Limits,
     quarantine: QuarantineSettings,
+    audit: AuditSettings,
     targets: Option<BTreeMap<String, Target>>,
     tools: BTreeMap<String, toml::Value>,
     selection: Selection,
@@ -300,6 +301,7 @@ impl Default for Document {
             limits: Limits::default(),
             output: crate::output::Limits::default(),
             quarantine: QuarantineSettings::default(),
+            audit: AuditSettings::default(),
             targets: None,
             tools: BTreeMap::new(),
             selection: Selection::default(),
@@ -908,6 +910,7 @@ impl Config {
             .state_dir
             .map(|path| resolve_path(path, &base, "quarantine.state_dir"))
             .transpose()?;
+        let audit = validate_audit(document.audit, &base, cfg!(target_os = "linux"))?;
         Ok(Self {
             mode: document.mode,
             capabilities,
@@ -915,6 +918,7 @@ impl Config {
             ssh_config,
             ssh_executable,
             quarantine_state_dir,
+            audit,
             limits: document.limits,
             output: document.output,
             targets: document.targets,
@@ -928,6 +932,29 @@ impl Config {
             unchecked_paths,
         })
     }
+}
+
+/// `journald_supported` is a parameter so every platform can test the error.
+fn validate_audit(
+    mut audit: AuditSettings,
+    base: &Path,
+    journald_supported: bool,
+) -> Result<AuditSettings, ConfigError> {
+    if audit.journald && !journald_supported {
+        return Err(invalid("audit.journald", "is supported only on Linux"));
+    }
+    audit.file = audit
+        .file
+        .map(|path| resolve_path(path, base, "audit.file"))
+        .transpose()?;
+    if audit
+        .file
+        .as_ref()
+        .is_some_and(|path| path.as_os_str().len() > 4096 || path.to_string_lossy().contains('\0'))
+    {
+        return Err(invalid("audit.file", "must be a bounded path"));
+    }
+    Ok(audit)
 }
 
 fn resolve_path(path: PathBuf, base: &Path, field: &'static str) -> Result<PathBuf, ConfigError> {
@@ -2257,6 +2284,60 @@ selection = {{ deny = ["observe"] }}
                 "mode = 'workstation'\n[catalog]\nroot={root:?}\n[selection]\nallow = ['observe_sysctl']\n"
             ))
             .is_err()
+        );
+    }
+}
+
+#[cfg(test)]
+mod audit_settings_tests {
+    use super::*;
+    use crate::config::test_support::load_text;
+
+    #[test]
+    fn audit_table_adds_sinks_and_resolves_the_file_against_the_config_directory() {
+        let none = load_text("", &[]).unwrap();
+        assert!(none.audit().file().is_none() && !none.audit().journald());
+        let absolute = load_text("[audit]\nfile = '/var/log/estus/audit.jsonl'", &[]).unwrap();
+        assert_eq!(
+            absolute.audit().file(),
+            Some(Path::new("/var/log/estus/audit.jsonl"))
+        );
+        let relative = load_text("[audit]\nfile = 'audit.jsonl'", &[]).unwrap();
+        let file = relative.audit().file().unwrap();
+        assert!(file.is_absolute() && file.ends_with("audit.jsonl"));
+    }
+
+    #[test]
+    fn audit_table_rejects_unknown_keys_and_bad_values() {
+        for text in [
+            "[audit]\nfiles = '/x'",
+            "[audit]\nfile = ''",
+            "[audit]\nfile = 7",
+            "[audit]\njournald = 'yes'",
+        ] {
+            assert!(load_text(text, &[]).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn journald_is_a_config_error_where_unsupported_and_accepted_on_linux() {
+        let settings = || AuditSettings {
+            file: None,
+            journald: true,
+        };
+        let error = validate_audit(settings(), Path::new("/"), false).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "audit.journald: is supported only on Linux"
+        );
+        assert!(
+            validate_audit(settings(), Path::new("/"), true)
+                .unwrap()
+                .journald()
+        );
+        assert_eq!(
+            load_text("[audit]\njournald = true", &[]).is_ok(),
+            cfg!(target_os = "linux")
         );
     }
 }

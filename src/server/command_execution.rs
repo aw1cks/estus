@@ -3,7 +3,7 @@ use std::{sync::Arc, time::Instant};
 use rmcp::{ErrorData, RoleServer, model::CallToolResult, service::RequestContext};
 
 use crate::{
-    audit::{Audit, Metadata},
+    audit::{Audit, Call, Metadata},
     command::Invocation,
     exec::{self, RunContext},
     reply::{CommandData, ErrorCode, Termination, ToolError, ToolReply},
@@ -23,7 +23,7 @@ impl Estus {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         let started = Instant::now();
-        let metadata = request.metadata(&self.state, &context.id);
+        let metadata = request.metadata(&self.state, Call::of(&context.extensions));
         let budget = ReplyBudget::new(&context.id)?;
         let capture_limit = match budget.command_capture_limit(request.retain_output()) {
             Ok(limit) => limit,
@@ -103,9 +103,9 @@ impl State {
         capture_limit: u64,
     ) -> ToolReply<CommandData> {
         let progress = crate::progress::Reporter::from_context(&context);
-        let request_id = context.id;
+        let call = Call::of(&context.extensions);
         let ct = context.ct;
-        let metadata = request.metadata(self, &request_id);
+        let metadata = request.metadata(self, call);
         if self.shutdown.is_cancelled() || ct.is_cancelled() {
             let error = ToolError::new(
                 ErrorCode::Cancelled,
@@ -180,6 +180,7 @@ impl State {
                         started,
                         retention,
                         progress,
+                        call_id: call.id().as_str(),
                     },
                 )
                 .await;

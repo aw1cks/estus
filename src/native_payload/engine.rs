@@ -280,6 +280,8 @@ impl Engine {
             deadline,
             ct,
             started,
+            call_id,
+            tool,
         } = request;
         let operation = async {
             let pool = self.pool(host, authority, &target, connect_timeout)?;
@@ -318,6 +320,7 @@ impl Engine {
                 // same round trip that runs the collector; source is re-shipped.
                 let spec = json!({
                     "schema": 1, "operation": "execute", "id": id,
+                    "call_id": call_id, "tool": tool,
                     "requirements": requirements,
                     "sha256": plan.manifest.source_sha256, "request": request,
                     "timeout": remaining.min(600.0), "output_limit": output_limit,
@@ -416,6 +419,8 @@ impl Engine {
             deadline,
             ct,
             started,
+            call_id,
+            tool,
         } = request;
         let operation = async {
             let pool = self.pool(host, authority, &target, connect_timeout)?;
@@ -500,6 +505,8 @@ impl Engine {
                     "schema": 1,
                     "operation": "ansiballz",
                     "id": id,
+                    "call_id": call_id,
+                    "tool": tool,
                     "requirements": requirements,
                     "wrapper_len": pack.wrapper_bytes.len(),
                     "wrapper_sha256": pack.wrapper_sha256,
@@ -1268,6 +1275,9 @@ pub(crate) struct PayloadRun<'a> {
     pub(crate) deadline: Instant,
     pub(crate) ct: &'a CancellationToken,
     pub(crate) started: std::time::Instant,
+    /// The audit call this run belongs to, sent to the target.
+    pub(crate) call_id: &'a str,
+    pub(crate) tool: &'a str,
 }
 pub(crate) struct BundleRun<'a> {
     pub(crate) pack: &'a crate::bundle::BundlePack,
@@ -1285,6 +1295,8 @@ pub(crate) struct BundleRun<'a> {
     pub(crate) deadline: Instant,
     pub(crate) ct: &'a CancellationToken,
     pub(crate) started: std::time::Instant,
+    pub(crate) call_id: &'a str,
+    pub(crate) tool: &'a str,
 }
 
 pub(crate) struct PreviewPrestateRequest<'a> {

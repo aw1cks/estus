@@ -1,10 +1,13 @@
 """Protocol acceptance tests; no SSH, target mutations, or catalog execution."""
 import hashlib
 import json
+import importlib.util
 import pathlib
+import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import unittest
 
 BOOTSTRAP = pathlib.Path(__file__).with_name('bootstrap.py').read_text()
@@ -34,6 +37,53 @@ class Framing(unittest.TestCase):
                 result = invoke(raw)
                 self.assertEqual(result.returncode, 70)
                 self.assertEqual(json.loads(result.stdout)['phase'], 'rejected')
+
+def load_bootstrap():
+    spec = importlib.util.spec_from_file_location(
+        'bootstrap_mod', pathlib.Path(__file__).with_name('bootstrap.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+CALL_ID = '123e4567-e89b-42d3-a456-426614174000'
+
+class CallIdentity(unittest.TestCase):
+    def test_only_a_lowercase_uuid_is_accepted(self):
+        bootstrap = load_bootstrap()
+        self.assertEqual(
+            bootstrap.call_identity({'call_id': CALL_ID, 'tool': 'exec_command'}),
+            (CALL_ID, 'exec_command'))
+        self.assertEqual(bootstrap.call_identity({}), (None, None))
+        self.assertEqual(bootstrap.call_identity({'call_id': CALL_ID, 'tool': 'a\nMESSAGE=x'}),
+                         (CALL_ID, None))
+        for bad in (CALL_ID.upper(), CALL_ID + '\nMESSAGE=forged', CALL_ID[:-1], '', 7, [CALL_ID],
+                    ' ' + CALL_ID, CALL_ID.replace('-', '')):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    bootstrap.call_identity({'call_id': bad})
+
+    def test_child_env_carries_the_id_only_when_given(self):
+        bootstrap = load_bootstrap()
+        self.assertEqual(bootstrap.build_child_env({}, call_id=CALL_ID)['ESTUS_CALL_ID'], CALL_ID)
+        self.assertNotIn('ESTUS_CALL_ID', bootstrap.build_child_env({}))
+
+    def test_journal_entry_has_fixed_fields_and_absence_is_silent(self):
+        bootstrap = load_bootstrap()
+        with tempfile.TemporaryDirectory() as directory:
+            path = directory + '/journal'
+            server = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+            self.addCleanup(server.close)
+            server.bind(path)
+            server.settimeout(2)
+            bootstrap.JOURNAL_SOCKET = path
+            bootstrap.journal_note(CALL_ID, 'exec_command')
+            entry = server.recv(4096).decode().splitlines()
+            self.assertEqual(entry, [
+                'SYSLOG_IDENTIFIER=estus', 'PRIORITY=6',
+                'MESSAGE=estus exec_command call ' + CALL_ID,
+                'ESTUS_CALL_ID=' + CALL_ID, 'ESTUS_TOOL=exec_command'])
+            bootstrap.JOURNAL_SOCKET = directory + '/absent'
+            bootstrap.journal_note(CALL_ID, None)
 
 @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux boot identity required')
 class Execution(unittest.TestCase):
@@ -130,6 +180,21 @@ class Execution(unittest.TestCase):
                 )
                 self.assertNotEqual(result.returncode, 0, 'malformed collector frame executed')
                 self.assertEqual(result.stdout, b'')
+
+    def test_call_id_reaches_the_collector_environment(self):
+        source = b'import os\nprint(os.environ.get("ESTUS_CALL_ID", "absent"))\n'
+        for overrides, expected in (({'call_id': CALL_ID, 'tool': 'observe_x'}, CALL_ID), ({}, 'absent')):
+            with self.subTest(overrides=overrides):
+                exit_code, evidence = self.execute(source, **overrides)
+                self.assertEqual(exit_code, 0)
+                self.assertEqual(evidence['stdout'].strip(), expected)
+
+    def test_malformed_call_id_rejects_before_execution(self):
+        for bad in (CALL_ID + '\nMESSAGE=forged', CALL_ID.upper(), 7):
+            with self.subTest(bad=bad):
+                exit_code, evidence = self.execute(b'raise SystemExit("must not run")', call_id=bad)
+                self.assertEqual(exit_code, 70)
+                self.assertEqual(evidence['phase'], 'rejected')
 
     def test_source_digest_drift_rejects_before_execution(self):
         source = b'raise Exception("must not execute")'
