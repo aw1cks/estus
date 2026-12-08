@@ -376,8 +376,8 @@ impl SshHostnameCache {
     }
 
     fn insert(&mut self, destination: String, value: Option<String>) {
-        if self.entries.contains_key(&destination) {
-            self.entries.insert(destination, value);
+        if let Some(existing) = self.entries.get_mut(&destination) {
+            *existing = value;
             return;
         }
         while self.entries.len() >= MAX_SSH_HOSTNAME_CACHE {
@@ -823,11 +823,8 @@ impl PolicyEngine {
         {
             return cached;
         }
-        let Some(resolved) =
-            query_ssh_canonical_hostname_sync(ssh_executable, ssh_config, destination, timeout)
-        else {
-            return None;
-        };
+        let resolved =
+            query_ssh_canonical_hostname_sync(ssh_executable, ssh_config, destination, timeout)?;
         if let Ok(mut cache) = self.ssh_hostname_cache.lock() {
             cache.insert(destination.to_owned(), resolved.clone());
         }
