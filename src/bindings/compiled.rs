@@ -325,6 +325,20 @@ fn bound(reason: &'static str) -> ToolError {
 fn shape() -> ErrorData {
     ErrorData::invalid_params("Invalid named tool argument shape", None)
 }
+/// Catalog tools nest their arguments under `inputs`; callers may omit it when
+/// the tool requires none, so zero-argument tools take just `host`.
+pub(super) fn inputs_required(input_schema: &Value) -> bool {
+    input_schema["required"]
+        .as_array()
+        .is_some_and(|required| !required.is_empty())
+}
+pub(super) fn published_required(input_schema: &Value) -> Value {
+    if inputs_required(input_schema) {
+        json!(["host", "inputs"])
+    } else {
+        json!(["host"])
+    }
+}
 fn identifier(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 64
@@ -943,7 +957,7 @@ impl CompiledBinding {
         };
         let published = json!({
             "type":"object","additionalProperties":false,
-            "required":["host","inputs"],
+            "required":published_required(&overlay["input_schema"]),
             "properties":{
                 "host":host_schema,
                 "inputs":overlay["input_schema"],
@@ -1544,8 +1558,16 @@ impl CompiledBinding {
             }
             None => None,
         };
-        let inputs = arguments.get("inputs").ok_or_else(shape)?;
-        matched += 1;
+        let empty = Value::Object(JsonObject::new());
+        let inputs = match arguments.get("inputs") {
+            Some(inputs) => {
+                matched += 1;
+                inputs
+            }
+            // Only a tool with no required input may omit the object.
+            None if !inputs_required(&overlay["input_schema"]) => &empty,
+            None => return Err(shape()),
+        };
         if arguments.len() != matched {
             return Err(shape());
         }

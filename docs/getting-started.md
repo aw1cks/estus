@@ -103,11 +103,12 @@ Ask the agent something concrete:
 > Is web-1 under memory or CPU pressure right now?
 
 You should see calls to `observe_memory`, `observe_cpu` and `observe_pressure`.
-Catalog tools take a `host` and an `inputs` object (empty for these three); the
-file tools take a `host` and a `path`:
+Catalog tools take a `host` and an `inputs` object with the tool's arguments.
+A tool with no required arguments, such as these three, can leave `inputs` out;
+the file tools take a `host` and a `path`:
 
 ```json
-{"host": "web-1", "inputs": {}}
+{"host": "web-1"}
 ```
 
 Each call returns a structured result: how the run went (`status`, `complete`)

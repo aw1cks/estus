@@ -176,6 +176,32 @@ fn module_request_shape_is_recursive_but_bounds_remain_policy() {
 }
 
 #[test]
+fn module_without_required_inputs_may_omit_the_inputs_object() {
+    let mut raw = module_definition();
+    let schema = json!({
+        "type":"object","additionalProperties":false,"required":[],
+        "properties":{"unit":{"type":"string","maxLength":32}}
+    });
+    raw["input_schema"] = toml::Value::try_from(schema).unwrap();
+    raw["input_map"] = toml::from_str("unit='unit'").unwrap();
+    let bindings = compile(raw).unwrap();
+    let binding = bindings.get(BindingId(0)).unwrap();
+    assert_eq!(binding.input_schema["required"], json!(["host"]));
+    let parse = |value: Value| binding.parse_request(value.as_object().unwrap().clone());
+    assert!(parse(json!({"host":"server"})).is_ok());
+    assert!(parse(json!({"host":"server","timeout_secs":5})).is_ok());
+    assert!(parse(json!({"host":"server","inputs":{}})).is_ok());
+    assert!(parse(json!({"host":"server","inputs":{"unit":"a"}})).is_ok());
+    for rejected in [
+        json!({"host":"server","inputs":{"unit":1}}),
+        json!({"host":"server","unit":"a"}),
+        json!({"host":"server","inputs":null}),
+    ] {
+        assert!(parse(rejected).is_err());
+    }
+}
+
+#[test]
 fn automation_envelopes_reject_output_retention_even_when_false() {
     for mut raw in [module_definition()] {
         raw["input_schema"]["properties"]["nested"]["properties"]

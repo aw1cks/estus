@@ -140,7 +140,7 @@ impl CompiledBinding {
         let published = json!({
             "type": "object",
             "additionalProperties": false,
-            "required": ["host", "inputs"],
+            "required": published_required(&overlay["input_schema"]),
             "properties": {
                 "host": host_schema,
                 "inputs": overlay["input_schema"],
