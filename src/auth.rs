@@ -93,7 +93,21 @@ pub(crate) fn run(config: &Config, args: AuthArgs) -> ExitCode {
     }
 }
 
+fn warm_host_policy_cli(config: &Config, host: &str) {
+    if !config.needs_ssh_hostname_resolution(host) {
+        return;
+    }
+    if let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()
+    {
+        runtime.block_on(config.warm_host_policy_cache(host));
+    }
+}
+
 fn run_explain(config: &Config, host: &str, json: bool) -> ExitCode {
+    warm_host_policy_cli(config, host);
     let report = build_explain(config, host);
     if json {
         match serde_json::to_string_pretty(&report) {
@@ -111,6 +125,7 @@ fn run_explain(config: &Config, host: &str, json: bool) -> ExitCode {
 }
 
 fn run_can_i(config: &Config, tool: &str, host: &str, json: bool) -> ExitCode {
+    warm_host_policy_cli(config, host);
     let report = build_can_i(config, tool, host);
     if json {
         match serde_json::to_string_pretty(&report) {
