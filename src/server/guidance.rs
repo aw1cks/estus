@@ -483,7 +483,7 @@ pub(super) fn list_resource_templates() -> ListResourceTemplatesResult {
     ])
 }
 
-pub(super) fn read_resource(
+pub(super) async fn read_resource(
     server: &Estus,
     request: ReadResourceRequestParams,
 ) -> Result<ReadResourceResult, ErrorData> {
@@ -498,17 +498,19 @@ pub(super) fn read_resource(
         .and_then(|rest| rest.strip_suffix("/policy"))
         && !host.is_empty()
         && !host.contains('/')
-        && let Some(summary) = server.state.config.target_policy_summary(
+    {
+        server.state.config.warm_host_policy_cache(host).await;
+        if let Some(summary) = server.state.config.target_policy_summary(
             host,
             &server.state.tools,
             server.state.admission.quarantine_info(host),
-        )
-    {
-        let json = serde_json::to_string_pretty(&summary)
-            .map_err(|_| ErrorData::internal_error("Failed to format target policy", None))?;
-        return Ok(ReadResourceResult::new(vec![
-            ResourceContents::text(json, uri).with_mime_type("application/json"),
-        ]));
+        ) {
+            let json = serde_json::to_string_pretty(&summary)
+                .map_err(|_| ErrorData::internal_error("Failed to format target policy", None))?;
+            return Ok(ReadResourceResult::new(vec![
+                ResourceContents::text(json, uri).with_mime_type("application/json"),
+            ]));
+        }
     }
     Err(ErrorData::resource_not_found("Resource not found", None))
 }

@@ -698,7 +698,9 @@ impl ServerHandler for Estus {
         request: rmcp::model::ReadResourceRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<rmcp::model::ReadResourceResponse, ErrorData> {
-        super::guidance::read_resource(self, request).map(Into::into)
+        super::guidance::read_resource(self, request)
+            .await
+            .map(Into::into)
     }
 
     async fn call_tool(
@@ -757,6 +759,14 @@ impl Estus {
                 &ToolError::new(ErrorCode::InvalidArgument, "Tool is not registered", false),
             );
             return Err(ErrorData::invalid_params("Tool is not registered", None));
+        }
+        if let Some(host) = request
+            .arguments
+            .as_ref()
+            .and_then(|args| args.get("host"))
+            .and_then(serde_json::Value::as_str)
+        {
+            self.state.config.warm_host_policy_cache(host).await;
         }
         if let Some(response) = self.confirm_call(&request, &context).await? {
             return Ok(response);

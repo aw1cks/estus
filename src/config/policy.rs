@@ -495,6 +495,20 @@ impl Config {
             .is_some_and(|auth| auth.targets.contains_key(host))
     }
 
+    pub(crate) async fn warm_host_policy_cache(&self, host: &str) {
+        if self.targets.is_some() {
+            return;
+        }
+        self.policy
+            .warm_ssh_hostname(
+                &self.ssh_executable,
+                self.ssh_config.as_deref(),
+                host,
+                std::time::Duration::from_secs(self.limits.connect_timeout_secs),
+            )
+            .await;
+    }
+
     pub(crate) fn evaluate_host_policy(&self, host: &str) -> profiles::EffectivePolicy {
         let target = self.targets.as_ref().and_then(|targets| targets.get(host));
         self.policy.evaluate(
@@ -502,6 +516,7 @@ impl Config {
             target,
             &self.ssh_executable,
             self.ssh_config.as_deref(),
+            std::time::Duration::from_secs(self.limits.connect_timeout_secs),
         )
     }
 
