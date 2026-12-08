@@ -90,7 +90,7 @@ These are values of `error.reason`, not separate top-level tool codes. A depende
 | `dependency_unavailable` | A required target utility, module, or subsystem is missing or failed. | Check the tool's target prerequisites, such as the package manager's Python bindings. |
 | `output_bound_exceeded` | The collector source or output exceeded a safety bound. | Request a smaller range, page, or scope if the tool allows it. |
 | `permission_denied` | The payload could not access a target resource. | Check permissions under its execution identity. |
-| `policy_violation` | Input violates the collector's reviewed policy. | Compare the input and target constraints with the tool reference. |
+| `policy_violation` | The collector rejected a value: an input outside the tool's reviewed policy, or target data it won't process. | Check your inputs against the tool reference. If the tool takes no inputs, or the same call works on other hosts, it's the target's data: retrying with other arguments won't help; report it. |
 | `precondition_failed` | Required target state was absent or changed. | Observe the current state and update the plan. |
 | `target_not_found` | The requested resource does not exist on the target. | Verify its name or ID on that target. |
 | `timeout` | A subprocess used by the collector timed out. | Check the slow subsystem before changing scope or deadlines. |

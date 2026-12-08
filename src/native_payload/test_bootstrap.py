@@ -341,6 +341,33 @@ class Execution(unittest.TestCase):
         self.assertIsNone(out['missing'])
         self.assertTrue(out['timed_out'])
 
+    def test_read_bytes_reads_past_short_reads_and_classifies_its_bound(self):
+        # A FIFO returns each write separately, like procfs returns about a page per read.
+        source = (
+            b"import estus_runtime, json, os, tempfile, threading, time\n"
+            b"path = os.path.join(tempfile.mkdtemp(), 'fifo')\n"
+            b"os.mkfifo(path)\n"
+            b"def write():\n"
+            b"    with open(path, 'wb', buffering=0) as stream:\n"
+            b"        for _ in range(3):\n"
+            b"            stream.write(b'x' * 3000)\n"
+            b"            time.sleep(0.05)\n"
+            b"threading.Thread(target=write).start()\n"
+            b"print(json.dumps({'len': len(estus_runtime.read_bytes(path, 16384))}))\n"
+        )
+        exit_code, evidence = self.execute(source, timeout=3)
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(json.loads(evidence['stdout']), {'len': 9000})
+        for raised, expected in (
+            ('estus_runtime.BoundExceeded', 'output_bound_exceeded'),
+            ('estus_runtime.CommandFailed', 'dependency_unavailable'),
+        ):
+            with self.subTest(raised=raised):
+                source = f'import estus_runtime\nraise {raised}("x")\n'.encode()
+                exit_code, evidence = self.execute(source)
+                self.assertEqual(exit_code, 1)
+                self.assertEqual(evidence['error_reason'], expected)
+
     def test_run_bounded_fsize_scales_with_max_bytes(self):
         source = (
             b"import estus_runtime, json, sys\n"
@@ -412,7 +439,7 @@ class Execution(unittest.TestCase):
         self.assertEqual(out['stderr'], 'noise')
         self.assertEqual(out['rejected'], 'CommandFailed')
         self.assertEqual(out['timeout'], 'TimeoutError')
-        self.assertEqual(out['oversize'], 'ValueError')
+        self.assertEqual(out['oversize'], 'BoundExceeded')
         self.assertEqual(out['bad_utf8'], 'UnicodeDecodeError')
         self.assertEqual(out['empty_argv'], 'ValueError')
         self.assertEqual(out['nul_argv'], 'ValueError')

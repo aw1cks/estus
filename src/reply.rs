@@ -327,7 +327,9 @@ impl PayloadFailureReason {
     pub(crate) const fn message(self) -> &'static str {
         match self {
             Self::UnsupportedPlatform => "Payload operation failed: unsupported target platform",
-            Self::PolicyViolation => "Payload operation failed: input violates collector policy",
+            Self::PolicyViolation => {
+                "Payload operation failed: the collector rejected an input or the target data it read"
+            }
             Self::TargetNotFound => {
                 "Payload operation failed: requested target resource was not found"
             }

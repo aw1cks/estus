@@ -22,6 +22,11 @@ def _exact(stream, count):
         raise ValueError('truncated collector frame')
     return data
 
+class BoundExceeded(ValueError):
+    # A source, subprocess output or projection outgrew its safety bound:
+    # the target's data, not the caller's input.
+    pass
+
 def _make_runtime(request_values):
     mod = types.ModuleType('estus_runtime')
 
@@ -34,17 +39,26 @@ def _make_runtime(request_values):
             if optional:
                 return None
             raise
+        # procfs and sysfs return at most about a page per read, so one read
+        # would silently cut a long file such as /proc/self/mounts.
+        chunks = []
+        size = 0
         try:
-            data = os.read(fd, maximum + 1)
+            while size <= maximum:
+                chunk = os.read(fd, maximum + 1 - size)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                size += len(chunk)
         finally:
             os.close(fd)
-        if len(data) > maximum:
-            raise ValueError('source exceeds bound')
-        return data
+        if size > maximum:
+            raise BoundExceeded('source exceeds bound')
+        return b''.join(chunks)
 
     def check_text(value, maximum=4096):
         if not isinstance(value, str) or len(value) > maximum or '\x00' in value:
-            raise ValueError('invalid or oversized source string')
+            raise BoundExceeded('invalid or oversized source string')
         return value
 
     class CommandFailed(RuntimeError):
@@ -67,7 +81,7 @@ def _make_runtime(request_values):
     def emit(value, maximum=4096):
         raw = json.dumps(value, separators=(',', ':'), allow_nan=False)
         if len(raw.encode('utf-8')) > maximum:
-            raise ValueError('projection bound exceeded')
+            raise BoundExceeded('projection bound exceeded')
         print(raw)
 
     def run_bounded(argv, timeout=15, max_bytes=262144, accepted=(0,), env=None):
@@ -119,7 +133,7 @@ def _make_runtime(request_values):
             data = out.read(max_bytes + 1)
             errors = err.read(max_bytes + 1)
             if len(data) > max_bytes:
-                raise ValueError('subprocess output exceeds bound')
+                raise BoundExceeded('subprocess output exceeds bound')
             if len(errors) > max_bytes:
                 errors = errors[:max_bytes]
             stdout = data.decode('utf-8', 'strict')
@@ -142,12 +156,15 @@ def _make_runtime(request_values):
             code = 'timeout'
         except CommandFailed:
             code = 'dependency_unavailable'
+        except BoundExceeded:
+            code = 'output_bound_exceeded'
         except ValueError:
             code = 'policy_violation'
         print(json.dumps({'estus_error': {'code': code}}, separators=(',', ':')))
         sys.exit(1)
 
     mod.request = request
+    mod.BoundExceeded = BoundExceeded
     mod.read = read_bytes
     mod.read_bytes = read_bytes
     mod.check_text = check_text
@@ -308,13 +325,16 @@ def classify_stderr_exception(stderr_bytes, stdout_bytes=b''):
             pass
     text = stderr_bytes.decode('utf-8', errors='replace')
     for line in reversed(text.splitlines()):
-        head = line.strip().split(':', 1)[0].strip()
+        # Runtime classes print with their module (`__main__.CommandFailed`).
+        head = line.strip().split(':', 1)[0].strip().rsplit('.', 1)[-1]
         if head == 'PermissionError':
             return 'permission_denied'
         if head == 'FileNotFoundError':
             return 'target_not_found'
-        if head in ('TimeoutError', 'subprocess.TimeoutExpired'):
+        if head in ('TimeoutError', 'TimeoutExpired'):
             return 'timeout'
+        if head == 'BoundExceeded':
+            return 'output_bound_exceeded'
         if head == 'ValueError':
             return 'policy_violation'
         if head in ('CommandFailed', 'RuntimeError'):
