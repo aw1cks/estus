@@ -220,8 +220,9 @@ A remote definition accepts up to 32 distinct configured targets.
 
 Workstation mode loads the catalog's reviewed workstation tools on its own.
 These include the read-only `observe_systemd_unit`, `observe_network`,
-`observe_network_routes` and `inspect_sockets`, which use wildcard allowlists
-(all units, interfaces and ports). List any other catalog tool in
+`observe_network_routes`, `observe_network_route_lookup`, `observe_network_rules`,
+`observe_network_namespaces` and `inspect_sockets`, which use wildcard allowlists
+(all units, interfaces, destinations, namespaces and ports). List any other catalog tool in
 `selection.allow` to add it, with a `[tools.<name>]` overlay when the catalog
 marks it `policy_required`. Without
 `targets`, the tool takes any destination the destination policy allows,
@@ -261,8 +262,9 @@ stops below `change`. `constraints` lists exact names and also limits what the
 caller may pass, so a list of up to 32 names fits there. To allow any name, set
 the collector's own list to `["*"]` in `fixed_args`, as above. Workstation mode
 already publishes `observe_systemd_unit`, `observe_network`,
-`observe_network_routes` and `inspect_sockets` this way, with all units,
-interfaces and ports allowed, so you need an overlay for them only to narrow
+`observe_network_routes`, `observe_network_route_lookup`, `observe_network_rules`,
+`observe_network_namespaces` and `inspect_sockets` this way, with all units,
+interfaces, destinations, namespaces and ports allowed, so you need an overlay for them only to narrow
 the list. It also publishes `observe_filesystem_usage` for the paths `root`
 (`/`), `var`, `tmp`, `home` and `run`; overlay it to name your own paths.
 `observe_sysctl` is not published by default: its key enum is the policy, so it
