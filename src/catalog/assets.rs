@@ -52,6 +52,9 @@ const POLICY_FIXED_ARGS: [&str; 8] = [
     "reviewed_devices",
 ];
 
+/// Stable reason code for a `policy_required` template selected without site policy.
+pub(crate) const SITE_POLICY_REQUIRED: &str = "catalog_definition_requires_site_policy";
+
 /// A catalog problem, grouped by what an operator does about it: fix the
 /// installed files, re-review the catalog data, or enable a different name.
 /// Context is always a tool name or a relative asset path, never contents.
@@ -100,7 +103,7 @@ impl CatalogError {
             Self::InvalidManifest { .. } => "catalog_manifest_invalid",
             Self::InvalidDefinition { .. } => "catalog_definition_invalid",
             Self::OverrideNotSitePolicy { .. } => "catalog_definition_override_not_site_policy",
-            Self::SitePolicyRequired { .. } => "catalog_definition_requires_site_policy",
+            Self::SitePolicyRequired { .. } => SITE_POLICY_REQUIRED,
             Self::TargetsRequired { .. } => "catalog_definition_requires_targets",
             Self::NotInstalled => "catalog_not_installed",
         }
@@ -698,6 +701,21 @@ impl Catalog {
         Self::validate_definition(&self.directory, name, &template.definition)
     }
 
+    /// Whether `name` is a `policy_required` template that `overrides` (the
+    /// config's `[tools.<name>]` table) does not supply policy for. The site's
+    /// own `fixed_args`, `constraints` or `input_schema` (the enum several
+    /// tools use as their allowlist) is what satisfies it.
+    pub(crate) fn lacks_site_policy(&self, name: &str, overrides: Option<&toml::Table>) -> bool {
+        self.manifest.tools.get(name).is_some_and(|template| {
+            template.policy_required
+                && overrides.is_none_or(|table| {
+                    !["fixed_args", "constraints", "input_schema"]
+                        .iter()
+                        .any(|key| table.contains_key(*key))
+                })
+        })
+    }
+
     /// The installed definition for `name`, wired to the installed payload
     /// directory and to the site's own targets.
     ///
@@ -747,16 +765,8 @@ impl Catalog {
             });
         }
         // Shipped definitions carry no site policy, so a policy-required
-        // template is materialised only when the site states its own fixed
-        // arguments, constraints or caller schema (the enum several tools use
-        // as their allowlist).
-        if template.policy_required
-            && overrides.is_none_or(|table| {
-                !["fixed_args", "constraints", "input_schema"]
-                    .iter()
-                    .any(|key| table.contains_key(*key))
-            })
-        {
+        // template is materialised only when the site states its own policy.
+        if self.lacks_site_policy(name, overrides) {
             return Err(CatalogError::SitePolicyRequired {
                 tool: name.to_owned(),
             });
@@ -1664,8 +1674,9 @@ mod workstation_tests {
     }
 
     /// Every shipped workstation entry on a policy-required template belongs to a
-    /// read-only tool; `observe_sysctl` and `observe_filesystem_usage` (whose key
-    /// enum and path map are the policy) stay overlay-only.
+    /// read-only tool; `observe_sysctl` (whose key enum is the policy) stays
+    /// overlay-only. `observe_filesystem_usage` ships fixed well-known mount
+    /// aliases, which expose less than the ungated `observe_storage_mounts`.
     #[test]
     fn bundled_policy_required_workstation_entries_are_read_only() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("catalog");
@@ -1682,6 +1693,7 @@ mod workstation_tests {
             published,
             [
                 "inspect_sockets",
+                "observe_filesystem_usage",
                 "observe_network",
                 "observe_network_routes",
                 "observe_systemd_unit"

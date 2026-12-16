@@ -490,6 +490,30 @@ fn resolve_selection(
             })
             .cloned()
             .collect();
+        // Report every selected tool that still needs site policy at once, so
+        // one edit of the config fixes them all.
+        let missing: Vec<&str> = named
+            .iter()
+            .map(String::as_str)
+            .filter(|name| {
+                let overlay = document
+                    .tools
+                    .get(*name)
+                    .and_then(toml::Value::as_table)
+                    .filter(|table| !table.contains_key("execution"));
+                catalog.lacks_site_policy(name, overlay)
+            })
+            .collect();
+        if !missing.is_empty() {
+            return Err(ConfigError::with_reason(
+                "tools",
+                format!(
+                    "{}: {}. Add a [tools.<name>] overlay for each with fixed_args, constraints or input_schema; `estus catalog export --tool <name> --output <dir>` copies its template",
+                    crate::catalog::assets::SITE_POLICY_REQUIRED,
+                    missing.join(", ")
+                ),
+            ));
+        }
         materialize_catalog_tools(document, catalog, &named, !workstation)?;
         // Drop catalog overlays explicitly excluded by `[selection] deny` so
         // the binding compiler does not see an unmaterialized partial table.
@@ -2274,6 +2298,56 @@ selection = {{ deny = ["observe"] }}
                 .entries()
                 .any(|(id, b)| b.name == "observe_cpu" && config.binding_enabled(id))
         );
+    }
+
+    #[test]
+    fn every_selected_tool_missing_site_policy_is_named_at_once() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("catalog");
+        let headless = |overlays: &str| {
+            load(&format!(
+                "capabilities = {{ named = true }}\n[selection]\npresets=['sre-core']\n[catalog]\nroot={root:?}\n[targets.web-1]\nssh_host='web-1'\n[automation.targets.web-1]\ndestination='web-1'\npython='/usr/bin/python3'\n{overlays}"
+            ))
+        };
+        let error = headless("").err().expect("sre-core needs site policy");
+        let diagnostic = serde_json::to_value(&error).unwrap();
+        assert_eq!(diagnostic["schema_path"], "tools");
+        let message = diagnostic["message"].as_str().unwrap();
+        assert!(message.starts_with("catalog_definition_requires_site_policy: "));
+        assert!(
+            message.contains(
+                "inspect_sockets, observe_filesystem_usage, observe_network, observe_network_routes, observe_systemd_unit."
+            ),
+            "{message}"
+        );
+        assert!(message.contains("[tools.<name>]"), "{message}");
+        assert!(message.contains("estus catalog export --tool"), "{message}");
+
+        // A tool whose overlay states policy drops out of the list; the rest stay.
+        let error = headless(
+            "[tools.inspect_sockets]\nfixed_args = { operator_policy = { ports = ['*'] } }\n[tools.observe_network]\nfixed_args = { operator_policy = { interfaces = ['*'] } }\n",
+        )
+        .err()
+        .expect("three tools still need site policy");
+        let message = serde_json::to_value(&error).unwrap()["message"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(
+            message.contains(
+                "observe_filesystem_usage, observe_network_routes, observe_systemd_unit."
+            ),
+            "{message}"
+        );
+        assert!(!message.contains("inspect_sockets"), "{message}");
+    }
+
+    #[test]
+    fn workstation_sre_core_preset_loads_without_overlays() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("catalog");
+        load(&format!(
+            "mode = 'workstation'\ncapabilities = {{ named = true }}\n[catalog]\nroot={root:?}\n[selection]\npresets = ['sre-core']\n"
+        ))
+        .expect("every sre-core tool ships a reviewed workstation policy");
     }
 
     #[test]

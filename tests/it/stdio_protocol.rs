@@ -220,7 +220,6 @@ async fn lifecycle_discovery_and_eof_keep_stdout_protocol_only() -> Result<()> {
         for denied in [
             "change_sysctl_runtime",
             "change_systemd_unit",
-            "observe_filesystem_usage",
             "change_host_reboot",
             "change_boot_clear_oneshot",
             "change_kernel_module_load",

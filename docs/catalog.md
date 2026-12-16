@@ -20,6 +20,11 @@ automation.targets.web-1.python = "/usr/bin/python3"
 
 A preset selects tool names. It does not provide allowlists or grant authority.
 See the [preset list](tools/catalog-reference.md#presets) for current members.
+`linux-health` loads as shown. Other presets, such as `sre-core`,
+`network-observe`, `network-probes` and `sensitive-observe`, include tools the
+reference marks **policy required**. In headless mode, Estus does not load them
+until you [supply site policy](#supply-site-policy) for each one. Workstation
+mode ships defaults for some of them; see below.
 
 ## Enable an individual tool
 
@@ -119,11 +124,20 @@ its allowlist.
 | `constraints` | Supply an allowlist or a bound the collector enforces, such as `allowed_units`. |
 | `input_schema` | Limit caller input at validation, for example by making an argument an enum of approved names. |
 
+If you select a policy-required tool without an overlay, the config check fails
+with `catalog_definition_requires_site_policy`. The message names every such
+tool, so you can fix them in one pass. `estus catalog export --tool <name>
+--output <dir>` copies a tool's template as a starting point.
+
 In workstation mode, `observe_systemd_unit`, `observe_network`,
-`observe_network_routes` and `inspect_sockets` are published without an
-overlay, with wildcard allowlists (all units, interfaces and ports).
-`observe_sysctl` and `observe_filesystem_usage` still need one; see the
-overlay example in [Overlays in workstation mode](policy.md#overlays-in-workstation-mode).
+`observe_network_routes`, `inspect_sockets` and `observe_filesystem_usage` are
+published without an overlay. The first four use wildcard allowlists (all
+units, interfaces and ports). `observe_filesystem_usage` reports only five
+fixed paths: `root` (`/`), `var`, `tmp`, `home` and `run`. This covers `sre-core`,
+which therefore loads in workstation mode. `observe_sysctl` still needs an
+overlay, and so does any policy-required tool in a headless config. Set an overlay
+to narrow a default or to name your own paths; see the example in
+[Overlays in workstation mode](policy.md#overlays-in-workstation-mode).
 
 This configuration lets the agent read status for `example.service` on
 `web-1`. It leaves the installed tool's system-manager scope and input mapping
