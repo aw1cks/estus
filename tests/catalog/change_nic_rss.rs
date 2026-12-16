@@ -1,4 +1,4 @@
-use crate::catalog;
+use crate::{catalog, payload};
 use anyhow::{Result, ensure};
 use serde_json::json;
 
@@ -17,6 +17,7 @@ async fn change_nic_rss() -> Result<()> {
         binding.reject(json!({"interface": "management0", "preset": "rotated"})).await?;
         let reply = binding.call(json!({"interface": "tune0", "preset": "rotated"})).await?;
         let value = catalog::projection(&reply)?;
+        ensure!(value["structured"] == true, "receipt must say the change ran over netlink or the ethtool ioctl: {reply}");
         ensure!(value["changed"] == true && value["verified"] == true && reply["data"]["changed"] == true, "setter must perform a meaningful verified mutation: {reply}");
         ensure!(value["before"] != value["after"], "setter only reported a no-op");
         let after = guest.shell(r#"set -e; /usr/bin/ethtool -x tune0"#).await?;
@@ -33,4 +34,43 @@ async fn change_nic_rss() -> Result<()> {
     let cleanup = guest.stop().await;
     result?;
     cleanup
+}
+
+#[test]
+fn rss_key_reads_netlink_hkey_and_plans_only_reviewed_presets() -> Result<()> {
+    let call =
+        |function: &str, args: serde_json::Value| payload::call("change_nic_rss", function, args);
+    // The bridge cannot return bytes, so successful key reads and presets are covered by
+    // src/native_payload/test_collectors_changenicb.py; here: absence, bounds and the digest.
+    let standard: Vec<u8> = (0..40).map(|n| (n * 7 + 1) as u8).collect();
+    // The kernel omits hkey when the driver has no hash key.
+    assert_eq!(
+        call("rss_key", json!([{"hfunc": "toeplitz"}]))?,
+        json!({"ok":null})
+    );
+    for bad in [
+        payload::bytes(&standard[..39]),
+        payload::bytes(&[0; 52]),
+        payload::bytes(&[]),
+    ] {
+        assert_eq!(
+            call("rss_key", json!([{"hkey": bad.clone()}]))?,
+            json!({"error":"ValueError"}),
+            "{bad}"
+        );
+    }
+    assert_eq!(call("rss_key", json!([[]]))?, json!({"error":"ValueError"}));
+    for bad in [json!("arbitrary"), json!(""), json!(null), json!(1)] {
+        assert_eq!(
+            call("plan_key", json!([bad.clone()]))?,
+            json!({"error":"ValueError"}),
+            "{bad}"
+        );
+    }
+    use sha2::{Digest, Sha256};
+    assert_eq!(
+        call("summary", json!([payload::bytes(&standard)]))?,
+        json!({"ok":{"key_bytes":40,"key_sha256":hex::encode(Sha256::digest(&standard))}})
+    );
+    Ok(())
 }

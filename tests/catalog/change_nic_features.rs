@@ -1,4 +1,4 @@
-use crate::catalog;
+use crate::{catalog, payload};
 use anyhow::{Result, ensure};
 use serde_json::json;
 
@@ -33,4 +33,35 @@ async fn change_nic_features() -> Result<()> {
     let cleanup = guest.stop().await;
     result?;
     cleanup
+}
+
+#[test]
+fn gro_state_reads_the_decoded_features_bitsets() -> Result<()> {
+    for (reply, expected) in [
+        (
+            json!({"hw": ["rx-gro", "tx-tso"], "active": ["rx-gro"], "nochange": []}),
+            json!({"ok": {"enabled": true}}),
+        ),
+        (
+            json!({"hw": ["rx-gro"], "active": ["tx-tso"], "nochange": ["tx-lockless"]}),
+            json!({"ok": {"enabled": false}}),
+        ),
+        // Fixed (not changeable or never-change) and incomplete replies are refused.
+        (
+            json!({"hw": ["tx-tso"], "active": ["rx-gro"]}),
+            json!({"error": "ValueError"}),
+        ),
+        (
+            json!({"hw": ["rx-gro"], "active": ["rx-gro"], "nochange": ["rx-gro"]}),
+            json!({"error": "ValueError"}),
+        ),
+        (
+            json!({"active": ["rx-gro"]}),
+            json!({"error": "ValueError"}),
+        ),
+    ] {
+        let actual = payload::call("change_nic_features", "gro_state", json!([reply]))?;
+        ensure!(actual == expected, "GRO mapping for {reply}: {actual}");
+    }
+    Ok(())
 }

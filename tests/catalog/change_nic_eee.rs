@@ -1,4 +1,4 @@
-use crate::catalog;
+use crate::{catalog, payload};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
@@ -98,7 +98,7 @@ async fn change_nic_eee() -> Result<()> {
         let request = json!({"interface":"model0","enabled":true,"tx_lpi_timer_us":237});
         let reply = binding.call(request.clone()).await?;
         let value = catalog::projection(&reply)?;
-        ensure!(value == &json!({"interface":"model0","driver":"estus_nic_model","scope":"software_model","before":state(false,None),"after":state(true,Some(237)),"changed":true,"verified":true,"persistence":"runtime_only"}), "complete EEE mutation/readback: {value}");
+        ensure!(value == &json!({"interface":"model0","driver":"estus_nic_model","scope":"software_model","structured":true,"before":state(false,None),"after":state(true,Some(237)),"changed":true,"verified":true,"persistence":"runtime_only"}), "complete EEE mutation/readback: {value}");
         ensure!(reply["data"]["changed"] == true, "EEE change evidence lost");
         native(&guest, true, 237).await?;
         ensure!(writes(&guest).await? == count + 1, "enable must invoke one kernel setter");
@@ -193,136 +193,66 @@ async fn nic_eee_set_failures_preserve_partial_effects_without_replay() -> Resul
     cleanup
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "requires ESTUS_TEST_CATALOG_LAB_VM"]
-async fn nic_eee_set_requires_stable_ethtool() -> Result<()> {
-    use crate::support::Client;
-
-    async fn set(client: &Client, enabled: bool, timer: u64) -> Result<Value> {
-        client
-            .call(
-                "change_nic_eee",
-                json!({
-                    "host":"plain", "inputs":{
-                        "interface":"model0", "enabled":enabled, "tx_lpi_timer_us":timer
-                    }, "timeout_secs":20
-                }),
-            )
-            .await
-    }
-
-    let guest = catalog::Guest::start_lab().await?;
-    let result: Result<()> = async {
-        let binding = guest.binding("change_nic_eee", json!({})).await?;
-        let prepared = guest
-            .shell(
-                r#"set -eu
-/usr/bin/ethtool --set-eee model0 eee off tx-lpi on tx-timer 100
-mkdir -m700 /run/estus-native-ethtool
-real=$(readlink -f /usr/bin/ethtool)
-printf '#!/bin/sh\nexec "%s" "$@"\n' "$real" > /run/estus-native-ethtool/replacement
-chmod 755 /run/estus-native-ethtool/replacement
-mv /usr/bin/ethtool /run/estus-native-ethtool/original
-test ! -e /usr/bin/ethtool
-"#,
-            )
-            .await?;
+#[test]
+fn eee_state_maps_decoded_netlink_replies() -> Result<()> {
+    // Bitset replies decode to plain lists in the bridge: no `mask`, so the
+    // supported modes equal the advertised ones.
+    let reply = json!({"enabled": 1, "active": 0, "tx-lpi-enabled": 1, "tx-lpi-timer": 237,
+        "modes-ours": ["100baseT/Full"], "modes-peer": []});
+    let actual = payload::call("change_nic_eee", "eee_state", json!([reply]))?;
+    ensure!(
+        actual
+            == json!({"ok": {"enabled": true, "active": false, "tx_lpi_enabled": true,
+            "tx_lpi_timer_us": 237, "supported_modes": ["100baseT/Full"],
+            "advertised_modes": ["100baseT/Full"], "peer_modes": []}}),
+        "EEE mapping changed: {actual}"
+    );
+    // Without Tx LPI no timer is reported, never zero.
+    let reply = json!({"enabled": 0, "active": 0, "tx-lpi-enabled": 0, "tx-lpi-timer": 17});
+    let actual = payload::call("change_nic_eee", "eee_state", json!([reply]))?;
+    ensure!(
+        actual
+            == json!({"ok": {"enabled": false, "active": false, "tx_lpi_enabled": false,
+            "supported_modes": [], "advertised_modes": [], "peer_modes": []}}),
+        "disabled EEE reported a timer: {actual}"
+    );
+    for reply in [
+        json!({"active": 0}),
+        json!({"enabled": 2}),
+        json!({"enabled": 1, "tx-lpi-enabled": 1, "tx-lpi-timer": -1}),
+        json!({"enabled": 1, "modes-ours": ["bad mode"]}),
+    ] {
+        let actual = payload::call("change_nic_eee", "eee_state", json!([reply]))?;
         ensure!(
-            prepared.status.success(),
-            "native executable fixture setup failed"
+            actual == json!({"error": "ValueError"}),
+            "unsafe EEE reply accepted ({reply}): {actual}"
         );
-        let before = writes(&guest).await?;
-        let client = Client::start(&binding.config).await?;
-        let calls: Result<()> = async {
-            let missing = set(&client, true, 237).await?;
-            ensure!(
-                missing["error"]["code"] == "resource_unavailable"
-                    && missing["error"]["remote_state_unknown"] == false
-                    && missing["data"]["status"] == "not_started"
-                    && missing["data"]["complete"] == false,
-                "missing ethtool reached NIC payload execution: {missing}"
-            );
-            ensure!(
-                writes(&guest).await? == before,
-                "missing utility invoked a setter"
-            );
-            let restored = guest
-                .shell("cp -P /run/estus-native-ethtool/original /usr/bin/ethtool")
-                .await?;
-            ensure!(restored.status.success(), "native utility restore failed");
-            native(&guest, false, 100).await?;
-
-            let applied = set(&client, true, 237).await?;
-            ensure!(
-                catalog::projection(&applied)?["verified"] == true
-                    && applied["data"]["changed"] == true,
-                "negative discovery persisted after utility restoration: {applied}"
-            );
-            native(&guest, true, 237).await?;
-            ensure!(
-                writes(&guest).await? == before + 1,
-                "enable must write exactly once"
-            );
-            let changed = guest
-                .shell(
-                    r#"set -eu
-rm /usr/bin/ethtool
-ln -s /run/estus-native-ethtool/replacement /usr/bin/ethtool
-"#,
-                )
-                .await?;
-            ensure!(changed.status.success(), "executable replacement failed");
-
-            // Prerequisites are re-resolved on every call, so the replaced
-            // utility is used by the very next request with no cache to stale.
-            let swapped = set(&client, false, 0).await?;
-            ensure!(
-                catalog::projection(&swapped)?["verified"] == true
-                    && swapped["data"]["changed"] == true,
-                "a replaced utility was not re-resolved on the next call: {swapped}"
-            );
-            native(&guest, false, 0).await?;
-            ensure!(
-                writes(&guest).await? == before + 2,
-                "the re-resolved request did not write exactly once"
-            );
-            let noop = set(&client, false, 0).await?;
-            ensure!(
-                catalog::projection(&noop)?["changed"] == false
-                    && noop["data"]["changed"] == false
-                    && writes(&guest).await? == before + 2,
-                "unchanged EEE request invoked a setter"
-            );
-            let alive = guest
-                .ordinary("/usr/bin/id -u; cat /sys/class/net/management0/operstate")
-                .await?;
-            ensure!(
-                alive.status.success() && alive.stdout == b"1000\nup\n",
-                "ordinary management path lost"
-            );
-            Ok(())
-        }
-        .await;
-        let stopped = client.stop().await;
-        let recovery = guest
-            .shell(
-                r#"set -eu
-rm -f /usr/bin/ethtool
-mv /run/estus-native-ethtool/original /usr/bin/ethtool
-/usr/bin/ethtool --set-eee model0 eee off tx-lpi on tx-timer 100
-rm -rf /run/estus-native-ethtool
-"#,
-            )
-            .await?;
-        ensure!(
-            recovery.status.success(),
-            "independent utility/state recovery failed"
-        );
-        stopped?;
-        calls
     }
-    .await;
-    let cleanup = guest.stop().await;
-    result?;
-    cleanup
+    Ok(())
+}
+
+#[test]
+fn eee_disable_is_verified_by_enabled_alone() -> Result<()> {
+    let off =
+        json!({"enabled": false, "active": false, "tx_lpi_enabled": true, "tx_lpi_timer_us": 5});
+    let on =
+        json!({"enabled": true, "active": false, "tx_lpi_enabled": true, "tx_lpi_timer_us": 237});
+    for (state, enabled, timer, expected) in [
+        (&off, false, 0, true),
+        (&on, false, 0, false),
+        (&on, true, 237, true),
+        (&on, true, 100, false),
+        (&off, true, 237, false),
+    ] {
+        let actual = payload::call(
+            "change_nic_eee",
+            "eee_matches",
+            json!([state, enabled, timer]),
+        )?;
+        ensure!(
+            actual == json!({"ok": expected}),
+            "EEE match for {state} {enabled} {timer}: {actual}"
+        );
+    }
+    Ok(())
 }

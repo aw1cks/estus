@@ -294,7 +294,6 @@
       "requires": [
         "linux",
         "python3",
-        "ethtool",
         "veth"
       ],
       "executor": {
@@ -308,8 +307,7 @@
       "policy_required": true,
       "requires": [
         "linux",
-        "python3",
-        "ethtool"
+        "python3"
       ],
       "executor": {
         "kind": "native_payload",
@@ -323,7 +321,6 @@
       "requires": [
         "linux",
         "python3",
-        "ethtool",
         "estus_nic_model"
       ],
       "executor": {
@@ -337,8 +334,7 @@
       "policy_required": true,
       "requires": [
         "linux",
-        "python3",
-        "ethtool"
+        "python3"
       ],
       "executor": {
         "kind": "native_payload",
@@ -352,7 +348,6 @@
       "requires": [
         "linux",
         "python3",
-        "ethtool",
         "netdevsim"
       ],
       "executor": {
@@ -366,8 +361,7 @@
       "policy_required": true,
       "requires": [
         "linux",
-        "python3",
-        "ethtool"
+        "python3"
       ],
       "executor": {
         "kind": "native_payload",
@@ -380,8 +374,7 @@
       "policy_required": true,
       "requires": [
         "linux",
-        "python3",
-        "ethtool"
+        "python3"
       ],
       "executor": {
         "kind": "native_payload",
@@ -394,8 +387,7 @@
       "policy_required": true,
       "requires": [
         "linux",
-        "python3",
-        "ethtool"
+        "python3"
       ],
       "executor": {
         "kind": "native_payload",
@@ -1510,8 +1502,7 @@
       "policy_required": false,
       "requires": [
         "linux",
-        "python3",
-        "ethtool"
+        "python3"
       ],
       "executor": {
         "kind": "native_payload",
@@ -1819,8 +1810,7 @@
       "policy_required": false,
       "requires": [
         "linux",
-        "python3",
-        "ethtool"
+        "python3"
       ],
       "executor": {
         "kind": "native_payload",

@@ -37,7 +37,7 @@ async fn change_nic_fec() -> Result<()> {
         let reply = binding.call(json!({"interface": "fec0", "mode": "rs"})).await?;
         let value = catalog::projection(&reply)?;
         ensure!(value == &json!({
-            "interface": "fec0", "driver": "netdevsim",
+            "interface": "fec0", "driver": "netdevsim", "structured": true,
             "before": {"configured": ["off"], "active": "off"},
             "after": {"configured": ["rs"], "active": "rs"},
             "changed": true, "verified": true, "persistence": "runtime_only"
@@ -49,7 +49,7 @@ async fn change_nic_fec() -> Result<()> {
         let noop = binding.call(json!({"interface": "fec0", "mode": "rs"})).await?;
         let value = catalog::projection(&noop)?;
         ensure!(value == &json!({
-            "interface": "fec0", "driver": "netdevsim",
+            "interface": "fec0", "driver": "netdevsim", "structured": true,
             "before": {"configured": ["rs"], "active": "rs"},
             "after": {"configured": ["rs"], "active": "rs"},
             "changed": false, "verified": true, "persistence": "runtime_only"
@@ -59,7 +59,7 @@ async fn change_nic_fec() -> Result<()> {
         let reverse = binding.call(json!({"interface": "fec0", "mode": "off"})).await?;
         let value = catalog::projection(&reverse)?;
         ensure!(value == &json!({
-            "interface": "fec0", "driver": "netdevsim",
+            "interface": "fec0", "driver": "netdevsim", "structured": true,
             "before": {"configured": ["rs"], "active": "rs"},
             "after": {"configured": ["off"], "active": "off"},
             "changed": true, "verified": true, "persistence": "runtime_only"
@@ -74,56 +74,53 @@ async fn change_nic_fec() -> Result<()> {
 }
 
 #[test]
-fn fec_set_parser_normalizes_driver_encodings() -> Result<()> {
-    for (text, expected) in [
+fn fec_state_maps_decoded_netlink_replies() -> Result<()> {
+    for (reply, expected) in [
         (
-            "FEC parameters for fec0:\nSupported/Configured FEC encodings: RS\nActive FEC encoding: RS\n",
+            json!({"modes": ["RS"], "auto": 0, "active": 50}),
             json!({"configured": ["rs"], "active": "rs"}),
         ),
         (
-            "Supported/Configured FEC encodings: Off\nActive FEC encoding: Off\n",
+            json!({"modes": ["None"], "auto": 0, "active": 49}),
             json!({"configured": ["off"], "active": "off"}),
         ),
         (
-            "Supported/Configured FEC encodings: None\nActive FEC encoding: None\n",
+            json!({"modes": [], "auto": 0}),
             json!({"configured": ["none"], "active": "none"}),
         ),
         (
-            "Supported/Configured FEC encodings: Auto RS BaseR LLRS\nActive FEC encoding: BaseR\n",
+            json!({"modes": ["LLRS", "RS", "BASER"], "auto": 1, "active": 51}),
             json!({"configured": ["auto", "rs", "baser", "llrs"], "active": "baser"}),
         ),
+        (
+            json!({"modes": ["bit50"], "auto": 0, "active": 125}),
+            json!({"configured": ["rs"], "active": "none"}),
+        ),
     ] {
-        let actual = payload::call("change_nic_fec", "parse_fec", json!([text]))?;
+        let actual = payload::call("change_nic_fec", "fec_state", json!([reply]))?;
         ensure!(
             actual == json!({"ok": expected}),
-            "FEC parser normalization changed for {text:?}: {actual}"
+            "FEC mapping changed for {reply}: {actual}"
         );
     }
     Ok(())
 }
 
 #[test]
-fn fec_set_parser_refuses_incomplete_or_ambiguous_observations() -> Result<()> {
-    let oversized = format!(
-        "{}\nSupported/Configured FEC encodings: RS\nActive FEC encoding: RS\n",
-        " ".repeat(65537)
-    );
-    for text in [
-        "Supported/Configured FEC encodings: RS\n",
-        "Supported/Configured FEC encodings: RS\nActive FEC encoding: RS\nActive FEC encoding: Off\n",
-        "Supported/Configured FEC encodings: RS\nSupported/Configured FEC encodings: Off\nActive FEC encoding: RS\n",
-        "Supported/Configured FEC encodings: RS RS\nActive FEC encoding: RS\n",
-        "Supported/Configured FEC encodings: RS\nActive FEC encoding: RS Off\n",
-        "Supported/Configured FEC encodings: Future\nActive FEC encoding: RS\n",
-        "Supported/Configured FEC encodings: RS\nActive FEC encoding: Future\n",
-        "Supported/Configured FEC encodings: \nActive FEC encoding: RS\n",
-        oversized.as_str(),
+fn fec_state_refuses_incomplete_or_ambiguous_replies() -> Result<()> {
+    for reply in [
+        json!({"auto": 0, "active": 50}),
+        json!({"modes": ["RS", "rs"], "auto": 0, "active": 50}),
+        json!({"modes": ["Future"], "auto": 0, "active": 50}),
+        json!({"modes": ["RS"], "auto": 2, "active": 50}),
+        json!({"modes": ["RS"], "auto": "1", "active": 50}),
+        json!({"modes": ["RS", "None", "BASER", "LLRS", "a", "b", "c", "d", "e"]}),
+        json!("RS"),
     ] {
-        let actual = payload::call("change_nic_fec", "parse_fec", json!([text]))?;
+        let actual = payload::call("change_nic_fec", "fec_state", json!([reply]))?;
         ensure!(
             actual == json!({"error": "ValueError"}),
-            "unsafe FEC observation accepted ({} bytes): {actual}",
-            text.len()
+            "unsafe FEC reply accepted ({reply}): {actual}"
         );
     }
     Ok(())

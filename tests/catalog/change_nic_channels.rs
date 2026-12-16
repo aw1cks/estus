@@ -17,6 +17,7 @@ async fn change_nic_channels() -> Result<()> {
         binding.reject(json!({"interface": "management0", "rx": 2})).await?;
         let reply = binding.call(json!({"interface": "queue0", "rx": 2})).await?;
         let value = catalog::projection(&reply)?;
+        ensure!(value["structured"] == true, "receipt must say the change ran over ethtool netlink: {reply}");
         ensure!(value["changed"] == true && value["verified"] == true && reply["data"]["changed"] == true, "setter must perform a meaningful verified mutation: {reply}");
         ensure!(value["before"] != value["after"], "setter only reported a no-op");
         let after = guest.shell(r#"set -e; /usr/bin/ethtool -l queue0"#).await?;
@@ -39,29 +40,60 @@ async fn change_nic_channels() -> Result<()> {
 }
 
 #[test]
-fn channel_parser_reads_all_five_geometries_and_plans_only_reported_axes() -> Result<()> {
-    let mlx5 = "Channel parameters for ens2f0np0:\nPre-set maximums:\nRX:\t\tn/a\nTX:\t\tn/a\nOther:\t\tn/a\nCombined:\t32\nCurrent hardware settings:\nRX:\t\tn/a\nTX:\t\tn/a\nOther:\t\tn/a\nCombined:\t32\n";
-    let igb = "Channel parameters for ens10f0:\nPre-set maximums:\nRX:\t\tn/a\nTX:\t\tn/a\nOther:\t\t1\nCombined:\t8\nCurrent hardware settings:\nRX:\t\tn/a\nTX:\t\tn/a\nOther:\t\t1\nCombined:\t8\n";
-    let ice = "Channel parameters for ens21f0np0:\nPre-set maximums:\nRX:\t\t32\nTX:\t\t32\nOther:\t\t1\nCombined:\t32\nCurrent hardware settings:\nRX:\t\t0\nTX:\t\t0\nOther:\t\t1\nCombined:\t32\n";
-    let bnxt = "Channel parameters for ens10f0np0:\nPre-set maximums:\nRX:\t\t37\nTX:\t\t37\nOther:\t\tn/a\nCombined:\t74\nCurrent hardware settings:\nRX:\t\t0\nTX:\t\t0\nOther:\t\tn/a\nCombined:\t8\n";
-    let tg3 = "Channel parameters for ens15f0:\nPre-set maximums:\nRX:\t\t4\nTX:\t\t4\nOther:\t\tn/a\nCombined:\t\tn/a\nCurrent hardware settings:\nRX:\t\t4\nTX:\t\t1\nOther:\t\tn/a\nCombined:\tn/a\n";
-    let parse = |text: &str| payload::call("change_nic_channels", "parse_channels", json!([text]));
+fn channel_state_reads_all_five_geometries_and_plans_only_reported_axes() -> Result<()> {
+    // Decoded ethtool netlink channels-get replies: the kernel emits an axis only when the
+    // driver has it, so an absent axis (or a maximum of 0) is one the driver lacks.
+    let state = |reply: serde_json::Value| {
+        payload::call("change_nic_channels", "channel_state", json!([reply]))
+    };
     let m = json!({"rx":null,"tx":null,"other":null,"combined":32});
-    assert_eq!(parse(mlx5)?, json!({"ok":{"maximum":m,"current":m}}));
     assert_eq!(
-        parse(igb)?,
+        state(json!({"combined-max":32,"combined-count":32}))?,
+        json!({"ok":{"maximum":m,"current":m}})
+    );
+    let igb = state(
+        json!({"other-max":1,"other-count":1,"combined-max":8,"combined-count":8,"rx-max":0,"tx-max":0}),
+    )?;
+    assert_eq!(
+        igb,
         json!({"ok":{"maximum":{"rx":null,"tx":null,"other":1,"combined":8},"current":{"rx":null,"tx":null,"other":1,"combined":8}}})
     );
+    let ice = state(
+        json!({"rx-max":32,"rx-count":0,"tx-max":32,"tx-count":0,"other-max":1,"other-count":1,"combined-max":32,"combined-count":32}),
+    )?;
     assert_eq!(
-        parse(ice)?,
+        ice,
         json!({"ok":{"maximum":{"rx":32,"tx":32,"other":1,"combined":32},"current":{"rx":0,"tx":0,"other":1,"combined":32}}})
     );
+    let bnxt = state(
+        json!({"rx-max":37,"rx-count":0,"tx-max":37,"tx-count":0,"combined-max":74,"combined-count":8}),
+    )?;
     assert_eq!(
-        parse(bnxt)?,
+        bnxt,
         json!({"ok":{"maximum":{"rx":37,"tx":37,"other":null,"combined":74},"current":{"rx":0,"tx":0,"other":null,"combined":8}}})
     );
-    let tg3_parsed = json!({"maximum":{"rx":4,"tx":4,"other":null,"combined":null},"current":{"rx":4,"tx":1,"other":null,"combined":null}});
-    assert_eq!(parse(tg3)?, json!({"ok":tg3_parsed}));
+    let tg3_state = json!({"maximum":{"rx":4,"tx":4,"other":null,"combined":null},"current":{"rx":4,"tx":1,"other":null,"combined":null}});
+    assert_eq!(
+        state(json!({"rx-max":4,"rx-count":4,"tx-max":4,"tx-count":1}))?,
+        json!({"ok":tg3_state})
+    );
+    // A driver with no channel axis at all parses to all-null; main() refuses it as unsupported.
+    let none = json!({"rx":null,"tx":null,"other":null,"combined":null});
+    assert_eq!(
+        state(json!({}))?,
+        json!({"ok":{"maximum":none,"current":none}})
+    );
+    for bad in [
+        json!({"rx-max":4}),
+        json!({"rx-max":4,"rx-count":-1}),
+        json!({"rx-max":4,"rx-count":1048577}),
+        json!({"rx-max":"4","rx-count":1}),
+        json!({"combined-max":1.5,"combined-count":1}),
+        json!([]),
+    ] {
+        assert_eq!(state(bad.clone())?, json!({"error":"ValueError"}), "{bad}");
+    }
+
     let plan = |parsed: &serde_json::Value, requested: serde_json::Value| {
         payload::call(
             "change_nic_channels",
@@ -69,50 +101,46 @@ fn channel_parser_reads_all_five_geometries_and_plans_only_reported_axes() -> Re
             json!([parsed, requested]),
         )
     };
-    // mlx5_core: combined only; rx/tx/other are n/a and refused.
+    let mlx5 = json!({"maximum":m,"current":m});
     assert_eq!(
-        plan(&json!({"maximum":m,"current":m}), json!({"combined":31}))?,
-        json!({"ok":["combined","31"]})
+        plan(&mlx5, json!({"combined":8}))?,
+        json!({"ok":{"combined-count":8}})
     );
     assert_eq!(
-        plan(&json!({"maximum":m,"current":m}), json!({"rx":2}))?,
+        plan(&mlx5, json!({"combined":32}))?,
+        json!({"ok":{"combined-count":32}})
+    );
+    // mlx5_core: combined only; rx/tx/other are absent and refused, even at 0.
+    for axis in ["rx", "tx", "other"] {
+        assert_eq!(plan(&mlx5, json!({axis:0}))?, json!({"error":"ValueError"}));
+    }
+    assert_eq!(
+        plan(&mlx5, json!({"combined":33}))?,
         json!({"error":"ValueError"})
     );
+    // tg3: RX/TX only; combined is absent, rx and tx are set together.
+    let tg3 = json!({"maximum":{"rx":4,"tx":4,"other":null,"combined":null},"current":{"rx":4,"tx":1,"other":null,"combined":null}});
     assert_eq!(
-        plan(&json!({"maximum":m,"current":m}), json!({"combined":33}))?,
+        plan(&tg3, json!({"tx":4,"rx":2}))?,
+        json!({"ok":{"rx-count":2,"tx-count":4}})
+    );
+    assert_eq!(
+        plan(&tg3, json!({"combined":1}))?,
         json!({"error":"ValueError"})
     );
-    assert_eq!(
-        plan(&json!({"maximum":m,"current":m}), json!({}))?,
-        json!({"error":"ValueError"})
-    );
-    // tg3: RX/TX only; combined is n/a, rx and tx are set together in a fixed order.
-    assert_eq!(
-        plan(&tg3_parsed, json!({"tx":2,"rx":3}))?,
-        json!({"ok":["rx","3","tx","2"]})
-    );
-    assert_eq!(
-        plan(&tg3_parsed, json!({"combined":2}))?,
-        json!({"error":"ValueError"})
-    );
-    assert_eq!(
-        plan(&tg3_parsed, json!({"rx":5}))?,
-        json!({"error":"ValueError"})
-    );
+    assert_eq!(plan(&tg3, json!({"rx":5}))?, json!({"error":"ValueError"}));
     for bad in [
-        "".to_owned(),
-        mlx5.replace("Combined:\t32\nCurrent", "Current"),
-        mlx5.replacen("RX:\t\tn/a", "RX:\t\tx", 1),
-        mlx5.replacen("Other:\t\tn/a", "Other:\t\tn/a\nOther:\t\tn/a", 1),
-        mlx5.replacen("RX:\t\tn/a", "RX:\t\t4", 1),
-        tg3.replace("4\nTX:\t\t4", "n/a\nTX:\t\tn/a")
-            .replace("RX:\t\t4\nTX:\t\t1", "RX:\t\tn/a\nTX:\t\tn/a"),
-        format!("{mlx5}{}", " ".repeat(65536)),
+        json!({}),
+        json!({"rx":-1}),
+        json!({"rx":1048577}),
+        json!({"rx":true}),
+        json!({"rx":"1"}),
+        json!({"bogus":1}),
     ] {
         assert_eq!(
-            parse(&bad)?,
+            plan(&tg3, bad.clone())?,
             json!({"error":"ValueError"}),
-            "input: {bad:?}"
+            "{bad}"
         );
     }
     Ok(())

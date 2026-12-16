@@ -1,6 +1,6 @@
 [tools.change_nic_rss]
-description = "Apply one approved RSS indirection preset and read the queue map back. Resets the hash key view; not persistent."
-revision = "1_native1"
+description = "Apply one approved RSS hash key preset and read the key back, over ethtool netlink where the kernel has rss-get/rss-set and otherwise over the legacy ethtool ioctl (indirection table and hash function unchanged); refuses when the driver has no RSS hash key. Not persistent."
+revision = "3_native1"
 authority = "automation:catalog"
 effects = ["read","runtime_write","availability"]
 execution = { kind = "native_payload", source = "/etc/estus/payloads/change_nic_rss/collector.py", no_log = false }
@@ -11,8 +11,8 @@ limits = { timeout_secs = 40 }
 input_schema = {"type" = "object","properties" = {"interface" = {"type" = "string","enum" = ["tune0"],"maxLength" = 15},"preset" = {"type" = "string","enum" = ["standard","rotated"],"maxLength" = 16}},"required" = ["interface","preset"],"additionalProperties" = false}
 [tools.change_nic_rss.result]
 kind = "capability_projection"
-fields = {"interface" = ["mcp_result","interface"],"before" = ["mcp_result","before"],"after" = ["mcp_result","after"],"changed" = ["mcp_result","changed"],"verified" = ["mcp_result","verified"],"persistence" = ["mcp_result","persistence"]}
+fields = {"interface" = ["mcp_result","interface"],"before" = ["mcp_result","before"],"after" = ["mcp_result","after"],"changed" = ["mcp_result","changed"],"verified" = ["mcp_result","verified"],"structured" = ["mcp_result","structured"],"persistence" = ["mcp_result","persistence"]}
 max_bytes = 4096
 max_items = 256
 max_depth = 8
-schema = {"type" = "object","properties" = {"interface" = {"type" = "string","maxLength" = 15},"before" = {"type" = "object","properties" = {"key_bytes" = {"type" = "integer","const" = 40},"key_sha256" = {"type" = "string","maxLength" = 64}},"required" = ["key_bytes","key_sha256"],"additionalProperties" = false},"after" = {"type" = "object","properties" = {"key_bytes" = {"type" = "integer","const" = 40},"key_sha256" = {"type" = "string","maxLength" = 64}},"required" = ["key_bytes","key_sha256"],"additionalProperties" = false},"changed" = {"type" = "boolean"},"verified" = {"type" = "boolean","const" = true},"persistence" = {"type" = "string","const" = "runtime_only","maxLength" = 32}},"required" = ["interface","before","after","changed","verified","persistence"],"additionalProperties" = false}
+schema = {"type" = "object","properties" = {"interface" = {"type" = "string","maxLength" = 15},"before" = {"type" = "object","properties" = {"key_bytes" = {"type" = "integer","const" = 40},"key_sha256" = {"type" = "string","maxLength" = 64}},"required" = ["key_bytes","key_sha256"],"additionalProperties" = false},"after" = {"type" = "object","properties" = {"key_bytes" = {"type" = "integer","const" = 40},"key_sha256" = {"type" = "string","maxLength" = 64}},"required" = ["key_bytes","key_sha256"],"additionalProperties" = false},"changed" = {"type" = "boolean"},"verified" = {"type" = "boolean","const" = true},"structured" = {"type" = "boolean","const" = true},"persistence" = {"type" = "string","const" = "runtime_only","maxLength" = 32}},"required" = ["interface","before","after","changed","verified","structured","persistence"],"additionalProperties" = false}

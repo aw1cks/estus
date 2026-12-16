@@ -1,6 +1,6 @@
 [tools.change_nic_coalesce]
-description = "Set one interface's coalescing parameters at runtime and read them back. Disruptive to latency and throughput, not persistent."
-revision = "1_native1"
+description = "Set one interface's TX coalesced frames at runtime through ethtool netlink and read it back. Disruptive to latency and throughput, not persistent."
+revision = "2_native1"
 authority = "automation:catalog"
 effects = ["read","runtime_write","availability"]
 execution = { kind = "native_payload", source = "/etc/estus/payloads/change_nic_coalesce/collector.py", no_log = false }
@@ -11,8 +11,8 @@ limits = { timeout_secs = 40 }
 input_schema = {"type" = "object","properties" = {"interface" = {"type" = "string","enum" = ["tune0"],"maxLength" = 15},"tx_frames" = {"type" = "integer","enum" = [0,1]}},"required" = ["interface","tx_frames"],"additionalProperties" = false}
 [tools.change_nic_coalesce.result]
 kind = "capability_projection"
-fields = {"interface" = ["mcp_result","interface"],"before" = ["mcp_result","before"],"after" = ["mcp_result","after"],"changed" = ["mcp_result","changed"],"verified" = ["mcp_result","verified"],"persistence" = ["mcp_result","persistence"]}
+fields = {"interface" = ["mcp_result","interface"],"before" = ["mcp_result","before"],"after" = ["mcp_result","after"],"changed" = ["mcp_result","changed"],"verified" = ["mcp_result","verified"],"structured" = ["mcp_result","structured"],"persistence" = ["mcp_result","persistence"]}
 max_bytes = 4096
 max_items = 256
 max_depth = 8
-schema = {"type" = "object","properties" = {"interface" = {"type" = "string","maxLength" = 15},"before" = {"type" = "object","properties" = {"tx_frames" = {"type" = "integer","enum" = [0,1]}},"required" = ["tx_frames"],"additionalProperties" = false},"after" = {"type" = "object","properties" = {"tx_frames" = {"type" = "integer","enum" = [0,1]}},"required" = ["tx_frames"],"additionalProperties" = false},"changed" = {"type" = "boolean"},"verified" = {"type" = "boolean","const" = true},"persistence" = {"type" = "string","const" = "runtime_only","maxLength" = 32}},"required" = ["interface","before","after","changed","verified","persistence"],"additionalProperties" = false}
+schema = {"type" = "object","properties" = {"interface" = {"type" = "string","maxLength" = 15},"before" = {"type" = "object","properties" = {"tx_frames" = {"type" = "integer","enum" = [0,1]}},"required" = ["tx_frames"],"additionalProperties" = false},"after" = {"type" = "object","properties" = {"tx_frames" = {"type" = "integer","enum" = [0,1]}},"required" = ["tx_frames"],"additionalProperties" = false},"changed" = {"type" = "boolean"},"verified" = {"type" = "boolean","const" = true},"structured" = {"type" = "boolean","const" = true},"persistence" = {"type" = "string","const" = "runtime_only","maxLength" = 32}},"required" = ["interface","before","after","changed","verified","structured","persistence"],"additionalProperties" = false}

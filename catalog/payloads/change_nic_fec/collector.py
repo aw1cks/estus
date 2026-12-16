@@ -1,21 +1,17 @@
 import estus_runtime
 
-
-class Unsupported(Exception):
-    """The driver or device answered that it has no FEC capability."""
-
-
-def fec_output(result):
-    # ethtool exits 1 with `netlink error: Operation not supported` for tg3, igb, in-tree sfc
-    # and USB gadgets: a capability answer, not a failure.
-    if result['timed_out']:
-        raise TimeoutError('subprocess deadline exceeded')
-    if result['returncode'] != 0:
-        if 'not supported' in result['stderr'].lower():
-            raise Unsupported('FEC not supported by driver')
-        raise estus_runtime.CommandFailed(
-            'subprocess failed with exit ' + str(result['returncode']) + ': ' + result['stderr'].strip()[:1024])
-    return result['stdout']
+# The kernel's ethtool netlink `fec` request speaks ETHTOOL_LINK_MODE_*_BIT: the
+# four encodings below are link-mode bits 49, 50, 51 and 74 (stable uapi). `off`
+# is the bit the kernel calls FEC_NONE. The reply names a configured bit by its
+# link-mode string; `active` is a bit index (any other value means no encoding
+# is active, which is what ethtool prints as `None`).
+FEC_BITS = {'off': 49, 'rs': 50, 'baser': 51, 'llrs': 74}
+FEC_ACTIVE = {49: 'off', 50: 'rs', 51: 'baser', 74: 'llrs'}
+FEC_NAMES = {
+    'none': 'off', 'off': 'off', 'rs': 'rs', 'baser': 'baser', 'llrs': 'llrs',
+    'bit49': 'off', 'bit50': 'rs', 'bit51': 'baser', 'bit74': 'llrs',
+}
+FEC_ORDER = ('auto', 'off', 'rs', 'baser', 'llrs')
 
 
 def usb_bus(bus):
@@ -38,38 +34,68 @@ def default_route_devices(ipv4, ipv6):
     return sorted(devices)
 
 
-def parse_fec(text):
-    if not isinstance(text, str) or len(text) > 65536 or len(text.encode('utf8')) > 65536:
-        raise ValueError('FEC output exceeds bound')
-    labels = {
-        'Supported/Configured FEC encodings': 'configured',
-        'Active FEC encoding': 'active',
-    }
-    # Reported tokens are mixed case (BaseR); `--set-fec` takes lowercase.
-    modes = {'None': 'none', 'Off': 'off', 'Auto': 'auto', 'RS': 'rs', 'BaseR': 'baser', 'LLRS': 'llrs'}
-    fields = {}
-    for line in text.splitlines():
-        label, sep, value = line.strip().partition(':')
-        if not sep or label not in labels:
-            continue
-        field = labels[label]
-        if field in fields:
-            raise ValueError('duplicate FEC field')
-        tokens = value.split()
-        if not tokens or any(token not in modes for token in tokens):
-            raise ValueError('unknown or missing FEC encoding')
-        parsed = [modes[token] for token in tokens]
-        if len(set(parsed)) != len(parsed):
-            raise ValueError('duplicate FEC encoding')
-        if field == 'active':
-            if len(parsed) != 1:
-                raise ValueError('ambiguous active FEC encoding')
-            fields[field] = parsed[0]
-        else:
-            fields[field] = parsed
-    if set(fields) != {'configured', 'active'}:
+def fec_state(reply):
+    # A decoded `fec-get` reply as {'configured': [token], 'active': token}, tokens
+    # lowercase and ordered auto, off, rs, baser, llrs. A driver that configures no
+    # encoding at all reports `none`, as `ethtool --show-fec` does.
+    if not isinstance(reply, dict) or 'modes' not in reply or not isinstance(reply['modes'], list):
         raise ValueError('FEC capability unavailable')
-    return fields
+    if len(reply['modes']) > 8:
+        raise ValueError('FEC encoding list exceeds bound')
+    tokens = []
+    for name in reply['modes']:
+        token = FEC_NAMES.get(name.lower()) if isinstance(name, str) else None
+        if token is None:
+            raise ValueError('unknown FEC encoding')
+        tokens.append(token)
+    if len(set(tokens)) != len(tokens):
+        raise ValueError('duplicate FEC encoding')
+    auto = reply.get('auto', 0)
+    if type(auto) is not int or auto not in (0, 1):
+        raise ValueError('invalid FEC auto flag')
+    if auto:
+        tokens.append('auto')
+    configured = [token for token in FEC_ORDER if token in tokens] or ['none']
+    active = reply.get('active')
+    return {'configured': configured, 'active': FEC_ACTIVE.get(active, 'none') if type(active) is int else 'none'}
+
+
+def fec_request(eth, mode):
+    # Select exactly `mode`: clear the other encodings and automatic selection.
+    others = [bit for token, bit in sorted(FEC_BITS.items(), key=lambda item: item[1]) if token != mode]
+    return {'modes': eth.bitset(on=[FEC_BITS[mode]], off=others), 'auto': 0}
+
+
+def failure_code(error):
+    # Closed estus_error code for a failed ethtool netlink request.
+    import errno
+    names = [cls.__name__ for cls in type(error).__mro__]
+    if 'Unavailable' in names or 'Unsupported' in names:
+        return 'unsupported_platform'
+    if 'PermissionDenied' in names:
+        return 'permission_denied'
+    if 'NotFound' in names:
+        return 'target_not_found'
+    if getattr(error, 'errno', None) == errno.ETIMEDOUT:
+        return 'timeout'
+    return 'dependency_unavailable'
+
+
+def change(eth, dev, mode):
+    # Netlink read, set, readback. Nothing is asked of the driver before the first
+    # read succeeds, so an unavailable or unsupported family refuses unchanged.
+    before = fec_state(eth.get('fec', dev))
+    changed = before['configured'] != [mode]
+    if not changed:
+        return before, before, False
+    estus_runtime.mutation_started()
+    eth.set('fec', dev, fec_request(eth, mode))
+    after = fec_state(eth.get('fec', dev))
+    # Only the configured encoding is verified: the set returns in milliseconds while
+    # 100G retraining takes seconds, during which active reads none and carrier 0.
+    if after['configured'] != [mode]:
+        raise ValueError('FEC mutation readback mismatch; partial effects possible, no automatic recovery')
+    return before, after, True
 
 
 def main():
@@ -77,6 +103,8 @@ def main():
     import os
     import re
     import sys
+
+    import estus_ethtool as eth
 
     p = estus_runtime.request()[0]
     policy = estus_runtime.request()[1]
@@ -113,33 +141,15 @@ def main():
     if dev in routed or (os.path.islink(base + '/master') and master in routed):
         raise ValueError('interface carries the default route; FEC change would drop management connectivity')
 
-    def run(args):
-        return fec_output(estus_runtime.run_bounded(
-            [os.environ['ESTUS_EXEC_ETHTOOL']] + args, timeout=6, max_bytes=65536, accepted=None))
-
-    def observe():
-        return parse_fec(run(['--show-fec', dev]))
-
     def carrier():
         value = text(base + '/carrier', 8).strip()
         return int(value) if value in ('0', '1') else None
 
     try:
-        before = observe()
-    except Unsupported:
-        print(json.dumps({'estus_error': {'code': 'unsupported_platform'}}))
+        before, after, changed = change(eth, dev, mode)
+    except eth.EthtoolError as error:
+        print(json.dumps({'estus_error': {'code': failure_code(error)}}))
         sys.exit(1)
-    changed = before['configured'] != [mode]
-    if changed:
-        estus_runtime.mutation_started()
-        run(['--set-fec', dev, 'encoding', mode])
-        after = observe()
-        # Only the configured encoding is verified: `--set-fec` returns in milliseconds while
-        # 100G retraining takes seconds, during which active reads None and carrier 0.
-        if after['configured'] != [mode]:
-            raise ValueError('FEC mutation readback mismatch; partial effects possible, no automatic recovery')
-    else:
-        after = before
     link = carrier()
     settling = changed and (after['active'] == 'none' or link == 0)
     if not changed:
@@ -151,6 +161,7 @@ def main():
     result = {
         'interface': dev,
         'driver': driver,
+        'structured': True,
         'before': before,
         'after': after,
         'changed': changed,
