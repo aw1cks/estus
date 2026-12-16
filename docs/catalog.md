@@ -187,6 +187,30 @@ Python version, modules and executables. Missing prerequisites fail before
 the collector runs. These checks detect drift; they do not attest to the
 installation or the target.
 
+### Shared libraries and netlink-first NIC collectors
+
+A collector manifest can name shared Python libraries in an optional
+`libraries` list. The only name today is `estus_ethtool`, which provides
+ethtool generic netlink access to NIC collectors. An unknown or repeated name
+makes the manifest invalid.
+
+Estus compiles the library modules into the binary and sends them in the same
+request as the collector. The target verifies each module's SHA-256 and length
+against the request before the collector runs, then installs the modules as
+importable modules, in dependency order. Nothing is read from the target's
+file system, and the collector source stays pinned by `source_sha256` as before.
+A request carries at most 8 modules and 1 MiB of library source in total.
+
+Estus adds the standard-library modules a library imports, such as `socket`,
+`struct` and `fcntl`, to the manifest's `requirements.modules` itself. A
+target whose interpreter lacks one fails with `dependency_unavailable` before
+the collector runs, so you do not list them in the manifest.
+
+NIC collectors that use the library query the kernel over netlink first, and
+use the legacy ethtool ioctl only where netlink has no equivalent. Only when
+neither can answer do they run the `ethtool` utility and return its raw output
+with `structured` set to `false` and the text in `text`.
+
 ## Read facts and preview changes
 
 Use the dedicated read tool for facts: `observe_systemd_unit` reads status,

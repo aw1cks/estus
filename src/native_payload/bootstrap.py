@@ -16,6 +16,12 @@ import time
 
 MAX_JSON = 262144
 MAX_SOURCE = 4194304
+# Shared modules shipped beside a collector (see `libraries` in the spec). The
+# controller sends at most this many bytes in at most this many modules; both
+# the bootstrap and the collector harness refuse more.
+MAX_LIBRARY_BYTES = 1048576
+MAX_LIBRARY_MODULES = 8
+LIBRARY_NAME_PATTERN = r'estus_[a-z0-9_]{1,56}'
 # Hard bound on any deadline the target accepts. The controller enforces the
 # configured `[limits].max_timeout_secs` (itself capped at this value) and sends
 # the real remaining budget; the target only refuses implausible values.
@@ -247,16 +253,31 @@ COLLECTOR_HARNESS = (
     "import json, os, re, resource, signal, struct, subprocess, sys, tempfile, types\n"
     "FRAME_MAGIC = b'ESTUSCL1'\n"
     "MAX_REQUEST = 65536\n"
+    "MAX_LIBRARY_BYTES = " + str(MAX_LIBRARY_BYTES) + "\n"
+    "MAX_LIBRARY_MODULES = " + str(MAX_LIBRARY_MODULES) + "\n"
+    "LIBRARY_NAME = re.compile(" + repr(LIBRARY_NAME_PATTERN) + ")\n"
     + COLLECTOR_RUNTIME
     + r"""_mark_fd = int(sys.argv[1]) if len(sys.argv) > 1 else None
-_header = _exact(sys.stdin.buffer, 16)
+_header = _exact(sys.stdin.buffer, 20)
 if _header[:8] != FRAME_MAGIC:
     raise ValueError('collector frame')
-_source_len, _request_len = struct.unpack('!II', _header[8:])
-if not 0 < _source_len <= 4194304 or _request_len > MAX_REQUEST:
+_source_len, _request_len, _module_count = struct.unpack('!III', _header[8:])
+if not 0 < _source_len <= 4194304 or _request_len > MAX_REQUEST or _module_count > MAX_LIBRARY_MODULES:
     raise ValueError('collector frame bounds')
 _source = _exact(sys.stdin.buffer, _source_len)
 _request_raw = _exact(sys.stdin.buffer, _request_len)
+_modules = []
+_module_bytes = 0
+for _index in range(_module_count):
+    _name_len, _code_len = struct.unpack('!HI', _exact(sys.stdin.buffer, 6))
+    _module_bytes += _code_len
+    if not 0 < _name_len <= 64 or _module_bytes > MAX_LIBRARY_BYTES:
+        raise ValueError('collector library bounds')
+    _name = _exact(sys.stdin.buffer, _name_len).decode('ascii', 'strict')
+    if (not LIBRARY_NAME.fullmatch(_name) or _name == 'estus_runtime'
+            or any(_seen == _name for _seen, _ in _modules)):
+        raise ValueError('collector library name')
+    _modules.append((_name, _exact(sys.stdin.buffer, _code_len)))
 if sys.stdin.buffer.read(1):
     raise ValueError('trailing collector frame')
 sys.stdin.close()
@@ -264,6 +285,12 @@ _request = json.loads(_request_raw.decode('utf-8', 'strict')) if _request_raw el
 if not isinstance(_request, list) or len(_request) > 64:
     raise ValueError('invalid collector request')
 sys.modules['estus_runtime'] = _make_runtime(_request, _mark_fd)
+# Shared modules are installed in order, so a later one may import an earlier
+# one by name; the collector then imports them like any other module.
+for _name, _code in _modules:
+    _module = types.ModuleType(_name)
+    sys.modules[_name] = _module
+    exec(compile(_code, '<estus_library:' + _name + '>', 'exec'), _module.__dict__)
 sys.argv = ['-']
 exec(compile(_source, '<estus_collector>', 'exec'), {'__name__': '__main__'})
 """
@@ -471,11 +498,58 @@ def journal_note(call_id, tool):
 MAX_REQUEST = 65536
 COLLECTOR_FRAME = b'ESTUSCL1'
 
-def collector_frame(source, request):
+def collector_frame(source, request, libraries=()):
+    """The harness frame: `ESTUSCL1 | u32 source_len | u32 request_len |
+    u32 module_count | source | request`, then per module `u16 name_len |
+    u32 code_len | name | code`."""
     raw = json.dumps(request, ensure_ascii=True, allow_nan=False, separators=(',', ':')).encode('utf-8')
     if len(raw) > MAX_REQUEST:
         raise ValueError('request frame bounds')
-    return COLLECTOR_FRAME + struct.pack('!II', len(source), len(raw)) + source + raw
+    parts = [COLLECTOR_FRAME, struct.pack('!III', len(source), len(raw), len(libraries)), source, raw]
+    for name, code in libraries:
+        encoded = name.encode('ascii')
+        parts.append(struct.pack('!HI', len(encoded), len(code)))
+        parts.append(encoded)
+        parts.append(code)
+    return b''.join(parts)
+
+LIBRARY_NAME = re.compile(LIBRARY_NAME_PATTERN)
+SHA256_HEX = re.compile(r'[0-9a-f]{64}')
+
+def split_libraries(descriptors, region):
+    """Split the frame's source region into (collector source, [(name, bytes)]).
+
+    The collector source comes first, then each module in the order the spec's
+    `libraries` lists them. Every module is bound to the digest and length the
+    controller declared; nothing is imported on the target's say-so.
+    """
+    if not isinstance(descriptors, list) or len(descriptors) > MAX_LIBRARY_MODULES:
+        raise ValueError('libraries')
+    seen = set()
+    total = 0
+    for entry in descriptors:
+        if not isinstance(entry, dict) or set(entry) != {'name', 'sha256', 'len'}:
+            raise ValueError('libraries')
+        name, digest, length = entry['name'], entry['sha256'], entry['len']
+        if (not isinstance(name, str) or not LIBRARY_NAME.fullmatch(name)
+                or name == 'estus_runtime' or name in seen
+                or not isinstance(digest, str) or not SHA256_HEX.fullmatch(digest)
+                or type(length) is not int or length < 0):
+            raise ValueError('libraries')
+        seen.add(name)
+        total += length
+        if total > MAX_LIBRARY_BYTES or total > len(region):
+            raise ValueError('library bounds')
+    cut = len(region) - total
+    modules = []
+    offset = cut
+    for entry in descriptors:
+        code = region[offset:offset + entry['len']]
+        offset += entry['len']
+        if hashlib.sha256(code).hexdigest() != entry['sha256']:
+            raise ValueError('library drift')
+        modules.append((entry['name'], code))
+    return region[:cut], modules
 
 def run():
     if exact(8) != b'ESTUSNP1':
@@ -506,6 +580,7 @@ def run():
         deadline = time.monotonic() + timeout
         mark_read = mark_write = None
         if spec['operation'] == 'execute':
+            source, libraries = split_libraries(spec.get('libraries', []), source)
             if hashlib.sha256(source).hexdigest() != spec['sha256']:
                 raise ValueError('source drift')
             request = spec['request']
@@ -520,12 +595,14 @@ def run():
             if len(encoded_request) > MAX_REQUEST or '\0' in encoded_request:
                 raise ValueError('request')
             child_env = build_child_env(selected_execs, utf8_locale=False, call_id=call_id)
-            stdin_bytes = collector_frame(source, request)
+            stdin_bytes = collector_frame(source, request, libraries)
             # The collector reports "I am about to change the host" over this pipe;
             # it is the only channel it can use that its own stdout cannot forge.
             mark_read, mark_write = os.pipe()
             cmd = [sys.executable, '-I', '-c', COLLECTOR_HARNESS, str(mark_write)]
         else:
+            if spec.get('libraries'):
+                raise ValueError('libraries')
             wlen = spec['wrapper_len']
             if not isinstance(wlen, int) or wlen <= 0 or wlen > len(source):
                 raise ValueError('wrapper bounds')

@@ -12,7 +12,10 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use super::{MAX_INPUT, PayloadPlan};
+use super::{
+    MAX_INPUT, PayloadPlan,
+    library::{self, LibraryModule},
+};
 use crate::{
     config::{AutomationAgent, AutomationBecome, ResolvedAutomation},
     reply::{
@@ -300,9 +303,11 @@ impl Engine {
             } else {
                 crate::config::IdentityRole::Ordinary
             };
-            let requirements = serde_json::to_value(&plan.manifest.requirements).map_err(|_| {
-                ToolError::new(ErrorCode::InvalidArgument, "Invalid requirements", false)
-            })?;
+            let requirements =
+                serde_json::to_value(plan.manifest.target_requirements()).map_err(|_| {
+                    ToolError::new(ErrorCode::InvalidArgument, "Invalid requirements", false)
+                })?;
+            let libraries = library::expand(&plan.manifest.libraries);
             let mut last = None;
             for python in &candidates {
                 let lease = pool
@@ -327,8 +332,9 @@ impl Engine {
                     "requirements": requirements,
                     "sha256": plan.manifest.source_sha256, "request": request,
                     "timeout": remaining, "output_limit": output_limit,
+                    "libraries": library::descriptors(&libraries),
                 });
-                let input = frame(&spec, &plan.source).map_err(Failure::into_tool)?;
+                let input = frame(&spec, &plan.source, &libraries).map_err(Failure::into_tool)?;
                 let out = match channel(ChannelRequest {
                     session: lease.session(),
                     python,
@@ -521,7 +527,7 @@ impl Engine {
                     "timeout": remaining,
                     "output_limit": output_limit,
                 });
-                let input = frame_bounded(&spec, &combined, MAX_BUNDLE_FRAME)
+                let input = frame_bounded(&spec, &combined, &[], MAX_BUNDLE_FRAME)
                     .map_err(Failure::into_tool)?;
                 let out = match channel(ChannelRequest {
                     session: lease.session(),
@@ -1225,15 +1231,26 @@ fn project(
 struct Frame<'a> {
     header: Vec<u8>,
     source: &'a [u8],
+    /// Shared modules, written after the collector source in this order.
+    libraries: Vec<&'static LibraryModule>,
 }
 
-fn frame<'a>(spec: &Value, source: &'a [u8]) -> Result<Frame<'a>, Failure> {
-    frame_bounded(spec, source, super::MAX_SOURCE)
+fn frame<'a>(
+    spec: &Value,
+    source: &'a [u8],
+    libraries: &[&'static LibraryModule],
+) -> Result<Frame<'a>, Failure> {
+    frame_bounded(spec, source, libraries, super::MAX_SOURCE)
 }
 
+/// The wire frame is `ESTUSNP1 | u32 spec_len | u32 source_len | spec | source`
+/// where the source region is the collector source followed by each library
+/// module's bytes, in the order and with the lengths the spec's `libraries`
+/// array declares. `source_len` covers the whole region.
 fn frame_bounded<'a>(
     spec: &Value,
     source: &'a [u8],
+    libraries: &[&'static LibraryModule],
     max_source: usize,
 ) -> Result<Frame<'a>, Failure> {
     let data = serde_json::to_vec(spec).map_err(|_| Failure {
@@ -1242,7 +1259,11 @@ fn frame_bounded<'a>(
         unknown: false,
         connect_reason: None,
     })?;
-    if data.len() > MAX_INPUT || source.len() > max_source {
+    let library_bytes: usize = libraries.iter().map(|module| module.source.len()).sum();
+    if data.len() > MAX_INPUT
+        || source.len() > max_source
+        || !library::fits(libraries.len(), library_bytes)
+    {
         return Err(Failure {
             code: ErrorCode::ResourceLimit,
             message: "Payload frame exceeds bounds",
@@ -1253,9 +1274,13 @@ fn frame_bounded<'a>(
     let mut header = Vec::with_capacity(16 + data.len());
     header.extend_from_slice(b"ESTUSNP1");
     header.extend_from_slice(&(data.len() as u32).to_be_bytes());
-    header.extend_from_slice(&(source.len() as u32).to_be_bytes());
+    header.extend_from_slice(&((source.len() + library_bytes) as u32).to_be_bytes());
     header.extend_from_slice(&data);
-    Ok(Frame { header, source })
+    Ok(Frame {
+        header,
+        source,
+        libraries: libraries.to_vec(),
+    })
 }
 
 struct Output {
@@ -1399,6 +1424,9 @@ async fn channel(request: ChannelRequest<'_>) -> Result<Output, Failure> {
                 stdin.write_all(script).await?;
                 stdin.write_all(&input.header).await?;
                 stdin.write_all(input.source).await?;
+                for module in &input.libraries {
+                    stdin.write_all(module.source.as_bytes()).await?;
+                }
                 stdin.shutdown().await
             },);
         let (stdout, overflow) = out.map_err(|_| Failure {
@@ -1461,15 +1489,91 @@ fn undispatched(error: &crate::ssh::SshError) -> Option<Failure> {
 mod tests {
     use super::*;
 
+    static SMALL_MODULE: LibraryModule = LibraryModule::new("estus_small", "#\n");
+
     #[test]
     fn frame_preserves_source_and_data() {
         let source = b"print('immutable')\n";
-        let frame = frame(&json!({"literal":"{{ x }};\n"}), source)
+        let frame = frame(&json!({"literal":"{{ x }};\n"}), source, &[])
             .unwrap_or_else(|_| panic!("frame rejected"));
         assert_eq!(&frame.header[..8], b"ESTUSNP1");
         assert_eq!(frame.source, source);
         assert_eq!(frame.source.as_ptr(), source.as_ptr());
-        assert!(super::frame(&json!({}), &vec![0; super::super::MAX_SOURCE + 1]).is_err());
+        assert!(frame.libraries.is_empty());
+        assert!(super::frame(&json!({}), &vec![0; super::super::MAX_SOURCE + 1], &[]).is_err());
+    }
+
+    #[test]
+    fn frame_appends_library_bytes_and_counts_them_in_the_source_length() {
+        let source = b"print('immutable')\n";
+        let modules = library::expand(&["estus_ethtool".to_owned()]);
+        let framed = frame(&json!({}), source, &modules).unwrap_or_else(|_| panic!("rejected"));
+        let library_bytes: usize = modules.iter().map(|module| module.source.len()).sum();
+        let declared = u32::from_be_bytes(framed.header[12..16].try_into().unwrap()) as usize;
+        assert_eq!(declared, source.len() + library_bytes);
+        let names: Vec<_> = framed.libraries.iter().map(|module| module.name).collect();
+        assert_eq!(
+            names,
+            [
+                "estus_nlspec",
+                "estus_ynl",
+                "estus_ethtool_spec",
+                "estus_ethtool"
+            ]
+        );
+        let described = library::descriptors(&modules);
+        let described = described.as_array().unwrap();
+        for (module, entry) in modules.iter().zip(described) {
+            assert_eq!(entry["name"], module.name);
+            assert_eq!(entry["len"], module.source.len());
+            assert_eq!(
+                entry["sha256"],
+                super::super::digest(module.source.as_bytes())
+            );
+        }
+    }
+
+    #[test]
+    fn frame_refuses_too_many_or_oversized_library_modules() {
+        let source = b"print('x')\n";
+        let many = vec![&SMALL_MODULE; library::MAX_LIBRARY_MODULES + 1];
+        assert!(frame(&json!({}), source, &many).is_err());
+        assert!(frame(&json!({}), source, &many[..library::MAX_LIBRARY_MODULES]).is_ok());
+        // The frame applies the same predicate to the real module sizes.
+        assert!(library::fits(1, library::MAX_LIBRARY_BYTES));
+        assert!(!library::fits(1, library::MAX_LIBRARY_BYTES + 1));
+        assert!(!library::fits(library::MAX_LIBRARY_MODULES + 1, 0));
+    }
+
+    #[test]
+    fn target_requirements_union_library_imports_without_duplicates() {
+        let mut manifest = super::super::Manifest {
+            schema: 1,
+            protocol: 1,
+            adapter_version: 1,
+            change_policy: super::super::ChangePolicy::ReadOnly,
+            source_sha256: "0".repeat(64),
+            max_source_bytes: 4096,
+            libraries: vec!["estus_ethtool".into()],
+            argv: Vec::new(),
+            requirements: super::super::Requirements {
+                python_min: [3, 8],
+                interpreters: Vec::new(),
+                modules: vec!["socket".into()],
+                executables: Vec::new(),
+                paths: Vec::new(),
+                executable_candidates: Default::default(),
+            },
+            contract: json!({}),
+        };
+        let merged = manifest.target_requirements().modules;
+        assert_eq!(merged[0], "socket");
+        assert_eq!(merged.iter().filter(|name| *name == "socket").count(), 1);
+        for needed in ["struct", "fcntl", "array", "errno", "os"] {
+            assert!(merged.iter().any(|name| name == needed), "{needed}");
+        }
+        manifest.libraries.clear();
+        assert_eq!(manifest.target_requirements().modules, ["socket"]);
     }
 
     #[tokio::test]
@@ -1786,6 +1890,7 @@ mod tests {
             change_policy: super::super::ChangePolicy::ReadOnly,
             source_sha256: "0".repeat(64),
             max_source_bytes: 4096,
+            libraries: Vec::new(),
             argv: Vec::new(),
             requirements: super::super::Requirements {
                 python_min: [3, 8],

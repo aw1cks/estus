@@ -32,6 +32,12 @@ export PATH="$PWD/target/release:$PATH"
 python3 scripts/gen-catalog-reference.py
 ```
 
+The ethtool netlink library in `src/native_payload/libraries/` ships a spec generated from the vendored kernel YAML. After editing `scripts/gen-ethtool-spec.py` or the vendored YAML, regenerate it and include the result; CI runs the same command with `--check`:
+
+```sh
+uvx --with pyyaml python scripts/gen-ethtool-spec.py
+```
+
 ## License
 
 Estus is licensed under the [GNU Affero General Public License, version 3 or later](LICENSE) (`AGPL-3.0-or-later`). Contributions are accepted under the same license.

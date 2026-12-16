@@ -2,6 +2,7 @@
 //! are pinned by the shipped manifest's `source_sha256`; nothing else about the
 //! installation is treated as an integrity boundary.
 mod engine;
+pub(crate) mod library;
 use crate::{
     config::ConfigError,
     contracts::{module_schema, projection},
@@ -37,6 +38,11 @@ pub(crate) struct Manifest {
     pub change_policy: ChangePolicy,
     pub source_sha256: String,
     pub max_source_bytes: usize,
+    /// Shared Python modules shipped beside the collector, by name from the
+    /// closed table in [`library`]. Their standard-library imports are added
+    /// to `requirements.modules` automatically (see [`Manifest::target_requirements`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub libraries: Vec<String>,
     pub argv: Vec<Arg>,
     pub requirements: Requirements,
     pub contract: Value,
@@ -168,6 +174,17 @@ fn validate_manifest(m: &Manifest) -> Result<(), ConfigError> {
     {
         return Err(invalid());
     }
+    if m.libraries.len() > library::MAX_LIBRARY_MODULES
+        || m.libraries
+            .iter()
+            .any(|name| library::lookup(name).is_none())
+        || m.libraries
+            .iter()
+            .enumerate()
+            .any(|(index, name)| m.libraries[..index].contains(name))
+    {
+        return Err(invalid());
+    }
     if m.requirements.interpreters.len() > 8
         || m.requirements
             .interpreters
@@ -280,6 +297,20 @@ pub(crate) struct PayloadSource<'a> {
     pub(crate) projection: Option<Arc<projection::Plan>>,
 }
 
+impl Manifest {
+    /// What the target must provide: the declared requirements plus the
+    /// standard-library modules the named shared libraries import. Declared
+    /// modules keep their order and are never duplicated.
+    pub(crate) fn target_requirements(&self) -> Requirements {
+        let mut requirements = self.requirements.clone();
+        for module in library::required_modules(&self.libraries) {
+            if !requirements.modules.iter().any(|have| have == module) {
+                requirements.modules.push(module.to_owned());
+            }
+        }
+        requirements
+    }
+}
 impl PayloadPlan {
     /// Load a payload from a collector file. One rule for shipped and custom
     /// tools: `manifest.json` sits beside `collector.py`.
@@ -749,6 +780,28 @@ mod tests {
             .executable_candidates
             .insert("apt_get".into(), vec!["/usr/bin/apt-get".into()]);
         assert!(validate_manifest(&manifest).is_err());
+    }
+
+    #[test]
+    fn libraries_are_a_closed_table_without_repeats() {
+        let manifest = |libraries: Value| -> Manifest {
+            serde_json::from_value(json!({
+                "schema": 1, "protocol": 1, "adapter_version": 1,
+                "change_policy": "read_only",
+                "source_sha256": "0".repeat(64),
+                "max_source_bytes": 1024,
+                "libraries": libraries,
+                "argv": [],
+                "requirements": {"python_min": [3, 8], "modules": [], "executables": [], "paths": []},
+                "contract": {}
+            }))
+            .unwrap()
+        };
+        assert!(validate_manifest(&manifest(json!([]))).is_ok());
+        assert!(validate_manifest(&manifest(json!(["estus_ethtool"]))).is_ok());
+        assert!(validate_manifest(&manifest(json!(["estus_nonexistent"]))).is_err());
+        assert!(validate_manifest(&manifest(json!(["estus_runtime"]))).is_err());
+        assert!(validate_manifest(&manifest(json!(["estus_ethtool", "estus_ethtool"]))).is_err());
     }
 }
 
