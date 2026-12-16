@@ -62,7 +62,8 @@ capped at the 30 seconds in `limits`.
 | --- | --- |
 | `description` | What the agent sees. Required; up to 1024 bytes. |
 | `revision` | A short identifier, such as `"1"`. Required. |
-| `targets` | One to 32 [configured targets](policy.md#targets) the tool is offered on. |
+| `targets` | One to 32 [configured targets](policy.md#targets) the tool is offered on. In workstation mode, omit it to offer the tool on any allowed destination. |
+| `groups` | Workstation only, instead of `targets`: one to 32 [`[[groups]]`](policy.md#profiles-and-groups) names; the tool runs only on hosts one of them matches. |
 | `authority` | `automation` runs as your ordinary identity. `automation:<name>` uses a [named authority](configuration.md#automation-routes-automation) with its own SSH route and sudo. |
 | `effects` | What the tool does: `read`, `sensitive_read`, `probe`, `runtime_write`, `persistent_write`, `availability` or `unknown`. At least one, no repeats. |
 | `execution` | `kind = "ansible_module"` and the module's full name. Optional: `bundle` (an absolute path to a different bundle), `no_log` (withhold the module's output; the reply is marked `censored`), `check_mode` and `diff`. |

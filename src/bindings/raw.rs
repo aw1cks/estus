@@ -24,6 +24,9 @@ pub(crate) struct RawBinding {
     pub(super) description: String,
     pub(super) revision: String,
     pub(super) targets: Option<Vec<String>>,
+    /// Workstation tools without `targets`: the host must match one of these
+    /// `[[groups]]`.
+    pub(super) groups: Option<Vec<String>>,
     pub(super) authority: toml::Value,
     pub(super) effects: Vec<Effect>,
     pub(super) execution: RawExecution,

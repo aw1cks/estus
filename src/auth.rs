@@ -717,6 +717,17 @@ fn decide_binding(
             reason: format!("tool targets list does not include \"{host}\""),
         };
     }
+    if !binding.permits_groups(&effective.matched_groups) {
+        return ToolDecision {
+            allowed: false,
+            tier: Some(tier),
+            requires_preview: false,
+            reason: format!(
+                "host matches none of the tool's groups ({})",
+                binding.groups.join(", ")
+            ),
+        };
+    }
     if !config.target_permits_tool_name(host, &binding.name) {
         return ToolDecision {
             allowed: false,

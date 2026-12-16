@@ -66,6 +66,7 @@ impl CompiledBinding {
         let authority = AutomationAuthority::parse(&raw.authority)?;
         let dynamic_targets = raw.targets.is_none() && workstation;
         let targets = raw.targets.unwrap_or_default();
+        let groups = super::tool_groups(raw.groups, dynamic_targets)?;
         if raw.argument_types.is_some()
             || raw.description.is_empty()
             || raw.description.len() > 1024
@@ -162,6 +163,7 @@ impl CompiledBinding {
             revision: raw.revision,
             targets,
             dynamic_targets,
+            groups,
             input_schema: Arc::new(published),
             enabled,
             effects: raw.effects,

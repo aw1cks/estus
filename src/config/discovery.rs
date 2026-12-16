@@ -132,6 +132,7 @@ impl Serialize for PermittedOperations<'_> {
                             && binding.enabled()
                             && !binding.is_controller()
                             && binding.permits_host(self.target_name)
+                            && binding.permits_groups(&self.effective.matched_groups)
                             && self.effective.permits_binding_name(
                                 &binding.name,
                                 super::policy::risk_tier_for_binding(binding),
