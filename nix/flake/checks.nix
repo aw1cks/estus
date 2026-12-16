@@ -66,10 +66,13 @@
         # Keep the repository layout: the allowlist regression imports a shipped
         # collector from catalog/payloads relative to src/native_payload.
         mkdir -p src
-        cp -r ${commonArgs.src}/src/native_payload src/native_payload
+        cp -r --no-preserve=mode ${commonArgs.src}/src/native_payload src/native_payload
+        # commonArgs.src keeps only .py under src/ (and the empty directories), so take the replay corpus from the full tree.
+        cp -r --no-preserve=mode ${sourceRoot}/src/native_payload/testdata/. src/native_payload/testdata/
         cp -r ${commonArgs.src}/catalog catalog
         python3 -I -m unittest discover -s src/native_payload -p 'test_bootstrap.py' -v
         python3 -I -m unittest discover -s src/native_payload -p 'test_ethtool.py' -v
+        python3 -I -m unittest discover -s src/native_payload -p 'test_ethtool_replay.py' -v
         python3 -I -m unittest discover -s src/native_payload -p 'test_ethtool_kernel.py' -v
         python3 -I -m unittest discover -s src/native_payload -p 'test_collectors_*.py' -v
         touch "$out"
