@@ -17,7 +17,10 @@ use tracing_subscriber::{
     registry::LookupSpan,
 };
 
-use super::{id::Id, queue::Diagnostics};
+use super::{
+    id::Id,
+    queue::{Diagnostics, Extension},
+};
 
 pub(super) const TARGET: &str = "estus::audit";
 
@@ -72,23 +75,43 @@ impl Visit for FindCall {
     fn record_debug(&mut self, _: &Field, _: &dyn fmt::Debug) {}
 }
 
+/// Argument fields are recorded before `record` (the order the event is
+/// declared in), so they are held here until the record itself arrives.
 struct Enqueue<'a> {
     layer: &'a AuditLayer,
     call_id: Option<&'a str>,
+    arguments_sha256: Option<String>,
+    arguments: Option<String>,
+    truncated: bool,
 }
 
 impl Visit for Enqueue<'_> {
     fn record_str(&mut self, field: &Field, value: &str) {
-        if field.name() == "record" {
-            self.layer
-                .diagnostics
-                .enqueue(value, self.layer.process_id.as_str(), self.call_id);
+        match field.name() {
+            "arguments_sha256" => self.arguments_sha256 = Some(value.to_owned()),
+            "arguments" => self.arguments = Some(value.to_owned()),
+            "record" => {
+                let extension = self.arguments_sha256.as_deref().map(|sha256| Extension {
+                    sha256,
+                    arguments: self.arguments.as_deref(),
+                    truncated: self.truncated,
+                });
+                self.layer.diagnostics.enqueue(
+                    value,
+                    extension.as_ref(),
+                    self.layer.process_id.as_str(),
+                    self.call_id,
+                );
+            }
+            _ => {}
         }
     }
 
     fn record_bool(&mut self, field: &Field, value: bool) {
-        if field.name() == "lost" && value {
-            self.layer.diagnostics.lost_and_wake();
+        match field.name() {
+            "lost" if value => self.layer.diagnostics.lost_and_wake(),
+            "arguments_truncated" => self.truncated = value,
+            _ => {}
         }
     }
 
@@ -116,6 +139,9 @@ where
         event.record(&mut Enqueue {
             layer: self,
             call_id: call.as_ref().map(Id::as_str),
+            arguments_sha256: None,
+            arguments: None,
+            truncated: false,
         });
     }
 }
@@ -184,5 +210,40 @@ mod tests {
         });
         assert!(matches!(receiver.try_recv(), Ok(Message::Wake)));
         assert_eq!(diagnostics.delivery.dropped.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn argument_fields_ride_in_the_extension_and_never_in_the_line() {
+        use crate::{audit::arguments::Arguments, config::AuditArguments};
+        let (_diagnostics, receiver, subscriber) = harness();
+        let arguments = |mode| {
+            let serde_json::Value::Object(map) = serde_json::json!({"b": "id", "a": 1}) else {
+                panic!("object");
+            };
+            Arguments::capture(mode, &map).unwrap()
+        };
+        let call = Id::call();
+        tracing::subscriber::with_default(subscriber, || {
+            let span = tracing::info_span!(target: TARGET, "tool_call", call_id = call.as_str());
+            for mode in [AuditArguments::Digest, AuditArguments::Full] {
+                let captured = arguments(mode);
+                crate::audit::emit_in_span_with_arguments(
+                    &span,
+                    &serde_json::json!({"event": "start"}),
+                    Some(&captured),
+                );
+            }
+        });
+        let mut extensions = Vec::new();
+        while let Ok(Message::Record(record)) = receiver.try_recv() {
+            let plain: serde_json::Value = serde_json::from_slice(&record.line).unwrap();
+            assert!(plain.get("arguments").is_none() && plain.get("arguments_sha256").is_none());
+            assert_eq!(plain["call_id"], call.as_str());
+            extensions.push(String::from_utf8(record.extension.clone()).unwrap());
+        }
+        assert_eq!(extensions.len(), 2);
+        assert!(extensions[0].starts_with(r#","arguments_sha256":""#));
+        assert!(!extensions[0].contains("truncated"));
+        assert_eq!(extensions[1], r#","arguments":{"a":1,"b":"id"}"#);
     }
 }

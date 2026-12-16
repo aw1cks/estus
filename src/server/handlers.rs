@@ -718,7 +718,7 @@ impl ServerHandler for Estus {
         } else {
             "unknown"
         };
-        let call = Arc::new(Call::begin(&context.id, tool));
+        let call = Arc::new(Call::begin(&context.id, tool, request.arguments.as_ref()));
         let span = call.span().clone();
         context.extensions.insert(call);
         self.route_call(request, context).instrument(span).await

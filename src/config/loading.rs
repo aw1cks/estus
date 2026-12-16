@@ -1063,6 +1063,25 @@ fn validate_audit(
     {
         return Err(invalid("audit.file", "must be a bounded path"));
     }
+    audit.arguments = match audit.raw_arguments.as_deref() {
+        None | Some("none") => AuditArguments::None,
+        Some("digest") => AuditArguments::Digest,
+        Some("full") => AuditArguments::Full,
+        Some(_) => {
+            return Err(invalid(
+                "audit.arguments",
+                "must be \"none\", \"digest\" or \"full\"",
+            ));
+        }
+    };
+    // Argument data never reaches stderr, so without a durable sink the
+    // setting would silently record nothing.
+    if audit.arguments != AuditArguments::None && audit.file.is_none() && !audit.journald {
+        return Err(invalid(
+            "audit.arguments",
+            "requires audit.file or audit.journald",
+        ));
+    }
     Ok(audit)
 }
 
@@ -2571,6 +2590,7 @@ mod audit_settings_tests {
         let settings = || AuditSettings {
             file: None,
             journald: true,
+            ..AuditSettings::default()
         };
         let error = validate_audit(settings(), Path::new("/"), false).unwrap_err();
         assert_eq!(
@@ -2586,5 +2606,49 @@ mod audit_settings_tests {
             load_text("[audit]\njournald = true", &[]).is_ok(),
             cfg!(target_os = "linux")
         );
+    }
+
+    #[test]
+    fn arguments_default_to_none_and_accept_the_three_modes_with_a_sink() {
+        let default = load_text("", &[]).unwrap();
+        assert_eq!(default.audit().arguments(), AuditArguments::None);
+        for (value, expected) in [
+            ("none", AuditArguments::None),
+            ("digest", AuditArguments::Digest),
+            ("full", AuditArguments::Full),
+        ] {
+            let text =
+                format!("[audit]\nfile = '/var/log/estus/audit.jsonl'\narguments = '{value}'");
+            let config = load_text(&text, &[]).unwrap();
+            assert_eq!(config.audit().arguments(), expected, "{value}");
+        }
+        // `none` needs no sink.
+        assert!(load_text("[audit]\narguments = 'none'", &[]).is_ok());
+    }
+
+    #[test]
+    fn arguments_reject_unknown_values_and_a_missing_durable_sink_naming_the_field() {
+        for text in [
+            "[audit]\nfile = '/x'\narguments = 'everything'",
+            "[audit]\nfile = '/x'\narguments = 'FULL'",
+            "[audit]\nfile = '/x'\narguments = ''",
+        ] {
+            let error = load_text(text, &[]).err().unwrap().to_string();
+            assert_eq!(
+                error, "audit.arguments: must be \"none\", \"digest\" or \"full\"",
+                "{text}"
+            );
+        }
+        assert!(load_text("[audit]\nfile = '/x'\narguments = true", &[]).is_err());
+        for mode in ["digest", "full"] {
+            let error = load_text(&format!("[audit]\narguments = '{mode}'"), &[])
+                .err()
+                .unwrap();
+            assert_eq!(
+                error.to_string(),
+                "audit.arguments: requires audit.file or audit.journald",
+                "{mode}"
+            );
+        }
     }
 }

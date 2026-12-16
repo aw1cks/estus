@@ -3,7 +3,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use rmcp::model::RequestId;
 use serde::Serialize;
 
-use super::{Call, emit, emit_in_span};
+use super::{Call, emit, emit_in_span, emit_in_span_with_arguments};
 #[cfg(unix)]
 use crate::reply::ControllerReply;
 use crate::{
@@ -139,24 +139,32 @@ impl<'a> Metadata<'a> {
         error: Option<&ToolError>,
     ) {
         let controller = matches!(self.identity_role, IdentityRole::Controller);
-        emit_in_span(self.call.span(), &{
-            let mut record = self.record(
-                event,
-                duration_ms,
-                exit_code,
-                error.map(|error| ErrorCode::as_str(error.code())),
-                duration_ms.map(|_| error.is_some_and(|error| error.remote_state_unknown)),
-                None,
-            );
-            // A fixed reason code only: never ssh's own text, which names hosts.
-            // Controller records carry no target detail.
-            if !controller {
-                record.connect_reason = error
-                    .and_then(|error| error.connect_reason)
-                    .map(crate::reply::SshConnectReason::as_str);
-            }
-            record
-        });
+        // Only the records that say what was asked carry argument data.
+        let arguments = matches!(event, "start" | "reject")
+            .then(|| self.call.arguments())
+            .flatten();
+        emit_in_span_with_arguments(
+            self.call.span(),
+            &{
+                let mut record = self.record(
+                    event,
+                    duration_ms,
+                    exit_code,
+                    error.map(|error| ErrorCode::as_str(error.code())),
+                    duration_ms.map(|_| error.is_some_and(|error| error.remote_state_unknown)),
+                    None,
+                );
+                // A fixed reason code only: never ssh's own text, which names hosts.
+                // Controller records carry no target detail.
+                if !controller {
+                    record.connect_reason = error
+                        .and_then(|error| error.connect_reason)
+                        .map(crate::reply::SshConnectReason::as_str);
+                }
+                record
+            },
+            arguments,
+        );
     }
 
     fn record(
@@ -216,7 +224,7 @@ impl<'a> Metadata<'a> {
     }
 
     pub(crate) fn reject_controller(self, started: Instant, error: &ControllerError) {
-        emit_in_span(
+        emit_in_span_with_arguments(
             self.call.span(),
             &self.record(
                 "reject",
@@ -226,6 +234,7 @@ impl<'a> Metadata<'a> {
                 None,
                 None,
             ),
+            self.call.arguments(),
         );
     }
 
@@ -327,7 +336,7 @@ mod tests {
     #[test]
     fn controller_records_exclude_remote_and_private_identity_even_on_drop_path() {
         let id = RequestId::Number(7);
-        let call = Call::begin(&id, "observe_controller");
+        let call = Call::begin(&id, "observe_controller", None);
         let metadata = Metadata {
             call: &call,
             tool: "observe_controller",

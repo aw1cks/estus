@@ -15,7 +15,9 @@ if you need to keep them.
 | `master_start`, `master_finish`, `master_error` | ControlMaster lifecycle, with the local control socket path. |
 | `config_warning`, `error`, `diagnostic_loss` | Startup warnings and failures, and dropped records. |
 
-Records never contain command text, file contents or tool output.
+Records never contain file contents or tool output. By default they don't
+contain call arguments either (so no command text); set
+[`arguments`](#sinks) to record them in the file and journald sinks.
 
 ## IDs
 
@@ -39,11 +41,17 @@ journald = true
 | --- | --- | --- |
 | `file` | Unset | Appends each record as one line. Estus creates the file with mode `0600` and refuses symlinks; an existing regular file keeps its mode (and emits a `config_warning` if world-accessible). A relative path is resolved against the configuration file's directory. Estus does not call `fsync`. |
 | `journald` | `false` | Sends each record to `/run/systemd/journal/socket` with `SYSLOG_IDENTIFIER=estus`, the JSON line as `MESSAGE`, and the fields `ESTUS_CALL_ID`, `ESTUS_PROCESS_ID`, `ESTUS_EVENT`, `ESTUS_TOOL` and `ESTUS_HOST` where the record has them. Linux only; on other platforms it is a configuration error. |
+| `arguments` | `"none"` | What `start` and `reject` records in the file and journald sinks say about the call's arguments. `"digest"` adds `arguments_sha256`, a SHA-256 of the arguments as canonical JSON (keys sorted, compact). `"full"` adds `arguments` itself when the record still fits 4 KiB, and otherwise `arguments_sha256` with `arguments_truncated: true`. Stderr never carries argument data. Needs `file` or `journald`. |
 
 stderr stays on. These keys only add destinations, so a shared configuration
 file can set them. If Estus cannot open the file or reach the journald socket,
 it exits at startup with an `invalid_config` error naming `audit.file` or
 `audit.journald`.
+
+`arguments = "full"` stores whatever the agent passed, including file contents
+and secrets in commands, so protect the file like a shell history. A digest of
+a short command can be guessed by trying candidates; it proves what ran, it
+doesn't hide it.
 
 Writing never blocks a request. Records go through a queue of 64 records of at
 most 4 KiB each. If the queue is full, a record is too large, or a sink fails,

@@ -16,18 +16,20 @@ use std::{
     time::Duration,
 };
 
-use rmcp::model::{Extensions, RequestId};
+use rmcp::model::{Extensions, JsonObject, RequestId};
 use serde::Serialize;
 use tracing::{Level, Span};
 
 use crate::config::{AuditSettings, ConfigError};
 
+mod arguments;
 mod id;
 mod layer;
 mod queue;
 mod record;
 mod sink;
 
+use arguments::Arguments;
 use layer::TARGET;
 use queue::{Delivery, Diagnostics, MAX_RECORD_BYTES, MAX_RECORDS, Message};
 use sink::Sink;
@@ -83,6 +85,7 @@ pub(crate) fn start() -> io::Result<Writer> {
 pub(crate) fn configure(settings: &AuditSettings) -> Result<(), ConfigError> {
     let mut added = Vec::new();
     let mut world_accessible_file = false;
+    arguments::set_mode(settings.arguments());
     if let Some(path) = settings.file() {
         let (sink, world_accessible) =
             Sink::file(path).map_err(|reason| ConfigError::new("audit.file", reason))?;
@@ -148,10 +151,17 @@ pub(crate) struct Call {
     id: Id,
     request_id: RequestId,
     span: Span,
+    arguments: Option<Arguments>,
 }
 
 impl Call {
-    pub(crate) fn begin(request_id: &RequestId, tool: &str) -> Self {
+    /// `arguments` are the request's tool arguments; they are digested (and in
+    /// `full` mode kept) here, once, only if `[audit] arguments` asks for it.
+    pub(crate) fn begin(
+        request_id: &RequestId,
+        tool: &str,
+        arguments: Option<&JsonObject>,
+    ) -> Self {
         let id = Id::call();
         let span = tracing::info_span!(
             target: TARGET,
@@ -161,10 +171,12 @@ impl Call {
             request_id = %request_id,
             host = tracing::field::Empty,
         );
+        let mode = arguments::mode();
         Self {
             id,
             request_id: request_id.clone(),
             span,
+            arguments: arguments.and_then(|arguments| Arguments::capture(mode, arguments)),
         }
     }
 
@@ -188,19 +200,33 @@ impl Call {
     pub(crate) fn span(&self) -> &Span {
         &self.span
     }
+
+    fn arguments(&self) -> Option<&Arguments> {
+        self.arguments.as_ref()
+    }
 }
 
 /// Best-effort JSON diagnostics; never wait for stderr or queue capacity.
 /// Inside a call's task they join that call by the ambient span.
 pub(crate) fn emit(record: &impl Serialize) {
-    dispatch(None, record);
+    dispatch(None, record, None);
 }
 
 fn emit_in_span(span: &Span, record: &impl Serialize) {
-    dispatch(Some(span), record);
+    dispatch(Some(span), record, None);
 }
 
-fn dispatch(parent: Option<&Span>, record: &impl Serialize) {
+/// A record of a tool call that carries the call's argument data to the
+/// durable sinks (never to stderr) when `arguments` is present.
+fn emit_in_span_with_arguments(
+    span: &Span,
+    record: &impl Serialize,
+    arguments: Option<&Arguments>,
+) {
+    dispatch(Some(span), record, arguments);
+}
+
+fn dispatch(parent: Option<&Span>, record: &impl Serialize, arguments: Option<&Arguments>) {
     let Some(json) = serialize(record) else {
         // The layer counts it and wakes the writer so the loss is reported.
         match parent {
@@ -209,9 +235,21 @@ fn dispatch(parent: Option<&Span>, record: &impl Serialize) {
         }
         return;
     };
+    // The layer reads the argument fields before `record`: keep this order.
+    let sha256 = arguments.map(Arguments::sha256);
+    let full = arguments.and_then(Arguments::full);
+    let truncated = arguments.and_then(Arguments::truncated);
     match parent {
         Some(span) => {
-            tracing::event!(target: TARGET, parent: span, Level::INFO, record = json.as_str());
+            tracing::event!(
+                target: TARGET,
+                parent: span,
+                Level::INFO,
+                arguments_sha256 = sha256,
+                arguments = full,
+                arguments_truncated = truncated,
+                record = json.as_str()
+            );
         }
         None => tracing::event!(target: TARGET, Level::INFO, record = json.as_str()),
     }
