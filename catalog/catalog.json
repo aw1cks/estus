@@ -1424,7 +1424,12 @@
             "limit": {
               "type": "integer",
               "minimum": 1,
-              "maximum": 16
+              "maximum": 256
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4095
             }
           },
           "required": [
@@ -1452,7 +1457,8 @@
           "interface": "interface",
           "family": "family",
           "scope": "scope",
-          "limit": "limit"
+          "limit": "limit",
+          "offset": "offset"
         }
       }
     },
@@ -1824,8 +1830,8 @@
         "input_schema": {
           "type": "object",
           "properties": {
-            "offset": { "type": "integer", "minimum": 0, "maximum": 65536 },
-            "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
+            "offset": { "type": "integer", "minimum": 0, "maximum": 262144 },
+            "limit": { "type": "integer", "minimum": 1, "maximum": 256 },
             "name": { "type": "string", "minLength": 1, "maxLength": 64 }
           },
           "required": [],
@@ -2218,7 +2224,7 @@
           "additionalProperties": false
         },
         "input_map": { "view": "view", "unit_type": "unit_type", "state": "state", "unit_pattern": "unit_pattern", "offset": "offset" },
-        "description": "List loaded or installed systemd units matching unit_pattern, one bounded page per call; pass next_offset as offset until it is absent. \"*\" keeps the first 256 matches (truncated stays true); narrower patterns fail closed if more than 256 units match."
+        "description": "List loaded or installed systemd units matching unit_pattern, one page of up to 16 KiB per call; pass next_offset as offset until it is absent. \"*\" keeps the first 256 matches (truncated stays true); narrower patterns fail closed if more than 256 units match."
       }
     },
     "observe_time_sync": {

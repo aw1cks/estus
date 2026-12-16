@@ -4,11 +4,12 @@ import sys
 
 import estus_runtime
 
-MAX_INTEGER = 9007199254740991
-PROJECTION_BOUND = 16384
-MAX_ITEMS = 1024
-MAX_OFFSET = 65536
-MAX_LIMIT = 100
+PAGE_BOUND = 16384
+MAX_NODES = 2048
+MAX_PACKAGES = 262144
+MAX_OFFSET = MAX_PACKAGES
+DEFAULT_LIMIT = 256
+MAX_LIMIT = 256
 BACKENDS = [
     ('apt', ('/usr/bin/dpkg-query', '/bin/dpkg-query'), ['-W', '-f', '${Package}\\t${Version}\\t${Architecture}\\t${binary:Package}\\n']),
     ('rpm', ('/usr/bin/rpm', '/bin/rpm'), ['-qa', '--qf', '%{NAME}\\t%{VERSION}-%{RELEASE}\\t%{ARCH}\\t%{SOURCERPM}\\n']),
@@ -45,7 +46,7 @@ def parse_packages(backend, raw):
             'architecture': bounded_text(architecture or 'unknown', maximum=64),
             'source': backend,
         })
-        if len(packages) > 262144:
+        if len(packages) > MAX_PACKAGES:
             raise ValueError('package inventory exceeds bound')
     return packages
 
@@ -60,6 +61,40 @@ def apk_columns(line):
     return [name, version or 'unknown', 'unknown', 'apk']
 
 
+def page_packages(backend, packages, offset, limit, budget=PAGE_BOUND, max_nodes=MAX_NODES):
+    """Fill one page from offset within limit items and the byte and item budget.
+
+    next_offset is present exactly while later packages remain (truncated is
+    true then). The page is sized with a worst-case next_offset in place, so the
+    finished page never exceeds the budget; a package that cannot fit an empty
+    page fails instead of returning a page that would never advance.
+    """
+    total = len(packages)
+    page = {'backend': backend, 'packages': [], 'offset': offset, 'total': total,
+            'truncated': True, 'next_offset': MAX_OFFSET}
+    def size(value):
+        return len(json.dumps(value, separators=(',', ':'), allow_nan=False).encode('utf-8'))
+    # Projection items: the root object plus its six values, the packages array included.
+    used, count = size(page), 7
+    for entry in packages[offset:offset + limit]:
+        # Each package adds its bytes plus the separating comma after the first;
+        # the object and its four strings are five projection items.
+        grown = used + size(entry) + (1 if page['packages'] else 0)
+        if grown > budget or count + 5 > max_nodes:
+            if not page['packages']:
+                raise ValueError('package entry exceeds projection bound')
+            break
+        page['packages'].append(entry)
+        used, count = grown, count + 5
+    end = offset + len(page['packages'])
+    if end < total:
+        page['next_offset'] = end
+    else:
+        del page['next_offset']
+    page['truncated'] = end < total
+    return page
+
+
 def select_backend():
     for backend, candidates, arguments in BACKENDS:
         for executable in candidates:
@@ -71,7 +106,7 @@ def select_backend():
 def main():
     request = estus_runtime.request()[0]
     offset = request.get('offset', 0)
-    limit = request.get('limit', 50)
+    limit = request.get('limit', DEFAULT_LIMIT)
     name_filter = request.get('name')
     if not isinstance(offset, int) or isinstance(offset, bool) or not 0 <= offset <= MAX_OFFSET:
         raise ValueError('invalid offset')
@@ -90,22 +125,7 @@ def main():
     if name_filter is not None:
         packages = [entry for entry in packages if name_filter in entry['name']]
     packages.sort(key=lambda entry: (entry['name'], entry['version'], entry['architecture']))
-    total = len(packages)
-    page = packages[offset:offset + limit]
-
-    result = {
-        'backend': backend,
-        'packages': page,
-        'offset': offset,
-        'total': total,
-        'truncated': offset + len(page) < total,
-    }
-    encoded = json.dumps(result, separators=(',', ':'), allow_nan=False)
-    if result['offset'] > MAX_INTEGER or result['total'] > MAX_INTEGER:
-        raise ValueError('integer outside projection bound')
-    if len(encoded.encode('utf-8')) > PROJECTION_BOUND:
-        raise ValueError('projection output bound exceeded')
-    print(encoded)
+    estus_runtime.emit(page_packages(backend, packages, offset, limit), maximum=PAGE_BOUND)
 
 
 if __name__ == '__main__':
