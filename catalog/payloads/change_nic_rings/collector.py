@@ -36,6 +36,7 @@ def main():
     maximum=number(selected('-g',['RX'],'Pre-set maximums:')['RX'])
     if p['rx']>maximum: raise ValueError('RX ring exceeds driver maximum')
     before=observe()
+    estus_runtime.mutation_started()
     run(['-G',dev,'rx',str(p['rx'])])
     after=observe()
     expected={'rx':p['rx']}

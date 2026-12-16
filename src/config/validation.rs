@@ -287,6 +287,12 @@ pub(super) fn validate_limits(limits: &Limits) -> Result<(), ConfigError> {
             return Err(invalid(field, "must not exceed limits.max_timeout_secs"));
         }
     }
+    if limits.max_timeout_secs > MAX_TIMEOUT_SECS_CEILING {
+        return Err(invalid(
+            "limits.max_timeout_secs",
+            "must not exceed 86400 (one day)",
+        ));
+    }
     Ok(())
 }
 
@@ -456,6 +462,24 @@ mod tests {
         automation_text, binding_definition, load_text, named_authority_text,
     };
     use super::*;
+
+    #[test]
+    fn max_timeout_secs_is_bounded_by_the_remote_runtime_ceiling() {
+        let at_ceiling = format!("[limits]\nmax_timeout_secs={MAX_TIMEOUT_SECS_CEILING}");
+        let config = load_text(&at_ceiling, &[]).unwrap();
+        assert_eq!(config.limits.max_timeout_secs, MAX_TIMEOUT_SECS_CEILING);
+        let above = format!(
+            "[limits]\nmax_timeout_secs={}",
+            MAX_TIMEOUT_SECS_CEILING + 1
+        );
+        let error = load_text(&above, &[]).err().unwrap();
+        assert_eq!(error.field, "limits.max_timeout_secs");
+        let env = (MAX_TIMEOUT_SECS_CEILING + 1).to_string();
+        let error = load_text("", &[("ESTUS_MAX_TIMEOUT_SECS", env.as_str())])
+            .err()
+            .unwrap();
+        assert_eq!(error.field, "limits.max_timeout_secs");
+    }
 
     #[test]
     fn named_authorities_require_complete_private_capabilities_and_bounded_count() {

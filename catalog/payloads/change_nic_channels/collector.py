@@ -38,6 +38,7 @@ def main():
     maximum=number(selected('-l',['RX'],'Pre-set maximums:')['RX'])
     if p['rx']>maximum: raise ValueError('RX channels exceed driver maximum')
     before=observe()
+    estus_runtime.mutation_started()
     run(['-L',dev,'rx',str(p['rx']),'tx',str(before['tx'])])
     after=observe()
     expected={'rx':p['rx'],'tx':before['tx']}

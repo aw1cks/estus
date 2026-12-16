@@ -122,7 +122,7 @@ A session accepts up to 64 in-flight requests, including pending replies. An ext
 
 ## Handle an uncertain result
 
-If a write returns `error.remote_state_unknown: true`, or the session closes without its reply, check the actual host state before issuing another change. A later `target_quarantined` means that call was blocked by the gate, not that it introduced new uncertainty. See [quarantine and reconciliation](../concepts.md#when-a-change-goes-wrong-uncertainty-and-quarantine) before you clear it. A closed SSH channel does not prove that the work stopped.
+If a write returns `error.remote_state_unknown: true`, or the session closes without its reply, check the actual host state before issuing another change. Catalog change tools set it when they fail after they began changing the host (for example a readback mismatch), and `changed` is then `null`; a failure before that point, such as a rejected argument or a failed precondition, leaves it `false`. A later `target_quarantined` means that call was blocked by the gate, not that it introduced new uncertainty. See [quarantine and reconciliation](../concepts.md#when-a-change-goes-wrong-uncertainty-and-quarantine) before you clear it. A closed SSH channel does not prove that the work stopped.
 
 ## Use prompts and resources
 

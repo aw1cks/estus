@@ -34,6 +34,7 @@ def main():
     signal = request['signal']
     if signal not in ('HUP', 'USR1', 'USR2', 'TERM'):
         raise ValueError('unapproved signal')
+    estus_runtime.mutation_started()
     run(['kill', '--kill-whom=main', '--signal=' + signal, '--', unit])
     result['signal'] = signal
     result.update(unit=unit, properties=show(unit, ['Id', 'LoadState', 'ActiveState', 'SubState', 'UnitFileState', 'MainPID', 'Result']))

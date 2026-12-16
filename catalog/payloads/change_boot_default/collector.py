@@ -85,6 +85,7 @@ def main():
     v,e = selected_entry()
     ident = v['entry_id']
     before = efi('LoaderEntryDefault')
+    estus_runtime.mutation_started()
     mutation = run([os.environ['ESTUS_EXEC_BOOTCTL'],'set-default','--',ident])
     after = efi('LoaderEntryDefault')
     verified = after == ident

@@ -30,6 +30,7 @@ def main():
         if unit not in request['allowed_units'] or not re.fullmatch(r'[A-Za-z0-9_@.:-]{1,128}', unit):
             raise ValueError('unit is outside operator allowlist')
     result = {'scope': scope}
+    estus_runtime.mutation_started()
     run(['daemon-reload'])
     result.update(operation='manager_reload', operation_completed=True, health='not_checked')
     estus_runtime.receipt(result)

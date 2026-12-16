@@ -27,6 +27,7 @@ def main():
         return int(text)
     before=current()
 
+    estus_runtime.mutation_started()
     run([os.environ['ESTUS_EXEC_SYSCTL'],'--write',key+'='+str(value)],4096)
 
     after=current()

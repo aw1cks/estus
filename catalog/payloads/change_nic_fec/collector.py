@@ -69,6 +69,7 @@ def main():
     expected = {'configured': [mode], 'active': mode}
     changed = before != expected
     if changed:
+        estus_runtime.mutation_started()
         run(['--set-fec', dev, 'encoding', mode])
         after = observe()
         if after != expected:

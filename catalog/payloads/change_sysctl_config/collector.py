@@ -37,6 +37,7 @@ def main():
         st=os.lstat(path)
         if not stat.S_ISREG(st.st_mode) or st.st_nlink!=1: raise ValueError('unsafe existing config')
     except FileNotFoundError: pass
+    estus_runtime.mutation_started()
     fd,temporary=tempfile.mkstemp(prefix='.estus-catalog-',dir=directory)
     try:
         with os.fdopen(fd,'w') as f:

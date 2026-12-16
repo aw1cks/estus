@@ -140,6 +140,12 @@ result carries `remote_state_unknown = true` and Estus **quarantines writes on
 that host**. Further changes fail with `target_quarantined`. Reads, inspections
 and previews keep working so you (or the agent) can look at the real state.
 
+The same applies when a change tool fails after it began changing the host, for
+example when its readback does not match: the result carries
+`remote_state_unknown = true` and `changed = null`, and the host is quarantined.
+A change tool that fails during its checks, before it started changing anything,
+is a known failure and does not quarantine the host.
+
 A change is never retried or replayed, and a closed channel is never taken as
 proof of rollback. Once you've checked the host yourself, clear the gate with
 `change_target_quarantine_clear` and `acknowledge_remote_state_reconciled = true`.

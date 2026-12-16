@@ -52,6 +52,7 @@ def main():
     if operation not in OPERATIONS or not estus_runtime.allowed(operation, request.get('allowed_operations')):
         raise ValueError('operation is outside operator policy')
 
+    estus_runtime.mutation_started()
     systemctl(scope, [VERBS.get(operation, operation), '--', unit])
     result = {
         'scope': scope,

@@ -24,6 +24,7 @@ def main():
 
     dev=interface()
     if not estus_runtime.allowed(dev, policy['interfaces']): raise ValueError('mutation interface outside policy')
+    estus_runtime.mutation_started()
     run([os.environ['ESTUS_EXEC_IP'],'link','set','dev',dev,'up'])
     flags=ip(['link','show','dev',dev])[0]['flags']
     if ('UP' in flags)!=True: raise ValueError('link readback mismatch')

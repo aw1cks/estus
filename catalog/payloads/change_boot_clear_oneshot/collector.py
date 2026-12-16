@@ -43,6 +43,7 @@ def main():
     require_loader()
     ident = ''
     before = efi('LoaderEntryOneShot')
+    estus_runtime.mutation_started()
     mutation = run([os.environ['ESTUS_EXEC_BOOTCTL'],'set-oneshot',ident])
     after = efi('LoaderEntryOneShot')
     verified = after is None if ident == '' else after == ident

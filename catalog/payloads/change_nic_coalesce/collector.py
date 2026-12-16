@@ -36,6 +36,7 @@ def main():
     with open('/sys/class/net/'+dev+'/flags') as f: flags=int(f.read(32).strip(),16)
     if flags&1: raise ValueError('reviewed Virtio TX NAPI coalescing requires interface down')
     before=observe()
+    estus_runtime.mutation_started()
     run(['-C',dev,'tx-frames',str(p['tx_frames'])])
     after=observe()
     expected={'tx_frames':p['tx_frames']}

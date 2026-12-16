@@ -87,6 +87,7 @@ def main():
     if name in before and parameters:
         raise ValueError('cannot apply load parameters to already loaded module')
     argv = [os.environ['ESTUS_EXEC_MODPROBE'], '--verbose', name] + [k + '=' + str(v) for k,v in sorted(parameters.items())]
+    estus_runtime.mutation_started()
     mutation = run(argv)
     after = {v['name'] for v in modules()}
     verified = (name in after) == True

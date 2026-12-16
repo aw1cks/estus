@@ -216,7 +216,7 @@ tools.
 | --- | ---: | --- |
 | `connect_timeout_secs` | `10` | SSH connection setup, in seconds |
 | `operation_timeout_secs` | `60` | Default operation deadline, in seconds |
-| `max_timeout_secs` | `600` | Maximum requested operation timeout, in seconds |
+| `max_timeout_secs` | `600` | Maximum requested operation timeout, in seconds; at most `86400`. Catalog tools and exec tools honour it alike |
 | `max_output_bytes` | `1048576` | Captured command output per stream, in bytes, before response framing |
 | `max_file_bytes` | `1048576` | File transfer, command stdin and output-handle read requests, in bytes |
 

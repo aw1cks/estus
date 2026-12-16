@@ -52,6 +52,7 @@ def main():
         path = '/sys/module/' + name + '/parameters/value'
         result['previous_value'] = observation['value']
         try:
+            estus_runtime.mutation_started()
             with open(path,'w',encoding='ascii') as f:
                 result['mutation_attempted'] = True
                 f.write(str(value) + '\n')
