@@ -86,6 +86,51 @@ def _make_runtime(request_values):
             raise BoundExceeded('projection bound exceeded')
         print(raw)
 
+    def receipt(value, maximum=4096):
+        # A change collector's last step: the change already happened, so an
+        # oversized receipt is shortened, never turned into a failure. The
+        # longest string is cut (marked) or the longest list halved until the
+        # receipt fits; `receipt_truncated` records that this happened.
+        marker = '...[truncated]'
+
+        def size(item):
+            return len(json.dumps(item, separators=(',', ':'), allow_nan=False).encode('utf-8'))
+
+        def largest(container):
+            best = None
+            items = container.items() if isinstance(container, dict) else enumerate(container)
+            for key, item in items:
+                if isinstance(item, str) and len(item) > 2 * len(marker):
+                    candidate = (size(item), container, key)
+                elif isinstance(item, list) and len(item) > 1:
+                    candidate = (size(item), container, key)
+                elif isinstance(item, (dict, list)):
+                    candidate = largest(item)
+                else:
+                    candidate = None
+                if candidate is not None and (best is None or candidate[0] > best[0]):
+                    best = candidate
+            return best
+
+        # Room for the flag is reserved only once shrinking is needed at all.
+        flag = ',"receipt_truncated":true'
+        limit = maximum - (len(flag) if isinstance(value, dict) else 0)
+        truncated = False
+        while isinstance(value, (dict, list)) and size(value) > (limit if truncated else maximum):
+            target = largest(value)
+            if target is None:
+                break
+            _, container, key = target
+            item = container[key]
+            if isinstance(item, str):
+                container[key] = item[:len(item) // 2] + marker
+            else:
+                container[key] = item[:len(item) // 2]
+            truncated = True
+        if truncated and isinstance(value, dict):
+            value['receipt_truncated'] = True
+        print(json.dumps(value, separators=(',', ':'), allow_nan=False))
+
     def run_bounded(argv, timeout=15, max_bytes=262144, accepted=(0,), env=None):
         # One bounded-subprocess implementation: session leader, deadline killpg,
         # both streams bounded, strict UTF-8 stdout, classified failures.
@@ -173,6 +218,7 @@ def _make_runtime(request_values):
     mod.allowed = allowed
     mod.boot_id = boot_id
     mod.emit = emit
+    mod.receipt = receipt
     mod.CommandFailed = CommandFailed
     mod.run_bounded = run_bounded
     mod.run_or_exit = run_or_exit

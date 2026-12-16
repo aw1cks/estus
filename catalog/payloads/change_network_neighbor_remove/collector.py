@@ -25,30 +25,12 @@ def main():
         value=str(ipaddress.ip_address(p['destination']))
         if not estus_runtime.allowed(value, policy['destinations']): raise ValueError('destination outside operator policy')
         return value
-    def emit(value):
-        def measure(v,depth=0):
-            if depth>8: raise ValueError('result depth exceeded')
-            if isinstance(v,str) and len(v)>512: raise ValueError('result string exceeded')
-            if isinstance(v,int) and not isinstance(v,bool) and not 0<=v<=9007199254740991: raise ValueError('result integer exceeded')
-            if isinstance(v,dict):
-                if len(v)>32: raise ValueError('result object exceeded')
-                return 1+sum(measure(x,depth+1) for x in v.values())
-            if isinstance(v,list):
-                if len(v)>128: raise ValueError('result entries exceeded')
-                return 1+sum(measure(x,depth+1) for x in v)
-            return 1
-        while True:
-            nodes=measure(value)
-            raw=json.dumps(value,separators=(',',':'),allow_nan=False,ensure_ascii=True)
-            if nodes<=256 and len(raw.encode('ascii'))<=4096: break
-            raise ValueError('result exceeds projection budget')
-        print(raw)
 
     dev=interface(); dest=destination()
     if (not estus_runtime.allowed(dev, policy['interfaces'])) or (not estus_runtime.allowed(dest, policy['neighbors'])): raise ValueError('neighbor mutation outside policy')
     run([os.environ['ESTUS_EXEC_IP'],'neighbor','del',dest,'dev',dev])
     if any(r.get('dst')==dest for r in ip(['neighbor','show','dev',dev])): raise ValueError('neighbor readback mismatch')
-    emit({'interface':dev,'operation':'network_neighbor_remove','verified':True,'persistence':'runtime_only'})
+    estus_runtime.receipt({'interface':dev,'operation':'network_neighbor_remove','verified':True,'persistence':'runtime_only'})
 
 
 if __name__ == "__main__":

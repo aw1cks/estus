@@ -3,7 +3,7 @@
   "protocol": 1,
   "adapter_version": 1,
   "change_policy": "kernel_modules",
-  "source_sha256": "5384feaedeca67dd3160a9dae5cea8f73cdb76b02c673e19337fadaca2726161",
+  "source_sha256": "283193319c1ec021d14d19973e4dcee59e78134c3bd37b5ba5b34ed9516f8ca7",
   "max_source_bytes": 1048576,
   "argv": [
     {

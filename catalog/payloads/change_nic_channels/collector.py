@@ -42,7 +42,7 @@ def main():
     after=observe()
     expected={'rx':p['rx'],'tx':before['tx']}
     if after!=expected: raise ValueError('NIC mutation readback mismatch; partial effects possible, no automatic recovery')
-    estus_runtime.emit({'interface':dev,'before':before,'after':after,'changed':before!=after,'verified':True,'persistence':'runtime_only'})
+    estus_runtime.receipt({'interface':dev,'before':before,'after':after,'changed':before!=after,'verified':True,'persistence':'runtime_only'})
 
 
 if __name__ == "__main__":

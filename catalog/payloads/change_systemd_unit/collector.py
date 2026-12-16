@@ -1,4 +1,3 @@
-import json
 import os
 import re
 
@@ -8,7 +7,6 @@ OPERATIONS = ['start', 'stop', 'restart', 'try_restart', 'reload', 'reset_failed
 VERBS = {'try_restart': 'try-restart', 'reset_failed': 'reset-failed'}
 PROPERTIES = ['Id', 'LoadState', 'ActiveState', 'SubState', 'UnitFileState', 'MainPID', 'Result']
 UNIT_PATTERN = re.compile(r'[A-Za-z0-9_@.:-]{1,128}')
-PROJECTION_BOUND = 4096
 
 
 def unit_allowed(unit, allowed):
@@ -63,10 +61,7 @@ def main():
         'unit': unit,
         'properties': show(scope, unit),
     }
-    encoded = json.dumps(result, separators=(',', ':'), allow_nan=False)
-    if len(encoded.encode('utf-8')) > PROJECTION_BOUND:
-        raise ValueError('projection output bound exceeded')
-    print(encoded)
+    estus_runtime.receipt(result)
 
 
 if __name__ == '__main__':

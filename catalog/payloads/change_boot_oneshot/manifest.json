@@ -3,7 +3,7 @@
   "protocol": 1,
   "adapter_version": 1,
   "change_policy": "boot_selection",
-  "source_sha256": "12c1c5a56b3db9536cfa361667c979f6ede97a3634a6be573f2a6ef41daaf3b4",
+  "source_sha256": "24b08bbb65ccb73945ad0a7374c8f7ae2b0e3fc1bc4385c89177cc20354c07ad",
   "max_source_bytes": 1048576,
   "argv": [
     {

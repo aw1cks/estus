@@ -33,7 +33,6 @@ def parse_fec(text):
 
 
 def main():
-    import json
     import os
     import re
 
@@ -85,10 +84,7 @@ def main():
         'verified': True,
         'persistence': 'runtime_only',
     }
-    raw = json.dumps(result, separators=(',', ':'), allow_nan=False)
-    if len(raw.encode('utf8')) > 4096:
-        raise ValueError('projection bound exceeded')
-    print(raw)
+    estus_runtime.receipt(result)
 
 
 if __name__ == '__main__':

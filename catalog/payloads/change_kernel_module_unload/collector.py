@@ -1,6 +1,6 @@
 import estus_runtime
 def main():
-    import datetime, json, os, platform, re
+    import datetime, os, platform, re
     if platform.system() != 'Linux':
         raise ValueError('requires Linux')
     a = estus_runtime.request()[0]
@@ -89,10 +89,7 @@ def main():
         'taint_before':taint_before,'taint_after':taint(),'hooks_may_have_executed':True,'quiescence_proven':False})
 
     result['observed_at'] = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='microseconds').replace('+00:00','Z')
-    encoded = json.dumps(result,separators=(',',':'),allow_nan=False)
-    if len(encoded.encode('utf-8')) > 4096:
-        raise ValueError('result exceeds bound')
-    print(encoded)
+    estus_runtime.receipt(result)
 
 
 if __name__ == "__main__":
