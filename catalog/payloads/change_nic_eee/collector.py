@@ -1,83 +1,111 @@
-import json
 import os
 import re
+import sys
+import json
 import estus_runtime
 
 
-# ethtool 7.1 netlink/eee.c: status is configuration/negotiation, tx-lpi
-# exists only when LPI is enabled; an absent hidden timer is never zero.
-def parse_eee(text, interface='model0'):
+class Unsupported(Exception):
+    """The driver or device answered that it has no EEE capability."""
+
+
+def eee_output(result):
+    # ethtool 6.2 has no --json --show-eee, so the text form is the only portable one.
+    # Unsupported drivers exit 1 with `netlink error: Operation not supported`.
+    if result['timed_out']:
+        raise TimeoutError('subprocess deadline exceeded')
+    if result['returncode'] != 0:
+        if 'not supported' in result['stderr'].lower():
+            raise Unsupported('EEE not supported by driver')
+        raise estus_runtime.CommandFailed(
+            'subprocess failed with exit ' + str(result['returncode']) + ': ' + result['stderr'].strip()[:1024])
+    return result['stdout']
+
+
+def usb_bus(bus):
+    # BMC gadgets (cdc_ether, rndis_host) expose /sys/class/net/<if>/device on subsystem usb.
+    return bus == 'usb'
+
+
+# `ethtool --show-eee` text: status is configuration/negotiation; `Tx LPI: disabled` means no
+# timer is reported (never zero); link mode lists wrap onto indented lines; `Not reported`
+# is an empty list (i40e reports no supported modes at all).
+def parse_eee(text, interface):
     if not isinstance(text, str) or len(text) > 65536 or len(text.encode('utf8')) > 65536:
         raise ValueError('EEE output exceeded bound')
-
-    def pairs(items):
-        result = {}
-        for key, value in items:
-            if key in result:
-                raise ValueError('duplicate EEE JSON key')
-            result[key] = value
-        return result
-
-    def invalid_constant(value):
-        raise ValueError('nonfinite EEE JSON value')
-
-    try:
-        data = json.loads(text, object_pairs_hook=pairs, parse_constant=invalid_constant)
-    except (ValueError, RecursionError) as error:
-        raise ValueError('malformed EEE JSON') from error
-    if not isinstance(data, list) or len(data) != 1 or not isinstance(data[0], dict):
-        raise ValueError('single EEE interface required')
-    row = data[0]
-    required = {'ifname', 'status', 'supported-eee-link-modes',
-                'advertised-eee-link-modes', 'link-partner-advertised-eee-link-modes'}
-    if not required <= set(row) or set(row) - required - {'tx-lpi'}:
-        raise ValueError('EEE fields unavailable or unknown')
-    if interface != 'model0' or row['ifname'] != interface:
+    lines = [line for line in text.splitlines() if line.strip()]
+    if not lines or lines[0].strip() != 'EEE settings for ' + interface + ':':
         raise ValueError('EEE interface mismatch')
-    status = row['status']
-    if not isinstance(status, str) or status not in ('disabled', 'inactive', 'active'):
-        raise ValueError('EEE capability unavailable or status unknown')
-    result = {'enabled': status != 'disabled', 'active': status == 'active',
-              'tx_lpi_enabled': 'tx-lpi' in row}
-    if 'tx-lpi' in row:
-        timer = row['tx-lpi']
-        if type(timer) is not int or not 0 <= timer <= 4294967295:
-            raise ValueError('EEE timer invalid')
-        result['tx_lpi_timer_us'] = timer
-    for source, field in (
-        ('supported-eee-link-modes', 'supported_modes'),
-        ('advertised-eee-link-modes', 'advertised_modes'),
-        ('link-partner-advertised-eee-link-modes', 'peer_modes'),
-    ):
-        modes = row[source]
-        if not isinstance(modes, list) or len(modes) > 16:
+    labels = {
+        'EEE status': 'status',
+        'Tx LPI': 'tx_lpi',
+        'Supported EEE link modes': 'supported_modes',
+        'Advertised EEE link modes': 'advertised_modes',
+        'Link partner advertised EEE link modes': 'peer_modes',
+    }
+    raw = {}
+    current = None
+    for line in lines[1:]:
+        label, sep, value = line.strip().partition(':')
+        if sep and label in labels:
+            current = labels[label]
+            if current in raw:
+                raise ValueError('duplicate EEE field')
+            raw[current] = [value.strip()]
+        elif current is not None and current.endswith('modes') and not sep:
+            raw[current].append(line.strip())
+        else:
+            raise ValueError('unknown EEE line')
+    if set(raw) != set(labels.values()):
+        raise ValueError('EEE fields unavailable')
+    status = raw['status'][0]
+    if status == 'not supported':
+        raise Unsupported('EEE not supported by driver')
+    states = {'disabled': (False, False), 'enabled - inactive': (True, False), 'enabled - active': (True, True)}
+    if len(raw['status']) != 1 or status not in states:
+        raise ValueError('EEE status unknown')
+    enabled, active = states[status]
+    result = {'enabled': enabled, 'active': active}
+    lpi = raw['tx_lpi']
+    match = re.fullmatch(r'([0-9]{1,10}) \(us\)', lpi[0]) if len(lpi) == 1 else None
+    if len(lpi) == 1 and lpi[0] == 'disabled':
+        result['tx_lpi_enabled'] = False
+    elif match and int(match.group(1)) <= 4294967295:
+        result['tx_lpi_enabled'] = True
+        result['tx_lpi_timer_us'] = int(match.group(1))
+    else:
+        raise ValueError('EEE timer invalid')
+    for field in ('supported_modes', 'advertised_modes', 'peer_modes'):
+        tokens = ' '.join(raw[field]).split()
+        modes = [] if tokens == ['Not', 'reported'] else tokens
+        if len(modes) > 16:
             raise ValueError('EEE mode array invalid')
-        if any(not isinstance(mode, str) or not re.fullmatch(r'[A-Za-z0-9_/.+-]{1,64}', mode) for mode in modes):
+        if any(not re.fullmatch(r'[A-Za-z0-9_/.+-]{1,64}', mode) for mode in modes):
             raise ValueError('EEE mode invalid')
         if len(set(modes)) != len(modes):
             raise ValueError('duplicate EEE mode')
         result[field] = modes
-    if not result['supported_modes']:
-        raise ValueError('EEE capability unavailable')
     if not set(result['advertised_modes']) <= set(result['supported_modes']):
         raise ValueError('EEE advertised modes outside supported modes')
     return result
 
 
 def run(args):
-    return estus_runtime.run_bounded(
-        [os.environ['ESTUS_EXEC_ETHTOOL']] + args, timeout=6, max_bytes=65536)['stdout']
+    return eee_output(estus_runtime.run_bounded(
+        [os.environ['ESTUS_EXEC_ETHTOOL']] + args, timeout=6, max_bytes=65536, accepted=None))
 
 
 def identity(p, policy):
     dev = p['interface']
-    if dev != 'model0' or policy['interface'] != dev or policy['mac'] != '52:54:00:12:34:5a' or policy['driver'] != 'estus_nic_model':
-        raise ValueError('interface outside synthetic model operator policy')
+    if not isinstance(dev, str) or dev != policy['interface'] or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,14}', dev):
+        raise ValueError('interface outside operator policy')
     base = '/sys/class/net/' + dev
     with open(base + '/address') as stream:
         address = stream.read(65)
     if len(address) > 64 or address.strip() != policy['mac']:
         raise ValueError('interface identity mismatch')
+    if usb_bus(os.path.basename(os.path.realpath(base + '/device/subsystem'))):
+        raise ValueError('USB gadget interface is not a physical NIC')
     link = base + '/device/driver'
     try:
         os.stat(link)
@@ -86,7 +114,12 @@ def identity(p, policy):
     driver = os.path.basename(os.path.realpath(link))
     if driver != policy['driver']:
         raise ValueError('driver outside reviewed policy')
-    return dev, driver
+    return dev, driver, 'software_model' if driver == 'estus_nic_model' else 'hardware'
+
+
+def unsupported_exit():
+    print(json.dumps({'estus_error': {'code': 'unsupported_platform'}}))
+    sys.exit(1)
 
 
 def main():
@@ -99,28 +132,36 @@ def main():
     enabled, timer = p['enabled'], p['tx_lpi_timer_us']
     if type(enabled) is not bool or type(timer) is not int or not 0 <= timer <= 1000000:
         raise ValueError('EEE configuration outside reviewed bounds')
-    dev, driver = identity(p, policy)
+    dev, driver, scope = identity(p, policy)
 
     def observe():
-        return parse_eee(run(['--json', '--show-eee', dev]), dev)
+        return parse_eee(run(['--show-eee', dev]), dev)
 
     def matches(state):
-        return (state['enabled'] == enabled and state['tx_lpi_enabled'] is True
+        # Disabled EEE reports no Tx LPI timer and no advertised modes: neither is required.
+        if not enabled:
+            return state['enabled'] is False
+        return (state['enabled'] is True and state['tx_lpi_enabled'] is True
                 and state.get('tx_lpi_timer_us') == timer)
 
-    before = observe()
+    try:
+        before = observe()
+    except Unsupported:
+        unsupported_exit()
     changed = not matches(before)
     if changed:
         # One attempt only: failures may have partial effects. Never replay or roll back.
         estus_runtime.mutation_started()
-        run(['--set-eee', dev, 'eee', 'on' if enabled else 'off',
-             'tx-lpi', 'on', 'tx-timer', str(timer)])
+        if enabled:
+            run(['--set-eee', dev, 'eee', 'on', 'tx-lpi', 'on', 'tx-timer', str(timer)])
+        else:
+            run(['--set-eee', dev, 'eee', 'off'])
         after = observe()
         if not matches(after):
             raise ValueError('EEE mutation readback mismatch; partial effects possible, no automatic recovery')
     else:
         after = before
-    estus_runtime.receipt({'interface': dev, 'driver': driver, 'scope': 'software_model',
+    estus_runtime.receipt({'interface': dev, 'driver': driver, 'scope': scope,
           'before': before, 'after': after, 'changed': changed,
           'verified': True, 'persistence': 'runtime_only'})
 

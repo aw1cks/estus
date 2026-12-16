@@ -123,3 +123,92 @@ fn fec_parser_refuses_missing_unknown_duplicate_and_ambiguous_state() -> Result<
     }
     Ok(())
 }
+
+#[test]
+fn fec_parser_accepts_every_real_capture_shape() -> Result<()> {
+    // host-01 ens2f0np0 (mlx5_core), host-02 enp33s0f2 (ice, link down, multi-value),
+    // host-03 eno1 (i40e, link down), host-02 enp65s0 (exanic), host-04 ens10f0np0 (bnxt_en).
+    for tool in ["observe_nic_fec", "change_nic_fec"] {
+        for (text, configured, active) in [
+            (
+                "FEC parameters for ens2f0np0:\nSupported/Configured FEC encodings: Auto\nActive FEC encoding: RS\n",
+                json!(["auto"]),
+                "rs",
+            ),
+            (
+                "FEC parameters for enp33s0f2:\nSupported/Configured FEC encodings: Auto RS BaseR\nActive FEC encoding: Off\n",
+                json!(["auto", "rs", "baser"]),
+                "off",
+            ),
+            (
+                "FEC parameters for eno1:\nSupported/Configured FEC encodings: Off\nActive FEC encoding: BaseR\n",
+                json!(["off"]),
+                "baser",
+            ),
+            (
+                "FEC parameters for enp65s0:\nSupported/Configured FEC encodings: None\nActive FEC encoding: None\n",
+                json!(["none"]),
+                "none",
+            ),
+            (
+                "FEC parameters for ens10f0np0:\nSupported/Configured FEC encodings: None\nActive FEC encoding: Off\n",
+                json!(["none"]),
+                "off",
+            ),
+            (
+                "FEC parameters for ens2f1np1:\nSupported/Configured FEC encodings: RS\nActive FEC encoding: None\n",
+                json!(["rs"]),
+                "none",
+            ),
+        ] {
+            assert_eq!(
+                payload::call(tool, "parse_fec", json!([text]))?,
+                json!({"ok":{"configured":configured,"active":active}}),
+                "{tool}: {text:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn fec_unsupported_drivers_are_a_capability_answer_not_a_failure() -> Result<()> {
+    // host-05 tg3, host-06 igb, host-08 in-tree sfc: rc=1, `netlink error: Operation not supported`.
+    for tool in ["observe_nic_fec", "change_nic_fec"] {
+        let unsupported = json!({"returncode":1,"timed_out":false,"stdout":"","stderr":"netlink error: Operation not supported\n"});
+        assert_eq!(
+            payload::call(tool, "fec_output", json!([unsupported]))?,
+            json!({"error":"Unsupported"}),
+            "{tool}"
+        );
+        let failed = json!({"returncode":1,"timed_out":false,"stdout":"","stderr":"netlink error: No such device\n"});
+        assert_eq!(
+            payload::call(tool, "fec_output", json!([failed]))?,
+            json!({"error":"CommandFailed"}),
+            "{tool}"
+        );
+        let timed_out = json!({"returncode":-9,"timed_out":true,"stdout":"","stderr":""});
+        assert_eq!(
+            payload::call(tool, "fec_output", json!([timed_out]))?,
+            json!({"error":"TimeoutError"}),
+            "{tool}"
+        );
+        let ok = json!({"returncode":0,"timed_out":false,"stdout":"FEC parameters for x:\n","stderr":""});
+        assert_eq!(
+            payload::call(tool, "fec_output", json!([ok]))?,
+            json!({"ok":"FEC parameters for x:\n"}),
+            "{tool}"
+        );
+        assert_eq!(
+            payload::call(tool, "usb_bus", json!(["usb"]))?,
+            json!({"ok":true}),
+            "{tool}"
+        );
+        assert_eq!(
+            payload::call(tool, "usb_bus", json!(["pci"]))?,
+            json!({"ok":false}),
+            "{tool}"
+        );
+    }
+    Ok(())
+}

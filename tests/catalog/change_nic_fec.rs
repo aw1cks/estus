@@ -128,3 +128,22 @@ fn fec_set_parser_refuses_incomplete_or_ambiguous_observations() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn fec_default_route_carriers_are_found_in_ipv4_and_ipv6_tables() -> Result<()> {
+    let ipv4 = "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\nbond0\t00000000\t0100000A\t0003\t0\t0\t300\t00000000\t0\t0\t0\nens2f1np1\t0000FEA9\t00000000\t0001\t0\t0\t1002\t0000FFFF\t0\t0\t0\n";
+    let ipv6 = "00000000000000000000000000000000 00 00000000000000000000000000000000 00 fe800000000000000000000000000001 00000400 00000001 00000000 00000003 ens21f0np0\nfe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000000000000000000000000000 00000100 00000001 00000000 00000001 ens2f1np1\n";
+    assert_eq!(
+        payload::call(
+            "change_nic_fec",
+            "default_route_devices",
+            json!([ipv4, ipv6])
+        )?,
+        json!({"ok":["bond0", "ens21f0np0"]})
+    );
+    assert_eq!(
+        payload::call("change_nic_fec", "default_route_devices", json!(["", ""]))?,
+        json!({"ok":[]})
+    );
+    Ok(())
+}

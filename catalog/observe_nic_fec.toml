@@ -1,6 +1,6 @@
 [tools.observe_nic_fec]
 description = "Read the driver-reported FEC configuration and active encoding. Lab-only; no physical proof."
-revision = "1_native1"
+revision = "2_native1"
 authority = "automation"
 effects = ["read"]
 execution = { kind = "native_payload", source = "/etc/estus/payloads/observe_nic_fec/collector.py", no_log = false }
