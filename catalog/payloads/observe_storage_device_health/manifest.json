@@ -3,7 +3,7 @@
   "protocol": 1,
   "adapter_version": 1,
   "change_policy": "read_only",
-  "source_sha256": "f1c28e179a45e21cd29f179ff92aeda8843807423f09a8a74f107c2f3f6bba18",
+  "source_sha256": "d786cc037c5427e887f9b3f8b6ac390c24302cf26d5110fe6f1c605b646d7f1a",
   "max_source_bytes": 1048576,
   "argv": [
     {
@@ -19,11 +19,11 @@
     ],
     "modules": [
       "datetime",
-      "json",
       "os",
+      "re",
       "selectors",
+      "signal",
       "subprocess",
-      "sys",
       "time"
     ],
     "executables": [],
@@ -42,14 +42,11 @@
       "properties": {
         "target_python": {
           "type": "string",
-          "description": "Operator-fixed Python interpreter; target requires installed nvme-cli."
+          "description": "Operator-fixed Python interpreter. The target needs nvme-cli and root."
         },
         "device": {
           "type": "string",
-          "enum": [
-            "/dev/nvme0"
-          ],
-          "description": "Fixed QEMU controller with reviewed ESTUS-LAB-NVME serial; no physical-media guarantee."
+          "description": "NVMe controller node such as /dev/nvme0; never a namespace or partition."
         }
       },
       "required": [

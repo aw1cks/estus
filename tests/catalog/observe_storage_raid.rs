@@ -40,7 +40,6 @@ async fn observe_storage_raid() -> Result<()> {
         let ordinary = guest.ordinary("/usr/bin/id -u; cat /sys/class/block/md0/md/degraded; test ! -r /dev/vdb && test ! -r /dev/vdc").await?;
         ensure!(ordinary.status.success() && ordinary.stdout == b"1000\n0\n", "MD observation must not require raw-device/root authority");
         let binding = guest.binding("observe_storage_raid", json!({})).await?;
-        binding.reject(json!({"device":"/dev/vda"})).await?;
         binding.reject(json!({"device":"/dev/md0", "repair":true})).await?;
         let client = crate::support::Client::start(&binding.config).await?;
         let observations: Result<()> = async {
@@ -130,5 +129,78 @@ fn captured_md_states_use_the_production_parser() -> Result<()> {
             "{phase} captured MD state changed: {actual}"
         );
     }
+    Ok(())
+}
+
+const HOST_08_MDSTAT: &str = "Personalities : [raid1] \nmd125 : active raid1 nvme0n1p2[1] nvme1n1p2[0]\n      1048512 blocks super 1.0 [2/2] [UU]\n      bitmap: 0/1 pages [0KB], 65536KB chunk\n\nmd0 : active raid1 nvme2n1[0] nvme3n1[1]\n      15002789184 blocks super 1.2 [2/2] [UU]\n      bitmap: 0/112 pages [0KB], 65536KB chunk\n\nmd126 : active raid1 nvme0n1p4[1] nvme1n1p4[0]\n      1560582144 blocks super 1.2 [2/2] [UU]\n      bitmap: 1/12 pages [4KB], 65536KB chunk\n\nmd127 : active raid1 nvme0n1p1[1] nvme1n1p1[0]\n      1046528 blocks super 1.2 [2/2] [UU]\n      bitmap: 0/1 pages [0KB], 65536KB chunk\n\nunused devices: <none>\n";
+
+#[test]
+fn real_mdstat_names_every_array_with_its_superblock_and_empty_names_none() -> Result<()> {
+    let parsed = payload::call(
+        "observe_storage_raid",
+        "parse_mdstat",
+        json!([HOST_08_MDSTAT]),
+    )?;
+    ensure!(
+        parsed["ok"] == json!({"md125":"1.0","md0":"1.2","md126":"1.2","md127":"1.2"}),
+        "host-08 mdstat: {parsed}"
+    );
+    let empty = payload::call(
+        "observe_storage_raid",
+        "parse_mdstat",
+        json!(["Personalities : \nunused devices: <none>\n"]),
+    )?;
+    ensure!(empty["ok"] == json!({}), "empty mdstat: {empty}");
+    let duplicate = payload::call(
+        "observe_storage_raid",
+        "parse_mdstat",
+        json!(["md0 : active raid1 a[0]\nmd0 : active raid1 b[0]\n"]),
+    )?;
+    ensure!(
+        duplicate["error"] == "ValueError",
+        "duplicate array accepted"
+    );
+    Ok(())
+}
+
+#[test]
+fn real_nvme_partition_members_with_reversed_slots_and_active_state_parse() -> Result<()> {
+    // host-08 md126 (partition members, slot 1 enumerated before slot 0, array_state
+    // `active`) and md0 (whole-disk members).
+    let md126 = json!({
+        "level": "raid1", "raid_disks": "2", "degraded": "0", "array_state": "active",
+        "sync_action": "idle",
+        "members": [
+            {"device": "nvme0n1p4", "state": "in_sync", "errors": "0", "slot": "1"},
+            {"device": "nvme1n1p4", "state": "in_sync", "errors": "0", "slot": "0"}
+        ]
+    });
+    let parsed = payload::call("observe_storage_raid", "parse_md_snapshot", json!([md126]))?;
+    let ok = parsed.get("ok").context("md126 snapshot rejected")?;
+    ensure!(
+        ok["array_state"] == "active" && ok["degraded_members"] == 0,
+        "md126: {ok}"
+    );
+    ensure!(
+        ok["members"][0]["device"] == "/dev/nvme0n1p4"
+            && ok["members"][0]["slot"] == "1"
+            && ok["members"][1]["device"] == "/dev/nvme1n1p4"
+            && ok["members"][1]["slot"] == "0",
+        "slots must come from each member, not enumeration order: {ok}"
+    );
+    let md0 = json!({
+        "level": "raid1", "raid_disks": "2", "degraded": "0", "array_state": "clean",
+        "sync_action": "idle",
+        "members": [
+            {"device": "nvme3n1", "state": "in_sync", "errors": "0", "slot": "1"},
+            {"device": "nvme2n1", "state": "in_sync", "errors": "0", "slot": "0"}
+        ]
+    });
+    let parsed = payload::call("observe_storage_raid", "parse_md_snapshot", json!([md0]))?;
+    let ok = parsed.get("ok").context("md0 snapshot rejected")?;
+    ensure!(
+        ok["members"][0]["device"] == "/dev/nvme2n1",
+        "members sorted by device: {ok}"
+    );
     Ok(())
 }

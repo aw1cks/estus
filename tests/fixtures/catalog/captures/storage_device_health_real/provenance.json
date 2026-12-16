@@ -1,0 +1,5 @@
+{
+  "source": "bare-metal evidence report, host-08, nvme-cli 2.4, nvme smart-log --raw-binary as root",
+  "redaction": "binary SMART pages carry no serial; captures unmodified",
+  "cross_check": "counters, temperatures and sensors equal 03-nvme0 / 11-nvme2 smart-log --output-format=json"
+}
