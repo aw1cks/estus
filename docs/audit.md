@@ -48,6 +48,9 @@ it exits at startup with an `invalid_config` error naming `audit.file` or
 Writing never blocks a request. Records go through a queue of 64 records of at
 most 4 KiB each. If the queue is full, a record is too large, or a sink fails,
 Estus drops the record and later writes `{"event":"diagnostic_loss","dropped_records":N}`.
+Stderr has its own queue of 64 records: if the client stops reading stderr,
+stderr drops records and reports the count once it drains, while the file and
+journald sinks keep receiving every record.
 Records are best effort, not a guaranteed log.
 
 ## Matching target activity
