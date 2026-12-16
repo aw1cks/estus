@@ -71,12 +71,18 @@ impl Estus {
             risk_tier,
             crate::config::RiskTier::Change | crate::config::RiskTier::Exec
         ) && self.state.config.requires_preview(&request.host);
+        let lowering = match binding.preview() {
+            Some(crate::bindings::PreviewPairing::Payload(lowering)) => Some(lowering),
+            _ => None,
+        };
         let preview_meta = if is_preview || requires_preview {
-            match super::preview::PreviewSpec::for_payload(
-                &binding.name,
-                is_preview,
-                &prepared.merged_args,
-            ) {
+            match lowering.and_then(|lowering| {
+                super::preview::PreviewSpec::for_payload(
+                    lowering,
+                    is_preview,
+                    &prepared.merged_args,
+                )
+            }) {
                 Some(spec) => Some(spec),
                 None if requires_preview => {
                     return reject(ToolError::new(

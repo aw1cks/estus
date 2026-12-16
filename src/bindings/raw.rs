@@ -37,6 +37,15 @@ pub(crate) struct RawBinding {
     pub(super) constraints: Option<SiteConstraints>,
     pub(super) result: RawResult,
     pub(super) limits: Option<RawLimits>,
+    pub(super) preview: Option<RawPreview>,
+}
+/// How a tool takes part in `require_preview` gating, declared in its
+/// definition. `lowering` names a built-in lowering of a native payload
+/// binding's arguments into the shared change intent.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RawPreview {
+    pub(super) lowering: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]

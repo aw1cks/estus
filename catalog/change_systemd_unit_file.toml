@@ -3,6 +3,7 @@ description = "Enable, disable, mask or unmask one allowed unit's unit file with
 revision = "1_native1"
 authority = "automation:catalog"
 effects = ["persistent_write", "read"]
+preview = { lowering = "systemd" }
 execution = { kind = "native_payload", source = "/etc/estus/payloads/change_systemd_unit_file/collector.py", no_log = false }
 fixed_args = { "target_python" = "/usr/bin/python3", "manager_scope" = "system", "allowed_operations" = ["enable", "disable", "mask", "unmask"] }
 input_map = { "unit" = "unit", "operation" = "operation" }

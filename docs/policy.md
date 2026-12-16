@@ -297,8 +297,8 @@ plus your policy.
 A table **with** `execution` is a complete custom definition, not an overlay.
 It sets `description`, `revision`, `authority`, `effects`, `execution` and
 `result`, plus `targets` for a configured remote tool. It can also set
-`input_schema`, `fixed_args`, `input_map`, `argument_types`, `constraints` and
-`limits` where the executor supports them. Supported execution kinds are
+`input_schema`, `fixed_args`, `input_map`, `argument_types`, `constraints`,
+`preview` and `limits` where the executor supports them. Supported execution kinds are
 `native_argv`, `native_payload`, `ansible_module` and `controller_script`.
 In workstation mode a `native_argv` definition may omit `targets`: its `host`
 then accepts any safe SSH destination the destination policy allows, subject to
@@ -624,6 +624,19 @@ Estus refuses them with `preview_required` when the gate is on, including
 `exec_sudo`. This does not block reads, previews or the local
 `change_target_quarantine_clear` control tool. Catalog changes without a
 qualified pairing for the requested operation are also refused.
+
+A `native_payload` tool declares its pairing in its definition with
+`preview = { lowering = "<name>" }`. The lowering turns the tool's arguments
+into the change intent that a preview and the change it authorizes both digest.
+Built-in lowerings are `kernel_module`, `sysctl` (a preview tool with a `mode`
+input of `config` or `runtime`), `sysctl_config`, `sysctl_runtime` and
+`systemd`. Estus rejects `preview` on other execution kinds, an unknown
+lowering, a tool whose tier is observe or inspect, and `sysctl` on a tool that
+is not a `preview_*` tool. An `ansible_module` tool on `ansible.builtin.apt`,
+`dnf`, `dnf5` or `package` is paired by its module and needs no declaration.
+A config copied from an older catalog release lacks the key on its payload
+tools, so those changes are refused under `require_preview` until you re-copy
+the definition or add it.
 
 For a paired change, run the corresponding preview on the same target with
 the same change intent under the same authority role. The change rechecks

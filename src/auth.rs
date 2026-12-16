@@ -790,7 +790,7 @@ fn decide_binding(
     let preview_required =
         matches!(tier, RiskTier::Change | RiskTier::Exec) && config.requires_preview(host);
     if preview_required {
-        if is_preview_paired_binding(&binding.name) {
+        if binding.preview().is_some() {
             return ToolDecision {
                 allowed: true,
                 tier: Some(tier),
@@ -817,10 +817,6 @@ fn decide_binding(
         requires_preview: false,
         reason: "authorized".to_owned(),
     }
-}
-
-fn is_preview_paired_binding(name: &str) -> bool {
-    crate::server::preview::PREVIEW_PAIRED_CHANGES.contains(&name)
 }
 
 fn is_known_tool(config: &Config, tool_name: &str) -> bool {

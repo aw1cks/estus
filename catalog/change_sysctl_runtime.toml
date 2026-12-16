@@ -3,6 +3,7 @@ description = "Set one approved integer sysctl key in the live kernel and read i
 revision = "1_native1"
 authority = "automation:catalog"
 effects = ["runtime_write", "read"]
+preview = { lowering = "sysctl_runtime" }
 execution = { kind = "native_payload", source = "/etc/estus/payloads/change_sysctl_runtime/collector.py", no_log = false }
 fixed_args = { "target_python" = "/usr/bin/python3" }
 

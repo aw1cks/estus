@@ -3,6 +3,7 @@ description = "Load one approved installed module with typed parameters and repo
 revision = "1_native1"
 authority = "automation:catalog"
 effects = ["read", "runtime_write", "availability"]
+preview = { lowering = "kernel_module" }
 execution = { kind = "native_payload", source = "/etc/estus/payloads/change_kernel_module_load/collector.py", no_log = false }
 fixed_args = { target_python = "/usr/bin/python3" }
 

@@ -82,6 +82,15 @@ impl CompiledBinding {
         {
             return Err(invalid("Invalid native payload definition"));
         }
+        let lowering = raw
+            .preview
+            .map(|preview| {
+                let name = preview
+                    .lowering
+                    .ok_or_else(|| invalid("Preview declaration requires a lowering"))?;
+                Lowering::parse(&name).ok_or_else(|| invalid("Unknown preview lowering"))
+            })
+            .transpose()?;
         let RawResult::CapabilityProjection {
             fields,
             schema,
@@ -157,7 +166,7 @@ impl CompiledBinding {
         if !schema_fits(&published) || !schema_fits(&overlay) {
             return Err(invalid("Payload metadata exceeds bounds"));
         }
-        Ok(Self {
+        let binding = Self {
             name,
             description: raw.description,
             revision: raw.revision,
@@ -178,7 +187,23 @@ impl CompiledBinding {
             argv: Vec::new(),
             timeout_secs,
             max_output_bytes,
-        })
+            preview: lowering.map(PreviewPairing::Payload),
+        };
+        if let Some(lowering) = lowering {
+            use crate::config::RiskTier;
+            let tier = crate::config::risk_tier_for_binding(&binding);
+            // `sysctl` reads a `mode` input that only a preview tool carries.
+            let fits = match lowering {
+                Lowering::Sysctl => tier == RiskTier::Preview,
+                _ => matches!(tier, RiskTier::Preview | RiskTier::Change | RiskTier::Exec),
+            };
+            if !fits {
+                return Err(invalid(
+                    "Preview lowering does not fit the tool's risk tier",
+                ));
+            }
+        }
+        Ok(binding)
     }
 
     pub(super) fn activate_bundled_payload(

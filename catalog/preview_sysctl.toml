@@ -3,6 +3,7 @@ description = "Preview a sysctl parameter change without modifying runtime or pe
 revision = "2_native1"
 authority = "automation:catalog"
 effects = ["read"]
+preview = { lowering = "sysctl" }
 execution = { kind = "native_payload", source = "/etc/estus/payloads/preview_sysctl/collector.py", no_log = false }
 fixed_args = { target_python = "/usr/bin/python3" }
 input_map = { key = "key", value = "value", mode = "mode" }

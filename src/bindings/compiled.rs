@@ -457,6 +457,40 @@ pub(crate) enum Effect {
     Availability,
     Unknown,
 }
+
+/// A built-in lowering of a native payload binding's arguments into the shared
+/// change intent that a preview and the change it authorizes both digest
+/// (`server::preview`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Lowering {
+    KernelModule,
+    Sysctl,
+    SysctlConfig,
+    SysctlRuntime,
+    Systemd,
+}
+
+impl Lowering {
+    fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "kernel_module" => Self::KernelModule,
+            "sysctl" => Self::Sysctl,
+            "sysctl_config" => Self::SysctlConfig,
+            "sysctl_runtime" => Self::SysctlRuntime,
+            "systemd" => Self::Systemd,
+            _ => return None,
+        })
+    }
+}
+
+/// How a binding takes part in `require_preview` gating, derived from its
+/// definition: an Ansible package module pairs through the package lowering,
+/// a native payload through the lowering its definition declares.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum PreviewPairing {
+    Package,
+    Payload(Lowering),
+}
 #[derive(Debug)]
 enum Domain {
     String { minimum: u64, maximum: u64 },
@@ -668,6 +702,7 @@ pub(crate) struct CompiledBinding {
     argv: Vec<Slot>,
     timeout_secs: Option<u64>,
     max_output_bytes: Option<u64>,
+    preview: Option<PreviewPairing>,
 }
 pub(crate) struct BindingRequest {
     pub(crate) host: String,
@@ -932,6 +967,13 @@ impl CompiledBinding {
         if diff && (!check_mode || no_log) {
             return Err(invalid("diff requires preview check_mode without no_log"));
         }
+        if raw.preview.is_some() {
+            return Err(invalid(
+                "Preview declarations require native_payload execution",
+            ));
+        }
+        let preview =
+            crate::server::preview::is_qualified_module(&module).then_some(PreviewPairing::Package);
         let authority = AutomationAuthority::parse(&raw.authority)?;
         let dynamic_targets = raw.targets.is_none() && workstation;
         let targets = raw.targets.unwrap_or_default();
@@ -1065,6 +1107,7 @@ impl CompiledBinding {
             argv: Vec::new(),
             timeout_secs,
             max_output_bytes: None,
+            preview,
         })
     }
 
@@ -1098,6 +1141,11 @@ impl CompiledBinding {
         {
             return Err(invalid(
                 "Module overlay fields require ansible_module execution",
+            ));
+        }
+        if raw.preview.is_some() {
+            return Err(invalid(
+                "Preview declarations require native_payload execution",
             ));
         }
         if raw.description.is_empty() || raw.description.len() > 1024 || !identifier(&raw.revision)
@@ -1464,6 +1512,7 @@ impl CompiledBinding {
             argv,
             timeout_secs,
             max_output_bytes,
+            preview: None,
         };
         if !controller {
             let arguments = binding
@@ -1555,6 +1604,10 @@ impl CompiledBinding {
             Execution::Payload(state) => Some(state.authority()),
             _ => None,
         }
+    }
+
+    pub(crate) fn preview(&self) -> Option<PreviewPairing> {
+        self.preview
     }
 
     pub(crate) fn automation_activated(&self) -> bool {
