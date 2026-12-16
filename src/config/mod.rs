@@ -260,7 +260,7 @@ pub(crate) struct ConfigError {
     #[serde(rename = "schema_path")]
     field: &'static str,
     #[serde(rename = "message")]
-    reason: &'static str,
+    reason: std::borrow::Cow<'static, str>,
     code: &'static str,
     phase: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -277,10 +277,19 @@ impl ConfigError {
     pub(crate) fn new(field: &'static str, reason: &'static str) -> Self {
         Self {
             field,
-            reason,
+            reason: reason.into(),
             code: "invalid_config",
             phase: "config_validation",
             location: None,
+        }
+    }
+
+    /// An error whose reason carries values the caller has already confirmed are
+    /// safe to render, such as catalog tool names.
+    pub(crate) fn with_reason(field: &'static str, reason: String) -> Self {
+        Self {
+            reason: reason.into(),
+            ..Self::new(field, "")
         }
     }
 

@@ -263,8 +263,10 @@ the collector's own list to `["*"]` in `fixed_args`, as above. Workstation mode
 already publishes `observe_systemd_unit`, `observe_network`,
 `observe_network_routes` and `inspect_sockets` this way, with all units,
 interfaces and ports allowed, so you need an overlay for them only to narrow
-the list. `observe_sysctl` and `observe_filesystem_usage` are not published by
-default: their key enum and path map are the policy, so they need an overlay.
+the list. It also publishes `observe_filesystem_usage` for the paths `root`
+(`/`), `var`, `tmp`, `home` and `run`; overlay it to name your own paths.
+`observe_sysctl` is not published by default: its key enum is the policy, so it
+needs an overlay.
 
 `change_systemd_unit` runs only on `dev-k8s` hosts:
 catalog tools whose authority is `automation:catalog` elevate with

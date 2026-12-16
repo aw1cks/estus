@@ -1073,6 +1073,41 @@
       "executor": {
         "kind": "native_payload",
         "path": "payloads/observe_filesystem_usage"
+      },
+      "workstation": {
+        "fixed_args": {
+          "target_python": "/usr/bin/python3",
+          "configured_paths": {
+            "root": "/",
+            "var": "/var",
+            "tmp": "/tmp",
+            "home": "/home",
+            "run": "/run"
+          }
+        },
+        "input_schema": {
+          "type": "object",
+          "required": [
+            "path_id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "path_id": {
+              "type": "string",
+              "maxLength": 32,
+              "enum": [
+                "root",
+                "var",
+                "tmp",
+                "home",
+                "run"
+              ]
+            }
+          }
+        },
+        "input_map": {
+          "path_id": "path_id"
+        }
       }
     },
     "observe_hardware_memory": {

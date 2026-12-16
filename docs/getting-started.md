@@ -124,8 +124,8 @@ Each step is a small config change. Run `auth explain` after each one.
 
 | You want | Change | Read |
 | --- | --- | --- |
-| More read-only tools | Add presets (`network-observe`, `sre-core`, ...) or names to `[selection]` | [Catalog](catalog.md) |
-| Logs and processes | Add the `sensitive-observe` preset. These are `inspect` tools: set your client to ask first | [Connecting a client](clients.md) |
+| More read-only tools | Add names or presets to `[selection]`. `linux-health` needs nothing more. Presets such as `sre-core` and `network-observe` hold tools marked policy required: in headless mode, Estus refuses to load until each has a `[tools.<name>]` overlay. The error lists them | [Catalog](catalog.md#supply-site-policy) |
+| Logs and processes | Add `inspect_processes`, `inspect_journal` and `inspect_journal_record` to `selection.allow`. (The `sensitive-observe` preset also holds `inspect_sockets`, which needs an overlay.) These are `inspect` tools: set your client to ask first | [Connecting a client](clients.md) |
 | Several hosts with different rules | Add `[[groups]]` and profiles such as `prod` | [Policy](policy.md) |
 | Let the agent change things | Enable specific `change_*` tools, set `require_preview = true` | [Concepts: preview](concepts.md#preview-before-change) |
 | A generic shell | Turn on `exec` in `[capabilities]`. This is the broadest permission Estus has | [Security](security.md) |
