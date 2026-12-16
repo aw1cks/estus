@@ -1,4 +1,4 @@
-use crate::catalog;
+use crate::{catalog, payload};
 use anyhow::{Result, ensure};
 use serde_json::json;
 
@@ -33,4 +33,30 @@ async fn change_nic_pause() -> Result<()> {
     let cleanup = guest.stop().await;
     result?;
     cleanup
+}
+
+#[test]
+fn pause_state_reads_the_decoded_pause_reply() -> Result<()> {
+    for (reply, expected) in [
+        (
+            json!({"autoneg": 0, "rx": 1, "tx": 0}),
+            json!({"ok": {"autoneg": false, "rx": true, "tx": false}}),
+        ),
+        (
+            json!({"autoneg": 1, "rx": 1}),
+            json!({"error": "ValueError"}),
+        ),
+        (
+            json!({"autoneg": 0, "rx": 2, "tx": 0}),
+            json!({"error": "ValueError"}),
+        ),
+        (
+            json!({"autoneg": true, "rx": 1, "tx": 0}),
+            json!({"error": "ValueError"}),
+        ),
+    ] {
+        let actual = payload::call("change_nic_pause", "pause_state", json!([reply]))?;
+        ensure!(actual == expected, "pause mapping for {reply}: {actual}");
+    }
+    Ok(())
 }

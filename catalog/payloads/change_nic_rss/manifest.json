@@ -3,8 +3,11 @@
   "protocol": 1,
   "adapter_version": 1,
   "change_policy": "reported_changed",
-  "source_sha256": "2ef5ae08aa142d14dfea0b78e691ea8340e9c1f308fe25dca62a5af38364e4b7",
+  "source_sha256": "0a5ce0881445bda1a6e601df4d70ebd6f774ce1afdc589fc61c1bfc54dc38eef",
   "max_source_bytes": 1048576,
+  "libraries": [
+    "estus_ethtool"
+  ],
   "argv": [
     {
       "kind": "object",
@@ -29,6 +32,7 @@
       8
     ],
     "modules": [
+      "errno",
       "hashlib",
       "json",
       "os",
@@ -39,14 +43,7 @@
       "time"
     ],
     "executables": [],
-    "paths": [],
-    "executable_candidates": {
-      "ethtool": [
-        "/usr/sbin/ethtool",
-        "/usr/bin/ethtool",
-        "/sbin/ethtool"
-      ]
-    }
+    "paths": []
   },
   "contract": {
     "schema": {

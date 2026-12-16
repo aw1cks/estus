@@ -1,4 +1,4 @@
-use crate::catalog;
+use crate::{catalog, payload};
 use anyhow::{Result, ensure};
 use serde_json::json;
 
@@ -17,6 +17,7 @@ async fn change_nic_coalesce() -> Result<()> {
         binding.reject(json!({"interface": "management0", "tx_frames": 0})).await?;
         let reply = binding.call(json!({"interface": "tune0", "tx_frames": 0})).await?;
         let value = catalog::projection(&reply)?;
+        ensure!(value["structured"] == true, "receipt must say the change ran over ethtool netlink: {reply}");
         ensure!(value["changed"] == true && value["verified"] == true && reply["data"]["changed"] == true, "setter must perform a meaningful verified mutation: {reply}");
         ensure!(value["before"] != value["after"], "setter only reported a no-op");
         let after = guest.shell(r#"set -e; /usr/bin/ethtool -c tune0"#).await?;
@@ -33,4 +34,53 @@ async fn change_nic_coalesce() -> Result<()> {
     let cleanup = guest.stop().await;
     result?;
     cleanup
+}
+
+#[test]
+fn tx_frames_reads_netlink_coalesce_and_plans_the_reviewed_values() -> Result<()> {
+    let call = |function: &str, args: serde_json::Value| {
+        payload::call("change_nic_coalesce", function, args)
+    };
+    // `ethtool -c` shows the kernel's tx-max-frames as tx-frames; the kernel omits it when unsupported.
+    assert_eq!(
+        call("tx_frames", json!([{"tx-max-frames":1,"rx-max-frames":0}]))?,
+        json!({"ok":1})
+    );
+    assert_eq!(
+        call("tx_frames", json!([{"tx-max-frames":0}]))?,
+        json!({"ok":0})
+    );
+    assert_eq!(
+        call("tx_frames", json!([{"rx-max-frames":0}]))?,
+        json!({"ok":null})
+    );
+    for bad in [
+        json!({"tx-max-frames":-1}),
+        json!({"tx-max-frames":1048577}),
+        json!({"tx-max-frames":"1"}),
+        json!({"tx-max-frames":true}),
+        json!([]),
+    ] {
+        assert_eq!(
+            call("tx_frames", json!([bad.clone()]))?,
+            json!({"error":"ValueError"}),
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        call("plan_tx_frames", json!([0]))?,
+        json!({"ok":{"tx-max-frames":0}})
+    );
+    assert_eq!(
+        call("plan_tx_frames", json!([1]))?,
+        json!({"ok":{"tx-max-frames":1}})
+    );
+    for bad in [json!(2), json!(-1), json!("1"), json!(true), json!(null)] {
+        assert_eq!(
+            call("plan_tx_frames", json!([bad.clone()]))?,
+            json!({"error":"ValueError"}),
+            "{bad}"
+        );
+    }
+    Ok(())
 }

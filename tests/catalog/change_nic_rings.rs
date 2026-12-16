@@ -1,4 +1,4 @@
-use crate::catalog;
+use crate::{catalog, payload};
 use anyhow::{Result, ensure};
 use serde_json::json;
 
@@ -17,6 +17,7 @@ async fn change_nic_rings() -> Result<()> {
         binding.reject(json!({"interface": "management0", "rx": 64})).await?;
         let reply = binding.call(json!({"interface": "tune0", "rx": 64})).await?;
         let value = catalog::projection(&reply)?;
+        ensure!(value["structured"] == true, "receipt must say the change ran over ethtool netlink: {reply}");
         ensure!(value["changed"] == true && value["verified"] == true && reply["data"]["changed"] == true, "setter must perform a meaningful verified mutation: {reply}");
         ensure!(value["before"] != value["after"], "setter only reported a no-op");
         ensure!(value["before"]["rx"] == 32 && value["after"]["rx"] == 64, "observed baseline outside request enum must retain a typed receipt");
@@ -34,4 +35,63 @@ async fn change_nic_rings() -> Result<()> {
     let cleanup = guest.stop().await;
     result?;
     cleanup
+}
+
+#[test]
+fn ring_state_reads_netlink_rings_and_plans_within_the_driver_maximum() -> Result<()> {
+    let call =
+        |function: &str, args: serde_json::Value| payload::call("change_nic_rings", function, args);
+    // The kernel emits rx-max only when the driver has an RX ring.
+    assert_eq!(
+        call(
+            "ring_rx",
+            json!([{"rx-max":4096,"rx":256,"tx-max":4096,"tx":512}])
+        )?,
+        json!({"ok":{"rx":256,"maximum":4096}})
+    );
+    assert_eq!(
+        call("ring_rx", json!([{"tx-max":4096,"tx":512}]))?,
+        json!({"ok":null})
+    );
+    assert_eq!(
+        call("ring_rx", json!([{"rx-max":0,"rx":0}]))?,
+        json!({"ok":null})
+    );
+    for bad in [
+        json!({"rx-max":4096}),
+        json!({"rx-max":4096,"rx":-1}),
+        json!({"rx-max":4096,"rx":1048577}),
+        json!({"rx-max":"4096","rx":1}),
+        json!([]),
+    ] {
+        assert_eq!(
+            call("ring_rx", json!([bad.clone()]))?,
+            json!({"error":"ValueError"}),
+            "{bad}"
+        );
+    }
+    let state = json!({"rx":32,"maximum":512});
+    assert_eq!(
+        call("plan_rx", json!([state, 64]))?,
+        json!({"ok":{"rx":64}})
+    );
+    assert_eq!(
+        call("plan_rx", json!([state, 512]))?,
+        json!({"ok":{"rx":512}})
+    );
+    for bad in [
+        json!(1024),
+        json!(100),
+        json!(0),
+        json!("64"),
+        json!(true),
+        json!(null),
+    ] {
+        assert_eq!(
+            call("plan_rx", json!([state, bad.clone()]))?,
+            json!({"error":"ValueError"}),
+            "{bad}"
+        );
+    }
+    Ok(())
 }
