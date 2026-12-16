@@ -248,9 +248,6 @@ impl Persistence {
             let Some(stem) = record_entry(name).map_err(invalid)? else {
                 continue;
             };
-            if restored.len() >= MAX_DYNAMIC_GATES {
-                return Err(invalid("quarantine state directory exceeds entry bound"));
-            }
             let file = File::from(
                 openat(
                     &dir,
@@ -357,9 +354,6 @@ impl Persistence {
             let Some(stem) = record_entry(name).map_err(invalid)? else {
                 continue;
             };
-            if restored.len() >= MAX_DYNAMIC_GATES {
-                return Err(invalid("quarantine state directory exceeds entry bound"));
-            }
             let file = crate::windows_fs::open_no_follow(
                 std::fs::OpenOptions::new().read(true),
                 &entry.path(),
@@ -766,10 +760,10 @@ impl TargetAdmission {
             })
             .collect();
         if dynamic_hosts {
+            // Every persisted quarantine is restored: dropping one would silently
+            // reopen a host nobody reconciled. Quarantined gates are never
+            // evicted and do not count toward the dynamic gate capacity.
             for (host, initial) in restored {
-                if gates.len() >= MAX_DYNAMIC_GATES {
-                    break;
-                }
                 seq += 1;
                 gates.insert(
                     host,
@@ -948,7 +942,13 @@ impl TargetAdmission {
                 false,
             ));
         }
-        if state.gates.len() >= MAX_DYNAMIC_GATES {
+        // Quarantined gates stay until cleared, so only the others are bounded.
+        let open_gates = state
+            .gates
+            .values()
+            .filter(|entry| !entry.gate.is_quarantined())
+            .count();
+        if open_gates >= MAX_DYNAMIC_GATES {
             let victim = state
                 .gates
                 .iter()
@@ -984,7 +984,7 @@ impl TargetAdmission {
 fn quarantined_error() -> ToolError {
     ToolError::new(
         ErrorCode::TargetQuarantined,
-        "Target is quarantined after an uncertain remote mutation; inspect target state and run change_target_quarantine_clear after independent reconciliation",
+        "Target is quarantined after an uncertain remote mutation; read-only tools still work: inspect target state (for example with inspect_processes), then run change_target_quarantine_clear after independent reconciliation",
         false,
     )
 }
@@ -1483,7 +1483,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dynamic_host_gates_cap_at_256_evict_idle_non_quarantined_and_preserve_quarantine() {
+    async fn dynamic_host_gates_cap_open_gates_at_256_and_never_evict_quarantine() {
         let admission = TargetAdmission::new(std::iter::empty(), true);
         let ct = CancellationToken::new();
         let shutdown = CancellationToken::new();
@@ -1518,19 +1518,28 @@ mod tests {
         w0.mark_dispatched("host-000".into(), "ordinary".into(), "native_payload");
         w0.finish(true, Some(ErrorCode::Timeout)).await;
 
-        // host-000 is idle but quarantined: 257th host still cannot evict it while 255 others remain active.
-        let blocked_evict = admission
+        // A quarantined gate no longer counts toward the cap: host-256 gets a gate
+        // without evicting anything, and host-000 keeps its quarantine.
+        let r256 = admission
             .acquire_read("host-256", deadline, &ct, &shutdown)
+            .await
+            .unwrap();
+        assert!(admission.contains("host-000"));
+        assert!(admission.contains("host-001"));
+
+        // 256 open gates are active again: the next host is refused.
+        let blocked = admission
+            .acquire_read("host-257", deadline, &ct, &shutdown)
             .await
             .err()
             .unwrap();
-        assert_eq!(blocked_evict.code(), ErrorCode::ResourceLimit);
+        assert_eq!(blocked.code(), ErrorCode::ResourceLimit);
 
-        // Drop idle non-quarantined host-001: now 257th host succeeds by evicting host-001 while host-000 stays quarantined.
+        // Drop idle non-quarantined host-001: host-257 evicts it, never host-000.
         let second_read = active_reads.remove(0);
         drop(second_read);
-        let r256 = admission
-            .acquire_read("host-256", deadline, &ct, &shutdown)
+        let r257 = admission
+            .acquire_read("host-257", deadline, &ct, &shutdown)
             .await
             .unwrap();
         assert!(!admission.contains("host-001"));
@@ -1541,7 +1550,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        drop(r256);
+        drop((r256, r257));
         drop(active_reads);
     }
 
@@ -1957,5 +1966,46 @@ mod tests {
                 persistence_degraded: false,
             })
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn every_persisted_quarantine_survives_restart_and_new_hosts_still_get_gates() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let state_dir = dir.path().join("quarantine");
+        std::fs::create_dir(&state_dir).unwrap();
+        std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let ct = CancellationToken::new();
+        let shutdown = CancellationToken::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let count = MAX_DYNAMIC_GATES + 20;
+        let hosts: Vec<String> = (0..count).map(|i| format!("host-{i}")).collect();
+        let none: [String; 0] = [];
+        {
+            let adm =
+                TargetAdmission::new_with_persistence(none.iter(), true, Some(&state_dir)).unwrap();
+            for host in &hosts {
+                let mut w = adm
+                    .acquire_write(host, deadline, &ct, &shutdown)
+                    .await
+                    .unwrap();
+                w.mark_dispatched(host.clone(), "ordinary".into(), "native_sftp");
+                w.finish(true, Some(ErrorCode::Timeout)).await;
+            }
+        }
+        let adm =
+            TargetAdmission::new_with_persistence(none.iter(), true, Some(&state_dir)).unwrap();
+        for host in &hosts {
+            assert!(
+                adm.quarantine_info(host).is_some(),
+                "{host} lost its quarantine"
+            );
+        }
+        // Quarantined gates don't use up the dynamic capacity.
+        let fresh = adm
+            .acquire_write("fresh-host", deadline, &ct, &shutdown)
+            .await;
+        assert!(fresh.is_ok());
     }
 }
