@@ -3,6 +3,7 @@ description = "Preview one module's dependencies and effective modprobe hooks wi
 revision = "1_native1"
 authority = "automation"
 effects = ["read", "sensitive_read"]
+preview = { lowering = "kernel_module" }
 execution = { kind = "native_payload", source = "/etc/estus/payloads/preview_kernel_module_load/collector.py", no_log = false }
 fixed_args = { target_python = "/usr/bin/python3" }
 

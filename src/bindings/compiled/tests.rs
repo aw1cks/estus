@@ -1631,6 +1631,78 @@ result = { kind = "capability_projection", fields = { unit = ["mcp_result", "uni
 }
 
 #[test]
+fn preview_lowering_is_validated_at_load() {
+    let definition = |preview: &str, execution: &str, effects: &str| -> toml::Value {
+        toml::from_str(&format!(
+            r#"
+description = "Restart reviewed unit"
+revision = "1"
+targets = ["server"]
+authority = "automation"
+effects = {effects}
+execution = {execution}
+preview = {preview}
+fixed_args = {{ target_python = "/usr/bin/python3", manager_scope = "system" }}
+input_map = {{ unit = "unit" }}
+input_schema = {{ type = "object", properties = {{ unit = {{ type = "string", maxLength = 128 }} }}, required = ["unit"], additionalProperties = false }}
+result = {{ kind = "capability_projection", fields = {{ unit = ["mcp_result", "unit"] }}, max_bytes = 4096, max_items = 64, max_depth = 4, schema = {{ type = "object", properties = {{ unit = {{ type = "string", maxLength = 128 }} }}, required = ["unit"], additionalProperties = false }} }}
+"#
+        ))
+        .unwrap()
+    };
+    let payload = r#"{ kind = "native_payload", source = "/etc/estus/payloads/x/collector.py", no_log = false }"#;
+    let compile = |name: &str, raw: toml::Value| {
+        Bindings::compile(
+            BTreeMap::from([(name.to_owned(), raw)]),
+            &[name.to_owned()],
+            &Limits::default(),
+            |target| target == "server",
+            None,
+            true,
+        )
+    };
+    let mutating = r#"["runtime_write", "read"]"#;
+    let compiled = compile(
+        "change_systemd_unit",
+        definition(r#"{ lowering = "systemd" }"#, payload, mutating),
+    )
+    .unwrap();
+    let (_, binding) = compiled.entries().next().unwrap();
+    assert_eq!(
+        binding.preview(),
+        Some(PreviewPairing::Payload(Lowering::Systemd))
+    );
+    for (name, preview, effects) in [
+        (
+            "change_systemd_unit",
+            r#"{ lowering = "unknown" }"#,
+            mutating,
+        ),
+        ("change_systemd_unit", r#"{}"#, mutating),
+        // `sysctl` is the preview tool's mode-dispatching form.
+        (
+            "change_systemd_unit",
+            r#"{ lowering = "sysctl" }"#,
+            mutating,
+        ),
+        ("observe_unit", r#"{ lowering = "systemd" }"#, r#"["read"]"#),
+    ] {
+        assert!(
+            compile(name, definition(preview, payload, effects)).is_err(),
+            "{name} {preview} must be rejected"
+        );
+    }
+    let argv = r#"{ kind = "native_argv", program = "/bin/true", argv = [] }"#;
+    assert!(
+        compile(
+            "change_unit",
+            definition(r#"{ lowering = "systemd" }"#, argv, mutating)
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn risk_prefix_effects_invariant_rejects_mismatches_and_preview_maps_to_preview_tier() {
     let mut bad_observe = definition();
     bad_observe["effects"] = toml::Value::Array(vec!["read".into(), "sensitive_read".into()]);

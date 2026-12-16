@@ -3,6 +3,7 @@ description = "Persist one approved integer sysctl key to a dedicated sysctl.d f
 revision = "1_native1"
 authority = "automation:catalog"
 effects = ["persistent_write", "runtime_write", "read"]
+preview = { lowering = "sysctl_config" }
 execution = { kind = "native_payload", source = "/etc/estus/payloads/change_sysctl_config/collector.py", no_log = false }
 fixed_args = { "target_python" = "/usr/bin/python3" }
 

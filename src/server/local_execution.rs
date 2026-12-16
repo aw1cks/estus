@@ -87,7 +87,9 @@ impl Estus {
             )
             && self.state.config.requires_preview(&request.host);
         let preview_meta = if is_preview || requires_preview {
-            if requires_preview && !super::preview::is_qualified_module(&activated.module) {
+            if requires_preview
+                && binding.preview() != Some(crate::bindings::PreviewPairing::Package)
+            {
                 return reject(ToolError::new(
                     ErrorCode::PreviewRequired,
                     "Operation has no qualified preview path under require_preview policy",

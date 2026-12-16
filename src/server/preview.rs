@@ -288,21 +288,6 @@ impl Change {
     }
 }
 
-/// Catalog change tools that have a qualified preview pairing. The native
-/// tools lower through [`PreviewSpec::for_payload`] and the package tools
-/// through [`PreviewSpec::for_ansible`]. `estus auth` reads this list, so keep
-/// it in step with those two functions.
-pub(crate) const PREVIEW_PAIRED_CHANGES: &[&str] = &[
-    "change_package",
-    "change_apt",
-    "change_dnf",
-    "change_kernel_module_load",
-    "change_sysctl_config",
-    "change_sysctl_runtime",
-    "change_systemd_unit",
-    "change_systemd_unit_file",
-];
-
 impl PreviewSpec {
     fn from_change(change: Change) -> Option<Self> {
         let (prestate_module, prestate_args) = change.prestate();
@@ -358,12 +343,17 @@ impl PreviewSpec {
         Self::from_change(change)
     }
 
-    /// Lower a native binding invocation. The binding name fixes the action, so
-    /// only its arguments spell out the target; the digest is shared with
-    /// `for_ansible`.
-    pub(crate) fn for_payload(binding_name: &str, is_preview: bool, args: &Value) -> Option<Self> {
-        let change = match binding_name {
-            "preview_kernel_module_load" | "change_kernel_module_load" => {
+    /// Lower a native binding invocation. The declared lowering fixes the
+    /// action, so only the arguments spell out the target; the digest is
+    /// shared with `for_ansible`.
+    pub(crate) fn for_payload(
+        lowering: crate::bindings::Lowering,
+        is_preview: bool,
+        args: &Value,
+    ) -> Option<Self> {
+        use crate::bindings::Lowering;
+        let change = match lowering {
+            Lowering::KernelModule => {
                 let parameters = args.get("parameters").and_then(Value::as_object);
                 // A parameterised load is not authorized by a bare preview.
                 if !is_preview && parameters.is_some_and(|params| !params.is_empty()) {
@@ -373,7 +363,7 @@ impl PreviewSpec {
                     name: args.get("name").and_then(Value::as_str)?.replace('-', "_"),
                 }
             }
-            "preview_sysctl" => {
+            Lowering::Sysctl => {
                 let key = args.get("key").and_then(Value::as_str)?;
                 let runtime = match args.get("mode").and_then(Value::as_str)? {
                     "config" => false,
@@ -396,9 +386,9 @@ impl PreviewSpec {
                     state: "present",
                 }
             }
-            "change_sysctl_config" | "change_sysctl_runtime" => {
+            Lowering::SysctlConfig | Lowering::SysctlRuntime => {
                 let key = args.get("key").and_then(Value::as_str)?;
-                let runtime = binding_name == "change_sysctl_runtime";
+                let runtime = lowering == Lowering::SysctlRuntime;
                 Change::Sysctl {
                     key: key.to_owned(),
                     value: scalar_string(args.get("value")),
@@ -415,7 +405,7 @@ impl PreviewSpec {
                     state: "present",
                 }
             }
-            "preview_systemd_service" | "change_systemd_unit" | "change_systemd_unit_file" => {
+            Lowering::Systemd => {
                 let operation = args.get("operation").and_then(Value::as_str)?;
                 // `try_restart` and `reset_failed` have no field in the shared
                 // systemd intent, so they would collide with one another. As
@@ -460,7 +450,6 @@ impl PreviewSpec {
                     daemon_reload: false,
                 }
             }
-            _ => return None,
         };
         Self::from_change(change)
     }
@@ -469,6 +458,7 @@ impl PreviewSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bindings::Lowering;
 
     fn key(tag: u8) -> PreviewKey {
         PreviewKey {
@@ -545,13 +535,13 @@ mod tests {
     #[test]
     fn preview_specs_match_across_native_and_package_executors() {
         let preview_systemd = PreviewSpec::for_payload(
-            "preview_systemd_service",
+            Lowering::Systemd,
             true,
             &json!({"unit": "sshd.service", "operation": "restart", "manager_scope": "system"}),
         )
         .unwrap();
         let native_systemd = PreviewSpec::for_payload(
-            "change_systemd_unit",
+            Lowering::Systemd,
             false,
             &json!({"unit": "sshd.service", "operation": "restart", "manager_scope": "system"}),
         )
@@ -562,7 +552,7 @@ mod tests {
         assert_eq!(preview_systemd.prestate_args, native_systemd.prestate_args);
 
         let native_stop = PreviewSpec::for_payload(
-            "change_systemd_unit",
+            Lowering::Systemd,
             false,
             &json!({"unit": "sshd.service", "operation": "stop", "manager_scope": "system"}),
         )
@@ -570,13 +560,13 @@ mod tests {
         assert_ne!(native_stop.intent_digest, native_systemd.intent_digest);
 
         let preview_enabled = PreviewSpec::for_payload(
-            "preview_systemd_service",
+            Lowering::Systemd,
             true,
             &json!({"unit": "sshd.service", "operation": "enable", "manager_scope": "system"}),
         )
         .unwrap();
         let native_enabled = PreviewSpec::for_payload(
-            "change_systemd_unit_file",
+            Lowering::Systemd,
             false,
             &json!({"unit": "sshd.service", "operation": "enable", "manager_scope": "system"}),
         )
@@ -586,7 +576,7 @@ mod tests {
         for operation in ["try_restart", "reset_failed"] {
             assert!(
                 PreviewSpec::for_payload(
-                    "change_systemd_unit",
+                    Lowering::Systemd,
                     false,
                     &json!({"unit": "sshd.service", "operation": operation}),
                 )
@@ -614,13 +604,13 @@ mod tests {
         .unwrap();
         assert_ne!(preview_pkg.intent_digest, different_options.intent_digest);
         let preview_kmod = PreviewSpec::for_payload(
-            "preview_kernel_module_load",
+            Lowering::KernelModule,
             true,
             &json!({"name": "nf-conntrack"}),
         )
         .unwrap();
         let apply_kmod = PreviewSpec::for_payload(
-            "change_kernel_module_load",
+            Lowering::KernelModule,
             false,
             &json!({"name": "nf_conntrack", "parameters": {}}),
         )
@@ -633,13 +623,13 @@ mod tests {
     fn preview_sysctl_config_mode_authorizes_change_sysctl_config() {
         let key = "kernel.printk_ratelimit";
         let preview = PreviewSpec::for_payload(
-            "preview_sysctl",
+            Lowering::Sysctl,
             true,
             &json!({"key": key, "value": 10, "mode": "config"}),
         )
         .unwrap();
         let change = PreviewSpec::for_payload(
-            "change_sysctl_config",
+            Lowering::SysctlConfig,
             false,
             &json!({"key": key, "value": 10}),
         )
@@ -663,19 +653,19 @@ mod tests {
     fn preview_sysctl_runtime_mode_authorizes_change_sysctl_runtime() {
         let key = "kernel.printk_ratelimit";
         let preview = PreviewSpec::for_payload(
-            "preview_sysctl",
+            Lowering::Sysctl,
             true,
             &json!({"key": key, "value": 10, "mode": "runtime"}),
         )
         .unwrap();
         let runtime = PreviewSpec::for_payload(
-            "change_sysctl_runtime",
+            Lowering::SysctlRuntime,
             false,
             &json!({"key": key, "value": 10}),
         )
         .unwrap();
         let config = PreviewSpec::for_payload(
-            "change_sysctl_config",
+            Lowering::SysctlConfig,
             false,
             &json!({"key": key, "value": 10}),
         )
@@ -773,13 +763,13 @@ mod tests {
     fn preview_sysctl_authorizes_both_native_executors_without_a_runtime_file() {
         let key = "net.ipv4.conf.br_0.forwarding";
         let preview = PreviewSpec::for_payload(
-            "preview_sysctl",
+            Lowering::Sysctl,
             true,
             &json!({"key": key, "value": 1, "mode": "config"}),
         )
         .unwrap();
         let config = PreviewSpec::for_payload(
-            "change_sysctl_config",
+            Lowering::SysctlConfig,
             false,
             &json!({"key": key, "value": 1}),
         )
@@ -788,13 +778,13 @@ mod tests {
         assert_eq!(preview.prestate_args, config.prestate_args);
 
         let runtime_preview = PreviewSpec::for_payload(
-            "preview_sysctl",
+            Lowering::Sysctl,
             true,
             &json!({"key": key, "value": 1, "mode": "runtime"}),
         )
         .unwrap();
         let runtime = PreviewSpec::for_payload(
-            "change_sysctl_runtime",
+            Lowering::SysctlRuntime,
             false,
             &json!({"key": key, "value": 1}),
         )
@@ -813,14 +803,11 @@ mod tests {
         // The four require_preview semantics rest on this: a preview records the
         // key its own pre-state observation produced, and the matching change
         // derives an identical `(domain, intent)` pair.
-        let preview = PreviewSpec::for_payload(
-            "preview_kernel_module_load",
-            true,
-            &json!({"name": "dummy"}),
-        )
-        .unwrap();
+        let preview =
+            PreviewSpec::for_payload(Lowering::KernelModule, true, &json!({"name": "dummy"}))
+                .unwrap();
         let change = PreviewSpec::for_payload(
-            "change_kernel_module_load",
+            Lowering::KernelModule,
             false,
             &json!({"name": "dummy", "parameters": {}}),
         )
@@ -832,7 +819,7 @@ mod tests {
 
         // A different target refuses: intent differs, so the key differs.
         let other = PreviewSpec::for_payload(
-            "change_kernel_module_load",
+            Lowering::KernelModule,
             false,
             &json!({"name": "tun", "parameters": {}}),
         )
@@ -841,40 +828,51 @@ mod tests {
     }
 
     #[test]
-    fn paired_change_list_matches_the_native_lowering() {
-        // Every listed native change tool must lower to a preview spec; the
-        // package tools pair through their Ansible module instead.
-        for (name, args) in [
+    fn every_shipped_native_lowering_lowers_both_sides_to_one_digest() {
+        // Each shipped (preview, change) pair declares a lowering; both sides
+        // must lower equal arguments to the same domain and digest.
+        let pairs: [(Lowering, Value, Lowering, Value); 5] = [
             (
-                "change_kernel_module_load",
+                Lowering::KernelModule,
+                json!({"name": "dummy"}),
+                Lowering::KernelModule,
                 json!({"name": "dummy", "parameters": {}}),
             ),
             (
-                "change_sysctl_config",
+                Lowering::Sysctl,
+                json!({"key": "kernel.printk", "value": 3, "mode": "config"}),
+                Lowering::SysctlConfig,
                 json!({"key": "kernel.printk", "value": 3}),
             ),
             (
-                "change_sysctl_runtime",
+                Lowering::Sysctl,
+                json!({"key": "kernel.printk", "value": 3, "mode": "runtime"}),
+                Lowering::SysctlRuntime,
                 json!({"key": "kernel.printk", "value": 3}),
             ),
             (
-                "change_systemd_unit",
+                Lowering::Systemd,
+                json!({"unit": "a.service", "operation": "restart"}),
+                Lowering::Systemd,
                 json!({"unit": "a.service", "operation": "restart"}),
             ),
             (
-                "change_systemd_unit_file",
+                Lowering::Systemd,
+                json!({"unit": "a.service", "operation": "enable"}),
+                Lowering::Systemd,
                 json!({"unit": "a.service", "operation": "enable"}),
             ),
-        ] {
-            assert!(
-                PREVIEW_PAIRED_CHANGES.contains(&name),
-                "{name} is missing from PREVIEW_PAIRED_CHANGES"
-            );
-            assert!(
-                PreviewSpec::for_payload(name, false, &args).is_some(),
-                "{name} has no preview lowering"
-            );
+        ];
+        for (preview_lowering, preview_args, change_lowering, change_args) in pairs {
+            let preview = PreviewSpec::for_payload(preview_lowering, true, &preview_args)
+                .expect("preview lowers");
+            let change = PreviewSpec::for_payload(change_lowering, false, &change_args)
+                .expect("change lowers");
+            assert_eq!(preview.domain, change.domain);
+            assert_eq!(preview.intent_digest, change.intent_digest);
+            assert_eq!(preview.prestate_args, change.prestate_args);
         }
-        assert!(PreviewSpec::for_payload("change_network_link_down", false, &json!({})).is_none());
+        // A change without the arguments its lowering reads has no preview path.
+        assert!(PreviewSpec::for_payload(Lowering::SysctlConfig, false, &json!({})).is_none());
     }
 }
