@@ -1,5 +1,6 @@
-//! Sinks and the writer thread. Only this thread writes; request threads never
-//! touch a sink.
+//! Sinks and the writer thread. Only this thread writes the durable sinks;
+//! request threads never touch a sink. Stderr gets its own relay thread so a
+//! client that stops reading the pipe cannot stall the file or journald sinks.
 
 use std::{
     borrow::Cow,
@@ -9,7 +10,7 @@ use std::{
     sync::{
         Arc, Mutex, PoisonError,
         atomic::Ordering,
-        mpsc::{Receiver, SyncSender},
+        mpsc::{self, Receiver, SyncSender, TrySendError},
     },
     thread::JoinHandle,
 };
@@ -18,14 +19,14 @@ use serde::Deserialize;
 
 use super::{
     id::Id,
-    queue::{Delivery, Message},
+    queue::{Delivery, MAX_RECORDS, Message},
 };
 
 #[cfg(target_os = "linux")]
 const JOURNAL_SOCKET: &str = "/run/systemd/journal/socket";
 
 pub(super) enum Sink {
-    Stderr,
+    Stderr(Relay),
     File(File),
     #[cfg(target_os = "linux")]
     Journald(std::os::unix::net::UnixDatagram),
@@ -93,8 +94,7 @@ impl Sink {
 
     fn write(&mut self, line: &[u8]) -> io::Result<()> {
         match self {
-            // Lock only while writing: CLI parsing may also use stderr.
-            Self::Stderr => io::stderr().lock().write_all(line),
+            Self::Stderr(relay) => relay.write(line),
             Self::File(file) => file.write_all(line),
             #[cfg(target_os = "linux")]
             Self::Journald(socket) => socket
@@ -109,6 +109,60 @@ impl Sink {
                 lines.push(line.to_vec());
                 Ok(())
             }
+        }
+    }
+}
+
+/// Writes stderr lines on a dedicated thread behind a bounded queue. A full
+/// queue (the client is not reading) reports `WouldBlock`, so the record counts
+/// as a stderr loss while the other sinks still receive it; a failed write ends
+/// the thread and the relay reports `BrokenPipe`.
+pub(super) struct Relay {
+    sender: Option<SyncSender<Vec<u8>>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Relay {
+    pub(super) fn spawn(mut out: impl Write + Send + 'static) -> io::Result<Self> {
+        let (sender, receiver) = mpsc::sync_channel::<Vec<u8>>(MAX_RECORDS);
+        let thread = std::thread::Builder::new()
+            .name("estus-diagnostics-stderr".into())
+            .spawn(move || {
+                for line in receiver {
+                    if out.write_all(&line).is_err() {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Self {
+            sender: Some(sender),
+            thread: Some(thread),
+        })
+    }
+
+    fn write(&self, line: &[u8]) -> io::Result<()> {
+        match self
+            .sender
+            .as_ref()
+            .map(|sender| sender.try_send(line.to_vec()))
+        {
+            Some(Ok(())) => Ok(()),
+            Some(Err(TrySendError::Full(_))) => Err(io::ErrorKind::WouldBlock.into()),
+            Some(Err(TrySendError::Disconnected(_))) | None => {
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+        }
+    }
+}
+
+impl Drop for Relay {
+    /// Lets the queued lines reach stderr before the writer thread reports it
+    /// has finished. `Writer::drop` bounds that wait and detaches if stderr
+    /// stays blocked.
+    fn drop(&mut self) {
+        drop(self.sender.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
         }
     }
 }
@@ -184,17 +238,23 @@ pub(super) fn spawn(
     sinks: Arc<Mutex<Vec<Sink>>>,
     finished: SyncSender<()>,
 ) -> io::Result<JoinHandle<()>> {
+    let stderr = Relay::spawn(io::stderr())?;
     std::thread::Builder::new()
         .name("estus-diagnostics".into())
         .spawn(move || {
-            run(&receiver, &delivery, &sinks);
+            run(&receiver, &delivery, &sinks, stderr);
             let _ = finished.send(());
         })
 }
 
-fn run(receiver: &Receiver<Message>, delivery: &Delivery, pending: &Mutex<Vec<Sink>>) {
+fn run(
+    receiver: &Receiver<Message>,
+    delivery: &Delivery,
+    pending: &Mutex<Vec<Sink>>,
+    stderr: Relay,
+) {
     let process = Id::process();
-    let mut active = vec![ActiveSink::new(Sink::Stderr)];
+    let mut active = vec![ActiveSink::new(Sink::Stderr(stderr))];
     let mut next = receiver.recv().ok();
     while let Some(message) = next {
         for sink in pending
@@ -221,6 +281,12 @@ fn run(receiver: &Receiver<Message>, delivery: &Delivery, pending: &Mutex<Vec<Si
     }
 }
 
+/// Whether a failed write removes the sink: stderr is dropped once its relay
+/// has failed, but a full relay queue is a counted loss like a durable sink's.
+fn sink_lost(sink: &Sink, error: &io::Error) -> bool {
+    matches!(sink, Sink::Stderr(_)) && error.kind() != io::ErrorKind::WouldBlock
+}
+
 /// Deliver one record and any accumulated losses per sink.
 ///
 /// Each sink tracks its own unsent drop count so a transient failure on one
@@ -240,7 +306,7 @@ fn deliver_step(
     if let Some(line) = record_line {
         active.retain_mut(|entry| match entry.sink.write(line) {
             Ok(()) => true,
-            Err(_) if matches!(entry.sink, Sink::Stderr) => false,
+            Err(error) if sink_lost(&entry.sink, &error) => false,
             Err(_) => {
                 entry.unsent_losses = entry.unsent_losses.saturating_add(1);
                 true
@@ -260,7 +326,7 @@ fn deliver_step(
                 entry.unsent_losses = 0;
                 true
             }
-            Err(_) if matches!(entry.sink, Sink::Stderr) => false,
+            Err(error) if sink_lost(&entry.sink, &error) => false,
             Err(_) => true,
         }
     });
@@ -377,5 +443,83 @@ mod tests {
         assert_eq!(recovered.len(), 2, "b + loss(11)");
         assert_eq!(recovered[0], b"{\"event\":\"b\"}\n");
         assert!(String::from_utf8_lossy(&recovered[1]).contains("\"dropped_records\":11"));
+    }
+
+    /// Stands in for a stderr pipe the client stopped reading: the first
+    /// write blocks until the gate opens.
+    struct Stalled {
+        gate: Option<mpsc::Receiver<()>>,
+        out: Arc<Mutex<Vec<u8>>>,
+    }
+
+    impl Write for Stalled {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if let Some(gate) = self.gate.take() {
+                let _ = gate.recv();
+            }
+            self.out.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn stalled_stderr_does_not_hold_back_durable_sinks() {
+        let process = Id::call();
+        let (open, gate) = mpsc::channel();
+        let out = Arc::new(Mutex::new(Vec::new()));
+        let relay = Relay::spawn(Stalled {
+            gate: Some(gate),
+            out: Arc::clone(&out),
+        })
+        .unwrap();
+        let mut active = vec![
+            ActiveSink::new(Sink::Stderr(relay)),
+            ActiveSink::new(Sink::Buffer {
+                lines: Vec::new(),
+                fail_next: 0,
+            }),
+        ];
+        let records = MAX_RECORDS + 8;
+        for index in 0..records {
+            deliver_step(
+                &mut active,
+                Some(format!("{index}\n").as_bytes()),
+                0,
+                process,
+            );
+        }
+        // The durable sink got every record; stderr kept its queue and counts
+        // the rest (the relay thread may or may not hold one in its write).
+        assert_eq!(active.len(), 2);
+        let Sink::Buffer { lines, .. } = &active[1].sink else {
+            panic!("buffer");
+        };
+        assert_eq!(lines.len(), records);
+        let lost = active[0].unsent_losses;
+        assert!((7..=8).contains(&lost), "{lost}");
+
+        // Once the client reads again, stderr reports the loss with the next record.
+        open.send(()).unwrap();
+        let mut accepted = false;
+        for _ in 0..500 {
+            deliver_step(&mut active, None, 0, process);
+            if active[0].unsent_losses == 0 {
+                accepted = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(accepted, "stderr never drained");
+        drop(active);
+        let text = String::from_utf8(out.lock().unwrap().clone()).unwrap();
+        assert!(text.starts_with("0\n"), "{text}");
+        assert!(
+            text.contains(&format!("\"dropped_records\":{lost}")),
+            "{text}"
+        );
     }
 }
