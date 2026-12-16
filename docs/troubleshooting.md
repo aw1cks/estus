@@ -104,9 +104,9 @@ These are values of `error.reason`, not separate top-level tool codes. A depende
 | `-32601` | The server does not implement the requested MCP method. | Check the method name and the server capabilities announced at initialization. |
 | `-32602` | Invalid JSON-RPC parameters, unknown tool or prompt, or a request that leaves insufficient reply budget. `argument_shape` is a phase, not a code. | Check `tools/list`, `prompts/list`, and the request parameters. Use a short request ID and smaller bounded reads where needed. |
 | `-32002` | MCP resource not found. | Check the URI and configured target in `resources/list` or `resources/templates/list`. |
-| `-32000` | The MCP session has reached concurrent-request capacity. | Drain replies and submit fewer concurrent requests. |
+| `-32000` | The MCP session has reached concurrent-request capacity, or replies are queued behind a slow reader. The session stays open. | Retry after earlier replies arrive and submit fewer concurrent requests. |
 | `-32603` | An internal server error prevented an MCP reply from being built. | Record the method, Estus version, and sanitized diagnostics; report a reproducible failure. |
-| `mcp_session_overloaded` | Estus closed the session due to reply backpressure, capacity, or a duplicate live request ID. | Drain stdout continuously, lower concurrency, and use unique IDs. Check unfinished changes before reconnecting. |
+| `mcp_session_overloaded` | Estus closed the session because over 64 MiB of replies went unread, too many busy rejections were left unread, or a live request ID was reused. | Drain stdout continuously, lower concurrency, and use unique IDs. Check unfinished changes before reconnecting. |
 | `mcp_initialize_failed`, `mcp_session_failed`, `mcp_shutdown_failed` | The handshake, session, or shutdown failed. | Run Estus directly to see stderr, check the client's stdio configuration, and report persistent failures with versions and sanitized logs. |
 | `invalid_cli_arguments` | Estus could not parse the command line. | Compare the invocation with `estus --help` or the subcommand's `--help`. |
 | `invalid_toml`, `invalid_config` | The file cannot be parsed or the configuration is invalid. | Use `schema_path` and any line and column in the stderr record to locate the problem. |

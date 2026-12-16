@@ -518,8 +518,9 @@ limits = {{ timeout_secs = {seconds}, max_output_bytes = {limit} }}
             barrier(&mut server, 100 + id).await?;
         }
 
-        // Leave stdout unread while filling 16 request credits, cancelling one
-        // active request before overload, then submitting a 17th request.
+        // Leave stdout unread while pipelining 17 more requests behind the
+        // blocked reply, cancelling one first. Capacity is 64, so every one is
+        // admitted: a stalled writer alone never ends the session.
         let ready = observations.join("interrupt-ready");
         if ready.exists() {
             fs::remove_file(&ready)?;
@@ -545,8 +546,8 @@ limits = {{ timeout_secs = {seconds}, max_output_bytes = {limit} }}
         controller_clean(&root).await?;
         // Let slow_controller's ~2 MiB frame enter BoundedTransport::send and block on the OS pipe.
         // Request 5 (cancelled earlier) reclaimed its credit after cleanup.
-        // Fill 300 (1) + 14 tools/list = 15, cancel 301 in slot 16 and verify reclamation,
-        // then refill slot 16 (tools/list 1099) and trip overload on 302 (17th).
+        // Fill 300 (1) + 14 tools/list, cancel 301 and verify reclamation,
+        // then refill with tools/list 1099 and run 302 (the 17th) as well.
         sleep(Duration::from_millis(50)).await;
         timeout(WAIT, async {
             for index in 0..14_u64 {
@@ -574,42 +575,45 @@ limits = {{ timeout_secs = {seconds}, max_output_bytes = {limit} }}
             .send(json!({"jsonrpc":"2.0","id":1099,"method":"tools/list","params":{}}))
             .await?;
         call(&mut server, 302, "overload_controller", json!({}), None).await?;
-        Ok::<_, anyhow::Error>(slow_window)
+        // Now read: every admitted request is answered and none is rejected busy.
+        let expected: std::collections::BTreeSet<u64> =
+            (1000..1014).chain([300, 1099, 302]).collect();
+        let mut answered = std::collections::BTreeSet::new();
+        let mut frames = Vec::new();
+        while !expected.is_subset(&answered) {
+            let (frame, _) = server.frame().await?;
+            if let Some(id) = frame.get("id").and_then(Value::as_u64) {
+                ensure!(
+                    frame["error"]["code"] != json!(-32000),
+                    "pipelined request rejected busy: {frame}"
+                );
+                answered.insert(id);
+            }
+            frames.push(frame);
+        }
+        Ok::<_, anyhow::Error>((slow_window, frames))
     }
     .await
     .with_context(|| format!("controller progress audit: {}", server.log.text()));
     let release = fs::write(observations.join("release"), b"release");
-    let exited = server.wait_exit().await;
-    let slow_window = scenario?;
+    let stopped = server.stop(None).await;
+    let (slow_window, frames) = scenario?;
     release?;
-    let (status, frames, log) = exited?;
+    let log = stopped?;
     ensure!(
-        !status.success(),
-        "overloaded session exited cleanly: {status}"
-    );
-    let records = log.final_records()?;
-    ensure!(
-        records
+        !log.final_records()?
             .iter()
-            .any(|record| record["event"] == "error" && record["code"] == "mcp_session_overloaded"),
-        "missing mcp_session_overloaded audit record: {}",
+            .any(|record| record["code"] == "mcp_session_overloaded"),
+        "stalled writer ended the session: {}",
         log.text()
     );
     ensure!(
-        !observations.join("overload-ran").exists(),
-        "17th overloaded request executed handler"
+        observations.join("overload-ran").exists(),
+        "17th pipelined request was not executed"
     );
     ensure!(
         !observations.join("interrupt-done").exists(),
-        "cancelled script survived overload shutdown"
-    );
-    let response_count = frames
-        .iter()
-        .filter(|frame| frame.get("id").is_some())
-        .count();
-    ensure!(
-        response_count <= 16,
-        "retained response count exceeded 16: {response_count}"
+        "cancelled script survived"
     );
     let slow_progress_count = frames
         .iter()

@@ -411,11 +411,6 @@ pub(crate) fn frame_len(message: &impl Serialize) -> Option<usize> {
         .filter(|bytes| *bytes < MAX_RESPONSE_BYTES)
 }
 
-/// Final size guard, shared by the live transport and serialization oracles.
-pub(crate) fn frame_fits(message: &impl Serialize) -> bool {
-    frame_len(message).is_some()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -652,9 +647,9 @@ mod tests {
             serde_json::to_vec(&frame).unwrap().len() + 1,
             MAX_RESPONSE_BYTES
         );
-        assert!(frame_fits(&frame));
+        assert!(frame_len(&frame).is_some());
         frame.error.message.to_mut().push('x');
-        assert!(!frame_fits(&frame));
+        assert!(frame_len(&frame).is_none());
     }
 
     #[cfg(unix)]
