@@ -1054,8 +1054,10 @@ impl CompiledBinding {
         if controller && raw.targets.is_some() {
             return Err(invalid("Controller tools must omit targets"));
         }
+        let dynamic_targets = !controller && workstation && raw.targets.is_none();
         let targets = raw.targets.unwrap_or_default();
         if !controller
+            && !dynamic_targets
             && (targets.is_empty()
                 || targets.len() > 32
                 || targets.iter().collect::<BTreeSet<_>>().len() != targets.len()
@@ -1273,7 +1275,12 @@ impl CompiledBinding {
         }
         let ceiling = timeout_secs.unwrap_or(limits.max_timeout_secs);
         if !controller {
-            properties.insert("host".into(), json!({"type":"string", "enum":targets}));
+            let host_schema = if dynamic_targets {
+                json!({"type":"string", "minLength":1, "maxLength":256})
+            } else {
+                json!({"type":"string", "enum":targets})
+            };
+            properties.insert("host".into(), host_schema);
         }
         properties.insert(
             "timeout_secs".into(),
@@ -1300,7 +1307,7 @@ impl CompiledBinding {
             description: raw.description,
             revision: raw.revision,
             targets,
-            dynamic_targets: false,
+            dynamic_targets,
             input_schema,
             enabled,
             effects: raw.effects,

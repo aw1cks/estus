@@ -488,9 +488,7 @@ impl Estus {
             let (identity_role, sudo_mode, user, binding_revision, executor) = match binding {
                 Some(binding) => {
                     let mode = binding
-                        .targets
-                        .iter()
-                        .any(|allowed| allowed == host)
+                        .permits_host(host)
                         .then(|| self.state.config.sudo_mode(host));
                     let role = if let Some(authority) = binding.automation_authority() {
                         authority.identity_role()

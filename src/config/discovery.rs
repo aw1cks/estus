@@ -175,6 +175,8 @@ const OPEN_MODE_HINT: &str = "Open mode: no targets are configured, so `targets`
 Pass any OpenSSH destination (a Host alias from ~/.ssh/config or a hostname) as `host`. \
 Read estus://targets/{host}/policy for what that host allows.";
 
+const OPEN_DESTINATIONS_HINT: &str = "Open destinations are enabled: besides the configured targets listed here, any OpenSSH destination is accepted as `host` and governed by profiles and groups only. Read estus://targets/{host}/policy for what a host allows.";
+
 impl Config {
     pub(crate) fn targets<'a>(&'a self, tools: &'a ToolCatalog) -> TargetDiscovery<'a> {
         let open = self.targets.is_none();
@@ -184,7 +186,13 @@ impl Config {
             } else {
                 TargetMode::Configured
             },
-            hint: open.then_some(OPEN_MODE_HINT),
+            hint: if open {
+                Some(OPEN_MODE_HINT)
+            } else if self.open_destinations {
+                Some(OPEN_DESTINATIONS_HINT)
+            } else {
+                None
+            },
             targets: TargetSummaries {
                 config: self,
                 targets: self.targets.as_ref(),
@@ -228,8 +236,8 @@ impl Config {
         tools: &ToolCatalog,
         quarantine: Option<super::QuarantineStatus>,
     ) -> Option<serde_json::Value> {
-        let target = match self.targets.as_ref() {
-            Some(targets) => Some(targets.get(host)?),
+        let target = match self.configured_target(host) {
+            Some(target) => Some(target),
             None => {
                 if !self.allows_dynamic_hosts() || destination(host, "host").is_err() {
                     return None;

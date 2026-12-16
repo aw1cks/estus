@@ -49,7 +49,8 @@ yes
 Both commands accept `--json`. For a valid invocation, exit `0` means allowed
 and `1` means denied; CLI or configuration errors use exit `2`. `auth` checks
 startup policy, not call arguments, live quarantine state, preview receipts or
-runtime readiness. It opens no SSH session. In open mode, host matching can
+runtime readiness. It opens no SSH session. In open mode (including
+`open_destinations`), host matching can
 run local `ssh -G`, which can evaluate `Match exec` in your SSH config.
 
 ## How a call is authorized
@@ -117,7 +118,23 @@ Profiles accept the same shorthands. An unknown name fails to load.
 
 The agent passes the logical name in `host`, not the SSH alias. Headless mode
 accepts only configured names. Workstation mode can accept raw SSH destinations
-if neither `[targets]` nor `targets_dir` is present.
+if neither `[targets]` nor `targets_dir` is present, or if you set the
+top-level `open_destinations = true`.
+
+With `open_destinations = true` (workstation mode only; a headless file with it
+fails to load, and no flag or environment variable sets it) the configured
+`[targets]` keep their own rules exactly as before. Any other safe SSH
+destination is accepted as in open mode and is governed by groups and profiles
+alone, including `ssh -G` canonical-hostname matching. Every such destination is
+resolved with `ssh -G` before a call and denied if that fails. Such a host never
+gets a target `sudo` route; it can elevate only through a profile's
+same-account `sudo` grant. This applies to builtin tools, catalog tools and
+custom `native_argv` tools without `targets`. A destination that is, or
+resolves to, a configured target's `ssh_host` or elevated `sudo` host is
+denied: use the target's name, so its own rules apply. Estus emits the
+`open_destinations_enabled` `config_warning` at startup, `auth explain` prints
+`open_destinations` and whether the host is a configured target, and
+`observe_targets` carries a `hint` that other destinations are accepted.
 
 | Key in `[targets.<name>]` | Default | What it controls |
 | --- | --- | --- |
@@ -283,6 +300,13 @@ It sets `description`, `revision`, `authority`, `effects`, `execution` and
 `input_schema`, `fixed_args`, `input_map`, `argument_types`, `constraints` and
 `limits` where the executor supports them. Supported execution kinds are
 `native_argv`, `native_payload`, `ansible_module` and `controller_script`.
+In workstation mode a `native_argv` definition may omit `targets`: its `host`
+then accepts any safe SSH destination the destination policy allows, subject to
+profiles, `max_tier` and `require_preview`. With `authority = { sudo = "<user>" }`
+and no `targets`, the tool is published only when `capabilities.sudo` is on and a
+profile grants same-account `sudo` for that user and the tool's fixed program
+(or a configured target's `sudo` route covers it); an unlisted host elevates only
+through that profile grant. Headless mode still requires `targets`.
 For an Ansible module, see [Define your own Ansible tool](ansible-tools.md).
 
 ### Use different allowlists on two hosts

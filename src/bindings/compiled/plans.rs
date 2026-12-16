@@ -390,7 +390,7 @@ impl CompiledBinding {
         request: &'a BindingRequest,
         limits: &Limits,
     ) -> Result<PreparedBinding<'a>, ToolError> {
-        if !self.targets.contains(&request.host) {
+        if !self.permits_host(&request.host) {
             return Err(bound("Host is not a declared tool target"));
         }
         let ceiling = self.timeout_secs.unwrap_or(limits.max_timeout_secs);

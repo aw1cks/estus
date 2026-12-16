@@ -366,7 +366,7 @@ impl EffectivePolicy {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum HostnameResolution {
+pub(super) enum HostnameResolution {
     Resolved(Option<String>),
     Unresolved,
 }
@@ -631,6 +631,26 @@ impl PolicyEngine {
         })
     }
 
+    /// Whether any profile an unlisted host could land in grants same-account
+    /// sudo to `user` for `program`. A profile found here is only a candidate:
+    /// `evaluate` still merges every matching profile per host.
+    pub(crate) fn could_grant_same_account_sudo(&self, user: &str, program: &str) -> bool {
+        if !self.active {
+            return false;
+        }
+        let grants = |profile: &CompiledProfile| {
+            profile.allowed
+                && profile.capabilities.sudo
+                && matches!(profile.sudo, Sudo::SameAccount { .. })
+                && profile.sudo.permits(user, program)
+        };
+        let named = |name: &String| self.profiles.get(name).is_some_and(grants);
+        self.default_profile.iter().any(named)
+            || self.ip_literal_profile.iter().any(named)
+            || self.groups.iter().any(|group| named(&group.profile))
+            || (self.yolo && self.profiles.get("lab").is_some_and(grants))
+    }
+
     pub(super) fn needs_ssh_hostname_resolution(&self, destination: &str) -> bool {
         self.active
             && self.groups.iter().any(|g| !g.match_hosts.is_empty())
@@ -639,9 +659,9 @@ impl PolicyEngine {
 
     /// Record an explicit unresolved outcome (for example when CLI runtime
     /// initialization fails) so `evaluate` fails closed instead of falling back
-    /// to the literal alias name.
+    /// to the literal alias name. `Config` decides which destinations need it.
     pub(super) fn mark_ssh_hostname_unresolved(&self, destination: &str) {
-        if !self.needs_ssh_hostname_resolution(destination) {
+        if !is_valid_ssh_destination(destination) {
             return;
         }
         let mut cache = self
@@ -668,7 +688,7 @@ impl PolicyEngine {
         destination: &str,
         timeout: Duration,
     ) {
-        if !self.needs_ssh_hostname_resolution(destination) {
+        if !is_valid_ssh_destination(destination) {
             return;
         }
         let now = Instant::now();
@@ -871,7 +891,7 @@ impl PolicyEngine {
         policy
     }
 
-    fn cached_ssh_hostname(&self, destination: &str) -> Option<HostnameResolution> {
+    pub(super) fn cached_ssh_hostname(&self, destination: &str) -> Option<HostnameResolution> {
         if !is_valid_ssh_destination(destination) {
             return None;
         }
@@ -903,10 +923,16 @@ impl PolicyEngine {
 /// The policy for an open-mode destination whose canonical hostname is unknown:
 /// denied, observe-only, no capabilities.
 fn unresolved_policy(host: &str, reason: &str) -> EffectivePolicy {
+    let mut policy = denied_policy(host, reason);
+    policy.ssh_resolution_failed = true;
+    policy
+}
+
+/// A fully denied policy for `host`: observe-only, no capabilities.
+pub(super) fn denied_policy(host: &str, reason: &str) -> EffectivePolicy {
     let mut policy = EffectivePolicy::unconstrained();
     policy.active = true;
     policy.allowed = false;
-    policy.ssh_resolution_failed = true;
     policy.max_tier = RiskTier::Observe;
     policy.require_preview = true;
     policy.capabilities = Capabilities {
@@ -1419,7 +1445,7 @@ pub(crate) fn is_ip_destination(destination: &str) -> bool {
     without_zone.parse::<IpAddr>().is_ok()
 }
 
-fn is_valid_ssh_destination(destination: &str) -> bool {
+pub(super) fn is_valid_ssh_destination(destination: &str) -> bool {
     super::destination(destination, "host").is_ok()
 }
 

@@ -519,3 +519,86 @@ fn can_i_native_sudo_tool_does_not_require_the_global_sudo_capability() -> Resul
     );
     Ok(())
 }
+
+fn native_auth_config(open_destinations: bool) -> String {
+    format!(
+        r#"
+mode = "workstation"
+{}
+default_profile = "ro"
+
+[profiles.ro]
+max_tier = "inspect"
+capabilities = "all"
+
+[selection]
+allow = ["observe_id", "change_poke"]
+
+[targets.db]
+ssh_host = "db-ordinary"
+
+[tools.observe_id]
+description = "Fixed native tool"
+revision = "1"
+authority = "ordinary"
+effects = ["read"]
+execution = {{ kind = "native_argv", program = "/usr/bin/id", argv = ["/tmp/x"] }}
+input_schema = {{ type = "object", additionalProperties = false, required = [], properties = {{}} }}
+result = {{ kind = "command" }}
+
+[tools.change_poke]
+description = "Fixed native tool"
+revision = "1"
+authority = "ordinary"
+effects = ["runtime_write"]
+execution = {{ kind = "native_argv", program = "/usr/bin/touch", argv = ["/tmp/x"] }}
+input_schema = {{ type = "object", additionalProperties = false, required = [], properties = {{}} }}
+result = {{ kind = "command" }}
+"#,
+        if open_destinations {
+            "open_destinations = true"
+        } else {
+            ""
+        }
+    )
+}
+
+fn can_i(config: &Path, args: &[&str]) -> Result<(bool, Value)> {
+    let output = Command::new(estus_binary())
+        .env("ESTUS_CATALOG_ROOT", catalog_root())
+        .args(["--config", config.to_str().context("config path")?, "auth"])
+        .args(args)
+        .arg("--json")
+        .output()?;
+    let value = serde_json::from_slice(&output.stdout).context("auth JSON")?;
+    Ok((output.status.success(), value))
+}
+
+#[test]
+fn auth_agrees_with_dispatch_for_native_tools_without_targets_and_open_destinations() -> Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let open = dir.path().join("open.toml");
+    let closed = dir.path().join("closed.toml");
+    std::fs::write(&open, native_auth_config(true))?;
+    std::fs::write(&closed, native_auth_config(false))?;
+
+    let (ok, _) = can_i(&open, &["can-i", "observe_id", "elsewhere"])?;
+    ensure!(ok, "observe_id must be allowed on an unlisted host");
+    let (ok, report) = can_i(&open, &["can-i", "change_poke", "elsewhere"])?;
+    ensure!(!ok, "profile max_tier must deny change_poke: {report}");
+    let (ok, _) = can_i(&open, &["can-i", "observe_id", "db"])?;
+    ensure!(ok, "configured target keeps working");
+    let (_, explain) = can_i(&open, &["explain", "elsewhere"])?;
+    ensure!(explain["open_destinations"] == true, "{explain}");
+    ensure!(explain["configured"] == false, "{explain}");
+
+    let (ok, _) = can_i(&closed, &["can-i", "observe_id", "elsewhere"])?;
+    ensure!(
+        !ok,
+        "an unlisted host stays denied without open_destinations"
+    );
+    let (ok, _) = can_i(&closed, &["can-i", "observe_id", "db"])?;
+    ensure!(ok, "configured target stays allowed");
+    Ok(())
+}

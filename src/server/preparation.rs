@@ -107,8 +107,7 @@ impl Operation {
             Self::Binding { id, request } => {
                 let binding = Self::binding(*id, &state.config);
                 let host = binding
-                    .targets
-                    .contains(&request.host)
+                    .permits_host(&request.host)
                     .then_some(request.host.as_str());
                 (
                     ToolKey::Binding(*id),
