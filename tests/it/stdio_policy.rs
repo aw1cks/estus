@@ -843,3 +843,60 @@ async fn require_preview_rejects_unqualified_mutations_without_connecting() -> R
     ensure!(fin?.0.success());
     Ok(())
 }
+
+#[tokio::test]
+async fn declared_preview_change_is_refused_without_a_preview_and_without_connecting() -> Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let config_path = dir.path().join("declared-preview.toml");
+    std::fs::write(
+        &config_path,
+        indoc::indoc! {r#"
+            capabilities = { named = true }
+            [selection]
+            allow = ["preview_ping", "change_ping"]
+            [targets.alpha]
+            ssh_host = "alpha.invalid"
+            require_preview = true
+            [tools.preview_ping]
+            description = "Dry run."
+            revision = "1"
+            targets = ["alpha"]
+            authority = "ordinary"
+            effects = ["read"]
+            execution = { kind = "native_argv", program = "/bin/true", argv = [] }
+            input_schema = { type = "object", additionalProperties = false, required = [], properties = {} }
+            result = { kind = "command" }
+            [tools.change_ping]
+            description = "Declared pairing."
+            revision = "1"
+            targets = ["alpha"]
+            authority = "ordinary"
+            effects = ["runtime_write"]
+            preview = { tool = "preview_ping" }
+            execution = { kind = "native_argv", program = "/bin/true", argv = [] }
+            input_schema = { type = "object", additionalProperties = false, required = [], properties = {} }
+            result = { kind = "command" }
+        "#},
+    )?;
+    let mut server = Server::start(&["--config", config_path.to_str().context("config")?])?;
+    let scenario = async {
+        server.initialize().await?;
+        server
+            .send(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"change_ping","arguments":{"host":"alpha"}}}))
+            .await?;
+        let reply = server.response(2).await?;
+        let error = &reply["result"]["structuredContent"]["error"];
+        ensure!(error["code"] == "preview_required", "{reply}");
+        ensure!(
+            error["message"] == "A matching non-expired preview is required before apply",
+            "a declared pairing must reach the consume step: {reply}"
+        );
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    let fin = server.finish().await;
+    scenario?;
+    ensure!(fin?.0.success());
+    Ok(())
+}

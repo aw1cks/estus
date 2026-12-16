@@ -790,13 +790,18 @@ fn decide_binding(
     let preview_required =
         matches!(tier, RiskTier::Change | RiskTier::Exec) && config.requires_preview(host);
     if preview_required {
-        if binding.preview().is_some() {
+        if let Some(pairing) = binding.preview() {
+            let reason = if matches!(pairing, crate::bindings::PreviewPairing::Declared { .. }) {
+                "requires a matching preview before execution (require_preview = true); \
+                 the pairing is declared by the operator, with no pre-state check"
+            } else {
+                "requires a matching preview before execution (require_preview = true)"
+            };
             return ToolDecision {
                 allowed: true,
                 tier: Some(tier),
                 requires_preview: true,
-                reason: "requires a matching preview before execution (require_preview = true)"
-                    .to_owned(),
+                reason: reason.to_owned(),
             };
         }
         let src = effective

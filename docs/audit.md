@@ -15,6 +15,11 @@ if you need to keep them.
 | `master_start`, `master_finish`, `master_error` | ControlMaster lifecycle, with the local control socket path. |
 | `config_warning`, `error`, `diagnostic_loss` | Startup warnings and failures, and dropped records. |
 
+A `start` record also carries `preview` when the call consumed a preview under
+`require_preview`: `qualified` when the catalog's remote pre-state was checked,
+`declared` when the operator declared the dry run and nothing observed the
+target. The field is absent when no preview was consumed.
+
 Records never contain file contents or tool output. By default they don't
 contain call arguments either (so no command text); set
 [`arguments`](#sinks) to record them in the file and journald sinks.

@@ -346,6 +346,14 @@ Rules, all checked when the config loads:
   an `enum`. `oneOf` and other alternatives are not supported.
 - Controller scripts receive every input, so their inputs stay required.
 
+A change or exec `native_argv` tool may declare its dry run with
+`preview = { tool = "preview_<x>" }`. That tool must be another `native_argv`
+tool in the same config whose name starts with `preview_`, which declares no
+`preview` itself, with the same authority, the same `targets` (or the same
+`groups` when both omit `targets`) and the same inputs with the same domains.
+Estus checks all of this when the config loads. The key is not accepted on
+controller scripts, and `lowering` and `tool` cannot be combined.
+
 The published schema lists optional inputs in `properties` only, and still sets
 `additionalProperties = false`. For a CLI such as
 `account-tool [-r TIER] [--reason=TEXT] [--force] [-i | --decommission] -- ACCOUNT`:
@@ -645,3 +653,20 @@ still valid. If the arguments or pre-state differ, the preview expired, or
 it was already used, run it again. `auth can-i` can report that a route
 requires a preview; it does not prove a specific invocation can be paired or
 that a matching preview exists.
+
+### Declared previews
+
+A `native_argv` change tool with `preview = { tool = ... }` is allowed under
+`require_preview` only after the named tool ran on the same target, under the
+same authority role, with the same inputs, and exited `0`. The change consumes
+that run once, within five minutes, just before it dispatches. The match covers
+the change tool's name and its input values; `host`, `timeout_secs` and
+`retain_output` are not part of it. Without `require_preview`, nothing is
+consumed and the change runs as usual.
+
+Estus does not observe the target for a declared preview. It cannot tell
+whether the target changed between the dry run and the change, or whether the
+tool you named really is a dry run. It only proves that the named tool
+succeeded for these inputs. Estus therefore marks such a call `declared` in
+the audit log, against `qualified` for catalog pairings that compare remote
+pre-state.

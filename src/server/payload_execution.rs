@@ -72,7 +72,7 @@ impl Estus {
             crate::config::RiskTier::Change | crate::config::RiskTier::Exec
         ) && self.state.config.requires_preview(&request.host);
         let lowering = match binding.preview() {
-            Some(crate::bindings::PreviewPairing::Payload(lowering)) => Some(lowering),
+            Some(crate::bindings::PreviewPairing::Payload(lowering)) => Some(*lowering),
             _ => None,
         };
         let preview_meta = if is_preview || requires_preview {
@@ -204,7 +204,7 @@ impl Estus {
                     let key = super::preview::PreviewKey {
                         target: request.host.clone(),
                         authority: identity_role,
-                        domain: spec.domain,
+                        domain: spec.domain.into(),
                         intent_digest: spec.intent_digest,
                         pre_state_digest,
                     };
@@ -220,7 +220,11 @@ impl Estus {
                         return;
                     }
                 }
-                let audit = Audit::start(metadata, started);
+                let audit = Audit::start_with_preview(
+                    metadata,
+                    started,
+                    requires_preview.then_some("qualified"),
+                );
                 target_lease.mark_dispatched(
                     request.host.clone(),
                     authority.clone(),
@@ -274,7 +278,7 @@ impl Estus {
                     state.previews.insert(super::preview::PreviewKey {
                         target: request.host.clone(),
                         authority: identity_role,
-                        domain: spec.domain,
+                        domain: spec.domain.into(),
                         intent_digest: spec.intent_digest,
                         pre_state_digest,
                     });

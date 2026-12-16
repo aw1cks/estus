@@ -88,7 +88,7 @@ impl Estus {
             && self.state.config.requires_preview(&request.host);
         let preview_meta = if is_preview || requires_preview {
             if requires_preview
-                && binding.preview() != Some(crate::bindings::PreviewPairing::Package)
+                && binding.preview() != Some(&crate::bindings::PreviewPairing::Package)
             {
                 return reject(ToolError::new(
                     ErrorCode::PreviewRequired,
@@ -214,7 +214,7 @@ impl Estus {
                     let key = super::preview::PreviewKey {
                         target: request.host.clone(),
                         authority: authority_role,
-                        domain: spec.domain,
+                        domain: spec.domain.into(),
                         intent_digest: spec.intent_digest,
                         pre_state_digest,
                     };
@@ -230,7 +230,11 @@ impl Estus {
                         return;
                     }
                 }
-                let audit = Audit::start(metadata, started);
+                let audit = Audit::start_with_preview(
+                    metadata,
+                    started,
+                    requires_preview.then_some("qualified"),
+                );
                 target_lease.mark_dispatched(
                     request.host.clone(),
                     authority_label.clone(),
@@ -295,7 +299,7 @@ impl Estus {
                             state.previews.insert(super::preview::PreviewKey {
                                 target: request.host.clone(),
                                 authority: authority_role,
-                                domain: spec.domain,
+                                domain: spec.domain.into(),
                                 intent_digest: spec.intent_digest,
                                 pre_state_digest,
                             });

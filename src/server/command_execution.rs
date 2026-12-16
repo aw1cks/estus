@@ -147,6 +147,43 @@ impl State {
                 return ToolReply::failure(error);
             }
         };
+        // A declared preview is consumed after authorization and admission,
+        // just before dispatch, so a refused call leaves it unspent.
+        let mut preview_source = None;
+        if let Operation::Binding {
+            id,
+            request: call_request,
+        } = &request
+        {
+            let binding = Operation::binding(*id, &self.config);
+            if matches!(
+                binding.preview(),
+                Some(crate::bindings::PreviewPairing::Declared { .. })
+            ) && self.config.requires_preview(&call_request.host)
+            {
+                let consumed = binding
+                    .declared_intent_digest(&binding.name, call_request)
+                    .is_some_and(|intent| {
+                        self.previews.consume(&super::preview::PreviewKey::declared(
+                            &call_request.host,
+                            metadata.identity_role,
+                            &binding.name,
+                            intent,
+                        ))
+                    });
+                if !consumed {
+                    let error = ToolError::new(
+                        ErrorCode::PreviewRequired,
+                        "A matching non-expired preview is required before apply",
+                        false,
+                    );
+                    target_lease.finish(false, Some(error.code())).await;
+                    metadata.reject(started, &error);
+                    return ToolReply::failure(error);
+                }
+                preview_source = Some("declared");
+            }
+        }
         let metadata = match (&request, &invocation) {
             (Operation::Sudo(_), Invocation::Sudo { user, argv }) => Metadata {
                 user: Some(user),
@@ -155,7 +192,7 @@ impl State {
             },
             _ => metadata,
         };
-        let audit = Audit::start(metadata, started);
+        let audit = Audit::start_with_preview(metadata, started, preview_source);
         let retention = request.retain_output().then(|| self.outputs.reserve());
         let reply = match self
             .pool
@@ -184,6 +221,37 @@ impl State {
                     },
                 )
                 .await;
+                // A declared preview tool that ran to a zero exit authorizes
+                // each change tool that names it, for this host, authority
+                // and these arguments. Nothing observes the target.
+                if let Operation::Binding {
+                    id,
+                    request: call_request,
+                } = &request
+                    && self.config.requires_preview(&call_request.host)
+                    && reply.error().is_none()
+                    && reply.data().is_some_and(|data| {
+                        data.exit_code == Some(0) && matches!(data.termination, Termination::Exited)
+                    })
+                {
+                    let preview_tool = Operation::binding(*id, &self.config);
+                    for (_, change) in self.config.bindings().entries() {
+                        if matches!(
+                            change.preview(),
+                            Some(crate::bindings::PreviewPairing::Declared { tool })
+                                if *tool == preview_tool.name
+                        ) && let Some(intent) =
+                            preview_tool.declared_intent_digest(&change.name, call_request)
+                        {
+                            self.previews.insert(super::preview::PreviewKey::declared(
+                                &call_request.host,
+                                metadata.identity_role,
+                                &change.name,
+                                intent,
+                            ));
+                        }
+                    }
+                }
                 target_lease
                     .finish(
                         reply.error().is_some_and(|e| e.remote_state_unknown),

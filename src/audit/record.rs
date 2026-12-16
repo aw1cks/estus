@@ -112,6 +112,11 @@ struct Record<'a> {
     binding_revision: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     executor: Option<&'static str>,
+    /// How a consumed preview was established: `qualified` (the catalog's
+    /// pre-state was checked) or `declared` (an operator-declared dry run with
+    /// no pre-state check). Only on a start record, and only when one was consumed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preview: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     duration_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -138,6 +143,17 @@ impl<'a> Metadata<'a> {
         exit_code: Option<i32>,
         error: Option<&ToolError>,
     ) {
+        self.emit_with_preview(event, duration_ms, exit_code, error, None);
+    }
+
+    fn emit_with_preview(
+        self,
+        event: &'static str,
+        duration_ms: Option<u64>,
+        exit_code: Option<i32>,
+        error: Option<&ToolError>,
+        preview: Option<&'static str>,
+    ) {
         let controller = matches!(self.identity_role, IdentityRole::Controller);
         // Only the records that say what was asked carry argument data.
         let arguments = matches!(event, "start" | "reject")
@@ -154,6 +170,7 @@ impl<'a> Metadata<'a> {
                     duration_ms.map(|_| error.is_some_and(|error| error.remote_state_unknown)),
                     None,
                 );
+                record.preview = preview;
                 // A fixed reason code only: never ssh's own text, which names hosts.
                 // Controller records carry no target detail.
                 if !controller {
@@ -204,6 +221,7 @@ impl<'a> Metadata<'a> {
             },
             binding_revision: self.binding_revision,
             executor: self.executor,
+            preview: None,
             status: None,
             complete: None,
             duration_ms,
@@ -251,7 +269,17 @@ pub(crate) struct Audit<'a> {
 
 impl<'a> Audit<'a> {
     pub(crate) fn start(metadata: Metadata<'a>, started: Instant) -> Self {
-        metadata.emit("start", None, None, None);
+        Self::start_with_preview(metadata, started, None)
+    }
+
+    /// Starts the audit of a change that consumed a preview, recording how the
+    /// preview was established (`qualified` or `declared`).
+    pub(crate) fn start_with_preview(
+        metadata: Metadata<'a>,
+        started: Instant,
+        preview: Option<&'static str>,
+    ) -> Self {
+        metadata.emit_with_preview("start", None, None, None, preview);
         Self {
             metadata,
             started,
