@@ -92,7 +92,7 @@ fn md_members_counts_and_unknown_reported_states() -> Result<()> {
     );
     assert_eq!(actual["array_state"], "future_state");
     for (pointer, value) in [
-        ("/level", json!("raid5")),
+        ("/level", json!("raid0")),
         ("/raid_disks", json!("0")),
         ("/raid_disks", json!("33")),
         ("/degraded", json!("3")),

@@ -3,7 +3,7 @@
   "protocol": 1,
   "adapter_version": 1,
   "change_policy": "read_only",
-  "source_sha256": "ef2cac8ab923b6231c8aae19b84dd80bdf91aa784d3812a1ae0b93c17994e097",
+  "source_sha256": "d68c557f61ff0515a029b78617064e3ebabc7aa6173fbbde12165e01b574c9ec",
   "max_source_bytes": 1048576,
   "argv": [
     {
@@ -52,11 +52,7 @@
           "description": "Operator-fixed absolute target Python, never caller-selected."
         },
         "name": {
-          "type": "string",
-          "enum": [
-            "dummy",
-            "estus_catalog"
-          ]
+          "type": "string"
         }
       },
       "required": [

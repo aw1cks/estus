@@ -223,7 +223,7 @@ async fn lifecycle_discovery_and_eof_keep_stdout_protocol_only() -> Result<()> {
             "change_host_reboot",
             "change_boot_clear_oneshot",
             "change_kernel_module_load",
-            "observe_kernel_module",
+            "preview_kernel_module_load",
             "observe_nic_fec",
         ] {
             ensure!(
