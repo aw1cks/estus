@@ -339,6 +339,25 @@ pub(super) fn published_required(input_schema: &Value) -> Value {
         json!(["host"])
     }
 }
+/// Fixed option text a slot may emit: a flag or mapped literal. A bare `-` is
+/// not an option and `--` would act as the separator, so neither is allowed.
+fn option_literal(value: &str) -> Result<(), ConfigError> {
+    if value.len() < 2
+        || value.len() > 4096
+        || value.contains('\0')
+        || !value.starts_with('-')
+        || value == "--"
+    {
+        return Err(invalid("Invalid fixed option literal"));
+    }
+    Ok(())
+}
+fn input_index(inputs: &[Input], name: &str) -> Result<usize, ConfigError> {
+    inputs
+        .iter()
+        .position(|v| v.name == name)
+        .ok_or_else(|| invalid("Unknown input mapping"))
+}
 fn identifier(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 64
@@ -423,6 +442,8 @@ struct Input {
     name: String,
     domain: Domain,
     choices: Option<Vec<Value>>,
+    /// Not in the schema's `required`; only flag, when and map slots use it.
+    optional: bool,
 }
 impl Input {
     fn matches_type(&self, value: &Value) -> bool {
@@ -433,6 +454,10 @@ impl Input {
         }
     }
     fn validate(&self, value: &Value) -> Result<(), ToolError> {
+        // An absent optional input is carried as null, which no domain accepts.
+        if self.optional && value.is_null() {
+            return Ok(());
+        }
         let constraint = match self.domain {
             Domain::String { minimum, maximum } => match value.as_str() {
                 None => Some("invalid_type"),
@@ -482,6 +507,22 @@ impl Input {
 enum Slot {
     Fixed(String),
     Input(usize),
+    /// `[flag, value]`, or one `flag=value` element when joined.
+    Flag {
+        flag: String,
+        input: usize,
+        join: bool,
+    },
+    /// `[flag]` when the boolean input is true.
+    When {
+        flag: String,
+        input: usize,
+    },
+    /// The literal mapped from the enum value.
+    Map {
+        input: usize,
+        map: BTreeMap<String, String>,
+    },
 }
 #[derive(Debug)]
 enum Authority {
@@ -1163,15 +1204,16 @@ impl CompiledBinding {
         if schema.kind != "object"
             || schema.additional_properties
             || schema.properties.len() > 16
-            || schema.required.len() != schema.properties.len()
             || schema.required.iter().collect::<BTreeSet<_>>().len() != schema.required.len()
             || schema
                 .required
                 .iter()
                 .any(|v| !schema.properties.contains_key(v))
+            // Controller scripts receive every input; only argv tools may omit some.
+            || (controller && schema.required.len() != schema.properties.len())
         {
             return Err(invalid(
-                "Input schema must be a closed flat required object",
+                "Input schema must be a closed flat object; controller inputs are all required",
             ));
         }
         let mut inputs = Vec::with_capacity(schema.properties.len());
@@ -1224,6 +1266,7 @@ impl CompiledBinding {
                 name: name.clone(),
                 domain,
                 choices: property.choices.clone(),
+                optional: !schema.required.contains(&name),
             };
             if let Some(choices) = &input.choices
                 && (choices.is_empty()
@@ -1256,10 +1299,12 @@ impl CompiledBinding {
                     Slot::Fixed(value)
                 }
                 RawSlot::Input(slot) => {
-                    let index = inputs
-                        .iter()
-                        .position(|v| v.name == slot.input)
-                        .ok_or_else(|| invalid("Unknown input mapping"))?;
+                    let index = input_index(&inputs, &slot.input)?;
+                    if inputs[index].optional {
+                        return Err(invalid(
+                            "Optional inputs require a flag, when or map argv slot",
+                        ));
+                    }
                     if !separator && !inputs[index].option_safe() {
                         return Err(invalid(
                             "Unrestricted inputs require a preceding fixed option separator",
@@ -1267,6 +1312,75 @@ impl CompiledBinding {
                     }
                     used[index] = true;
                     Slot::Input(index)
+                }
+                RawSlot::Flag(slot) => {
+                    option_literal(&slot.flag)?;
+                    if separator {
+                        return Err(invalid("Flag slots must precede the option separator"));
+                    }
+                    let index = input_index(&inputs, &slot.input)?;
+                    if matches!(inputs[index].domain, Domain::Boolean) {
+                        return Err(invalid("Flag inputs must be strings or integers"));
+                    }
+                    if slot.join {
+                        if !slot.flag.starts_with("--") || slot.flag.contains('=') {
+                            return Err(invalid("Joined flags must start with -- and omit ="));
+                        }
+                    } else if !inputs[index].option_safe() {
+                        return Err(invalid(
+                            "Flag inputs that may start with - require join = true",
+                        ));
+                    }
+                    used[index] = true;
+                    Slot::Flag {
+                        flag: slot.flag,
+                        input: index,
+                        join: slot.join,
+                    }
+                }
+                RawSlot::When(slot) => {
+                    option_literal(&slot.flag)?;
+                    if separator {
+                        return Err(invalid("Flag slots must precede the option separator"));
+                    }
+                    let index = input_index(&inputs, &slot.when)?;
+                    if !matches!(inputs[index].domain, Domain::Boolean) {
+                        return Err(invalid("when inputs must be booleans"));
+                    }
+                    used[index] = true;
+                    Slot::When {
+                        flag: slot.flag,
+                        input: index,
+                    }
+                }
+                RawSlot::Map(slot) => {
+                    if separator {
+                        return Err(invalid("Map slots must precede the option separator"));
+                    }
+                    let index = input_index(&inputs, &slot.input)?;
+                    let input = &inputs[index];
+                    // The enum is the whole domain: every value maps, and
+                    // every mapping is reachable.
+                    let exact = matches!(input.domain, Domain::String { .. })
+                        && input.choices.as_ref().is_some_and(|choices| {
+                            choices.len() == slot.map.len()
+                                && choices
+                                    .iter()
+                                    .all(|v| v.as_str().is_some_and(|v| slot.map.contains_key(v)))
+                        });
+                    if !exact {
+                        return Err(invalid(
+                            "Map inputs must be strings whose enum equals the map keys",
+                        ));
+                    }
+                    for literal in slot.map.values() {
+                        option_literal(literal)?;
+                    }
+                    used[index] = true;
+                    Slot::Map {
+                        input: index,
+                        map: slot.map,
+                    }
                 }
             });
         }
@@ -1322,8 +1436,14 @@ impl CompiledBinding {
                 .argv
                 .iter()
                 .filter_map(|v| match v {
-                    Slot::Fixed(value) => Some(Cow::Borrowed(value.as_str())),
-                    Slot::Input(_) => None,
+                    Slot::Fixed(value)
+                    | Slot::Flag {
+                        flag: value,
+                        join: false,
+                        ..
+                    }
+                    | Slot::When { flag: value, .. } => Some(Cow::Borrowed(value.as_str())),
+                    Slot::Input(_) | Slot::Flag { .. } | Slot::Map { .. } => None,
                 })
                 .collect();
             binding
@@ -1620,7 +1740,13 @@ impl CompiledBinding {
             .inputs
             .iter()
             .map(|input| {
-                let value = arguments.get(&input.name).ok_or_else(shape)?;
+                let Some(value) = arguments.get(&input.name) else {
+                    return if input.optional {
+                        Ok(Value::Null)
+                    } else {
+                        Err(shape())
+                    };
+                };
                 matched += 1;
                 if !input.matches_type(value) {
                     return Err(shape());

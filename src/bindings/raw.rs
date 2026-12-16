@@ -81,16 +81,46 @@ pub(super) struct RawInterpreter {
     pub(super) program: String,
     pub(super) argv: Vec<String>,
 }
+/// One argv element. Variants are tried in order; each table form rejects
+/// unknown keys, so a table matches exactly one shape.
 #[derive(Deserialize)]
 #[serde(untagged)]
 pub(super) enum RawSlot {
     Fixed(String),
+    /// `{ flag = "-r", input = "role" }`: `[flag, value]`, or `flag=value`
+    /// with `join = true`; nothing when the input is absent.
+    Flag(FlagSlot),
+    /// `{ flag = "--force", when = "force" }`: `[flag]` when the boolean is true.
+    When(WhenSlot),
+    /// `{ input = "mode", map = { delete = "-i" } }`: the literal mapped from
+    /// the enum value.
+    Map(MapSlot),
     Input(InputSlot),
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct InputSlot {
     pub(super) input: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FlagSlot {
+    pub(super) flag: String,
+    pub(super) input: String,
+    #[serde(default)]
+    pub(super) join: bool,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct WhenSlot {
+    pub(super) flag: String,
+    pub(super) when: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MapSlot {
+    pub(super) input: String,
+    pub(super) map: BTreeMap<String, String>,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]

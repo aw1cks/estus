@@ -281,6 +281,36 @@ impl Bindings {
     }
 }
 
+fn scalar_text(value: &Value) -> Result<Cow<'_, str>, ToolError> {
+    Ok(match value {
+        Value::String(value) => Cow::Borrowed(value.as_str()),
+        Value::Bool(value) => Cow::Borrowed(if *value { "true" } else { "false" }),
+        Value::Number(value) => Cow::Owned(value.to_string()),
+        _ => return Err(bound("Invalid named tool inputs")),
+    })
+}
+
+/// Pushes one input value, reusing the first rendering of a repeated number.
+fn push_input<'a>(
+    arguments: &mut Vec<Cow<'a, str>>,
+    numeric_slots: &mut [Option<usize>; 16],
+    index: usize,
+    value: &'a Value,
+) -> Result<(), ToolError> {
+    let text = match value {
+        Value::Number(_) => match numeric_slots[index] {
+            Some(previous) => arguments[previous].clone(),
+            None => {
+                numeric_slots[index] = Some(arguments.len());
+                scalar_text(value)?
+            }
+        },
+        _ => scalar_text(value)?,
+    };
+    arguments.push(text);
+    Ok(())
+}
+
 impl CompiledBinding {
     pub(super) fn activate_with_bundle(
         &mut self,
@@ -409,23 +439,39 @@ impl CompiledBinding {
         let mut arguments: Vec<Cow<'_, str>> = Vec::with_capacity(self.argv.len());
         let mut numeric_slots: [Option<usize>; 16] = [None; 16];
         for slot in &self.argv {
-            let value = match slot {
-                Slot::Fixed(value) => Cow::Borrowed(value.as_str()),
-                Slot::Input(index) => match &request.values[*index] {
-                    Value::String(value) => Cow::Borrowed(value.as_str()),
-                    Value::Bool(value) => Cow::Borrowed(if *value { "true" } else { "false" }),
-                    Value::Number(value) => {
-                        if let Some(previous) = numeric_slots[*index] {
-                            arguments[previous].clone()
-                        } else {
-                            numeric_slots[*index] = Some(arguments.len());
-                            Cow::Owned(value.to_string())
-                        }
+            match slot {
+                Slot::Fixed(value) => arguments.push(Cow::Borrowed(value.as_str())),
+                Slot::Input(index) => push_input(
+                    &mut arguments,
+                    &mut numeric_slots,
+                    *index,
+                    &request.values[*index],
+                )?,
+                Slot::Flag { flag, input, join } => match &request.values[*input] {
+                    Value::Null => {}
+                    value if *join => {
+                        arguments.push(Cow::Owned(format!("{flag}={}", scalar_text(value)?)));
                     }
+                    value => {
+                        arguments.push(Cow::Borrowed(flag.as_str()));
+                        push_input(&mut arguments, &mut numeric_slots, *input, value)?;
+                    }
+                },
+                Slot::When { flag, input } => match &request.values[*input] {
+                    Value::Null | Value::Bool(false) => {}
+                    Value::Bool(true) => arguments.push(Cow::Borrowed(flag.as_str())),
                     _ => return Err(bound("Invalid named tool inputs")),
                 },
-            };
-            arguments.push(value);
+                Slot::Map { input, map } => match &request.values[*input] {
+                    Value::Null => {}
+                    Value::String(choice) => arguments.push(Cow::Borrowed(
+                        map.get(choice)
+                            .ok_or_else(|| bound("Invalid named tool inputs"))?
+                            .as_str(),
+                    )),
+                    _ => return Err(bound("Invalid named tool inputs")),
+                },
+            }
         }
         if !matches!(self.execution, Execution::NativeArgv { .. }) {
             return Err(bound("Controller requires local preparation"));

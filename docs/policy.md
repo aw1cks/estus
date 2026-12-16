@@ -309,6 +309,55 @@ profile grants same-account `sudo` for that user and the tool's fixed program
 through that profile grant. Headless mode still requires `targets`.
 For an Ansible module, see [Define your own Ansible tool](ansible-tools.md).
 
+#### `native_argv` arguments
+
+`argv` is a list of slots, rendered in order. A slot is one of:
+
+| Slot | Renders |
+| --- | --- |
+| `"-l"` | That literal. |
+| `{ input = "name" }` | The input's value as one element. The input must be required. If it can start with `-`, a fixed `"--"` must come before the slot. |
+| `{ flag = "-r", input = "tier" }` | `-r`, then the value, when the input is present; nothing when absent. With `join = true`, one element `--flag=value` (the flag must start with `--` and contain no `=`). |
+| `{ flag = "--force", when = "force" }` | The flag when the boolean input is `true`; nothing when `false` or absent. |
+| `{ input = "mode", map = { delete = "-i", decommission = "--decommission" } }` | The literal mapped from the input's value when present. The input's `enum` must list exactly the map's keys. |
+
+Rules, all checked when the config loads:
+
+- `input_schema` may leave an input out of `required` only if every slot that
+  uses it is a `flag`, `when` or `map` slot. Every input needs at least one slot.
+- A value is never re-parsed as an option. A `flag` slot whose input could start
+  with `-` (a string without `enum`, or an integer that can be negative) must set
+  `join = true`. Plain `{ input }` slots keep the separator rule above.
+- `flag`, `when` and `map` slots must come before a fixed `"--"`.
+- Flags and mapped literals are 2 to 4096 bytes, start with `-`, contain no NUL,
+  and are not `--`.
+- `flag` takes a string or integer input, `when` a boolean, `map` a string with
+  an `enum`. `oneOf` and other alternatives are not supported.
+- Controller scripts receive every input, so their inputs stay required.
+
+The published schema lists optional inputs in `properties` only, and still sets
+`additionalProperties = false`. For a CLI such as
+`account-tool [-r TIER] [--reason=TEXT] [--force] [-i | --decommission] -- ACCOUNT`:
+
+```toml
+[tools.account_change]
+description = "Change an account with the reviewed account-tool"
+revision = "1"
+targets = ["prod"]
+authority = { sudo = "root" }
+effects = ["persistent_write"]
+execution = { kind = "native_argv", program = "/usr/local/bin/account-tool", argv = [
+  { flag = "-r", input = "tier" },
+  { flag = "--reason", input = "reason", join = true },
+  { flag = "--force", when = "force" },
+  { input = "mode", map = { delete = "-i", decommission = "--decommission" } },
+  "--",
+  { input = "account" },
+] }
+input_schema = { type = "object", additionalProperties = false, required = ["account"], properties = { tier = { type = "string", maxLength = 16, enum = ["admin", "ops"] }, reason = { type = "string", maxLength = 128 }, force = { type = "boolean" }, mode = { type = "string", maxLength = 16, enum = ["delete", "decommission"] }, account = { type = "string", maxLength = 32 } } }
+result = { kind = "command" }
+```
+
 ### Use different allowlists on two hosts
 
 An overlay is shared across its targets. To let `web-1` inspect only `eth0` and
