@@ -255,3 +255,11 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 ## License
 
 [AGPL-3.0-or-later](LICENSE).
+
+### Third-party code
+
+The ethtool netlink support shipped to targets includes files vendored from the
+Linux kernel (`tools/net/ynl` and the ethtool netlink spec, tag v6.18), used
+under BSD-3-Clause. See
+[src/native_payload/libraries/README.md](src/native_payload/libraries/README.md)
+and the licence texts in `src/native_payload/libraries/LICENSES/`.

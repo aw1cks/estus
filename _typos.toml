@@ -2,6 +2,12 @@
 extend-exclude = [
     # ASCII-armored OpenPGP fixture: the body and checksum are encoded bytes.
     "tests/fixtures/catalog/packages/signing/test-only-signing-key.asc",
+    # Vendored Linux kernel sources and licence texts, and the spec generated from them.
+    "src/native_payload/libraries/vendor/",
+    "src/native_payload/libraries/LICENSES/",
+    "src/native_payload/libraries/estus_nlspec.py",
+    "src/native_payload/libraries/estus_ynl.py",
+    "src/native_payload/libraries/estus_ethtool_spec.py",
 ]
 
 [default]

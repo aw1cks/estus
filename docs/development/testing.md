@@ -17,6 +17,13 @@ For changes to the Python bootstrap used by collectors, run its framing, executi
 python3 -I -m unittest discover -s src/native_payload -p 'test_bootstrap.py' -v
 ```
 
+For the ethtool netlink library under `src/native_payload/libraries/`, run its tests (they need no kernel), and check that the generated spec matches the vendored YAML:
+
+```sh
+python3 -I -m unittest discover -s src/native_payload -p 'test_ethtool.py' -v
+uvx --with pyyaml python scripts/gen-ethtool-spec.py --check
+```
+
 ## Pick a suite
 
 The integration suites are modules of one test target, `it` (`tests/it/`); pick them with a filter, for example `cargo test --locked --test it -- stdio_policy::`. The catalog guest suites and the Windows suite are targets of their own. Tests that need extra setup are marked ignored; use the [acceptance apps](acceptance.md) rather than turning on all ignored tests at once.

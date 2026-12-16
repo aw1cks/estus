@@ -22,10 +22,14 @@ def invoke(raw):
     return subprocess.run([sys.executable, '-I', '-c', BOOTSTRAP], input=raw,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
 
-def collector_frame(source, request=()):
+def collector_frame(source, request=(), libraries=()):
     # The request is a JSON array of typed values; nothing is stringified here.
     raw = json.dumps(list(request), separators=(',', ':')).encode()
-    return b'ESTUSCL1' + struct.pack('!II', len(source), len(raw)) + source + raw
+    out = b'ESTUSCL1' + struct.pack('!III', len(source), len(raw), len(libraries)) + source + raw
+    for name, code in libraries:
+        encoded = name.encode()
+        out += struct.pack('!HI', len(encoded), len(code)) + encoded + code
+    return out
 
 def wait_until_killed(pid, timeout=2.0):
     """True once pid is gone or a zombie. A killed orphan stays a zombie until
@@ -192,7 +196,7 @@ class Execution(unittest.TestCase):
             b'ESTUSXX1' + valid[8:],
             valid[:-1],
             valid + b'x',
-            b'ESTUSCL1' + struct.pack('!II', 0, 0),
+            b'ESTUSCL1' + struct.pack('!III', 0, 0, 0),
             collector_frame(source, ['ok']) + b'',
         )[:4]:
             with self.subTest(raw=raw[:20]):
@@ -754,6 +758,139 @@ class MutationMark(PortableExecution):
         exec(compile(bootstrap.COLLECTOR_RUNTIME, 'r', 'exec'), namespace)
         runtime = namespace['_make_runtime']([])
         self.assertIsNone(runtime.mutation_started())
+
+class SharedLibraries(unittest.TestCase):
+    """Collector libraries: digest-pinned modules installed before the collector."""
+
+    COLLECTOR = b'import estus_top\nprint(estus_top.VALUE)\n'
+    MODULES = [
+        ('estus_base', b'VALUE = 41\n'),
+        ('estus_top', b'import estus_base\nVALUE = estus_base.VALUE + 1\n'),
+    ]
+
+    def descriptors(self, modules):
+        return [{'name': name, 'sha256': hashlib.sha256(code).hexdigest(), 'len': len(code)}
+                for name, code in modules]
+
+    def run_with(self, modules, source=None, descriptors=None, region=None, **spec_overrides):
+        source = self.COLLECTOR if source is None else source
+        spec = {'schema': 1, 'operation': 'execute', 'id': 'lib-call', 'requirements': REQ,
+                'sha256': hashlib.sha256(source).hexdigest(), 'request': [],
+                'timeout': 5, 'output_limit': 4096,
+                'libraries': self.descriptors(modules) if descriptors is None else descriptors}
+        spec.update(spec_overrides)
+        if region is None:
+            region = source + b''.join(code for _, code in modules)
+        result = invoke(frame(spec, region))
+        return result.returncode, json.loads(result.stdout)
+
+    def assertRefused(self, outcome):
+        exit_code, evidence = outcome
+        self.assertEqual(exit_code, 70, evidence)
+        self.assertEqual(evidence['phase'], 'rejected')
+        self.assertNotIn('stdout', evidence)
+
+    def test_collector_imports_modules_installed_in_order(self):
+        exit_code, evidence = self.run_with(self.MODULES)
+        self.assertEqual(exit_code, 0, evidence)
+        self.assertEqual(evidence['phase'], 'complete')
+        self.assertEqual(evidence['stdout'], '42\n')
+
+    def test_declared_stdlib_requirements_are_accepted(self):
+        requirements = dict(REQ, modules=['socket', 'struct', 'array', 'errno', 'os'])
+        exit_code, evidence = self.run_with(self.MODULES, requirements=requirements)
+        self.assertEqual(exit_code, 0, evidence)
+        self.assertEqual(evidence['stdout'], '42\n')
+
+    def test_a_module_listed_after_its_importer_fails_the_collector_not_the_protocol(self):
+        exit_code, evidence = self.run_with(self.MODULES[::-1])
+        self.assertEqual(exit_code, 1, evidence)
+        self.assertEqual(evidence['phase'], 'complete')
+
+    def test_tampered_or_resized_module_bytes_are_refused(self):
+        digests = self.descriptors(self.MODULES)
+        tampered = [('estus_base', b'VALUE = 99\n'), self.MODULES[1]]
+        self.assertRefused(self.run_with(tampered, descriptors=digests))
+        # Same digest but a shifted boundary: bytes move between modules.
+        shifted = [dict(digests[0], len=digests[0]['len'] + 1),
+                   dict(digests[1], len=digests[1]['len'] - 1)]
+        self.assertRefused(self.run_with(self.MODULES, descriptors=shifted))
+        # Declared lengths exceed the bytes that arrived.
+        self.assertRefused(self.run_with(self.MODULES, region=self.COLLECTOR))
+        # The collector source is still pinned separately.
+        self.assertRefused(self.run_with(self.MODULES, sha256='0' * 64))
+
+    def test_malformed_names_and_descriptors_are_refused(self):
+        good = self.descriptors(self.MODULES)
+        for name in ('estus_runtime', 'os', 'Estus_base', 'estus_', 'estus_a-b', 'estus_' + 'a' * 57,
+                     'estus_base\n', 7):
+            with self.subTest(name=name):
+                bad = [dict(good[0], name=name), good[1]]
+                self.assertRefused(self.run_with(self.MODULES, descriptors=bad))
+        for bad in ([good[0], good[0]],
+                    [dict(good[0], sha256=good[0]['sha256'].upper()), good[1]],
+                    [dict(good[0], len=True), good[1]],
+                    [dict(good[0], len=-1), good[1]],
+                    [dict(good[0], extra=1), good[1]],
+                    [{'name': 'estus_base', 'len': 1}],
+                    {'estus_base': 1}, 'estus_base'):
+            with self.subTest(bad=bad):
+                self.assertRefused(self.run_with(self.MODULES, descriptors=bad))
+
+    def test_module_count_and_total_size_are_bounded(self):
+        bootstrap = load_bootstrap()
+        small = [('estus_m%d' % index, b'#\n') for index in range(bootstrap.MAX_LIBRARY_MODULES)]
+        exit_code, evidence = self.run_with(small, source=b'print(1)\n')
+        self.assertEqual(exit_code, 0, evidence)
+        self.assertRefused(self.run_with(
+            small + [('estus_extra', b'#\n')], source=b'print(1)\n'))
+        exact = [('estus_big', b'#' * bootstrap.MAX_LIBRARY_BYTES)]
+        exit_code, evidence = self.run_with(exact, source=b'print(1)\n')
+        self.assertEqual(exit_code, 0, evidence)
+        self.assertRefused(self.run_with(
+            [('estus_big', b'#' * (bootstrap.MAX_LIBRARY_BYTES + 1))], source=b'print(1)\n'))
+        # The total counts across modules, not per module.
+        half = bootstrap.MAX_LIBRARY_BYTES // 2 + 1
+        self.assertRefused(self.run_with(
+            [('estus_a', b'#' * half), ('estus_b', b'#' * half)], source=b'print(1)\n'))
+
+    def test_ansiballz_never_carries_libraries(self):
+        wrapper = b'def _ansiballz_main(**kwargs):\n    pass\n'
+        zip_bytes = b'PK\x05\x06' + b'\x00' * 18
+        spec = {'schema': 1, 'operation': 'ansiballz', 'id': 'abz', 'requirements': REQ,
+                'wrapper_len': len(wrapper), 'wrapper_sha256': hashlib.sha256(wrapper).hexdigest(),
+                'zip_sha256': hashlib.sha256(zip_bytes).hexdigest(),
+                'ansible_module': 'stat', 'module_fqn': 'ansible.modules.stat',
+                'serialization_profile': 'legacy', 'params': {'ANSIBLE_MODULE_ARGS': {}},
+                'timeout': 5, 'output_limit': 4096,
+                'libraries': self.descriptors(self.MODULES)}
+        result = invoke(frame(spec, wrapper + zip_bytes))
+        self.assertEqual(result.returncode, 70)
+        self.assertEqual(json.loads(result.stdout)['phase'], 'rejected')
+
+    def harness(self, raw):
+        module = load_bootstrap()
+        return subprocess.run(
+            [sys.executable, '-I', '-c', module.COLLECTOR_HARNESS], input=raw,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
+
+    def test_harness_installs_modules_and_refuses_bad_library_frames(self):
+        ok = self.harness(collector_frame(self.COLLECTOR, (), self.MODULES))
+        self.assertEqual((ok.returncode, ok.stdout), (0, b'42\n'), ok.stderr)
+        bad_frames = [
+            collector_frame(self.COLLECTOR, (), [('estus_runtime', b'VALUE = 1\n')]),
+            collector_frame(self.COLLECTOR, (), [('os', b'VALUE = 1\n')]),
+            collector_frame(self.COLLECTOR, (), [self.MODULES[0], self.MODULES[0]]),
+            collector_frame(self.COLLECTOR, (), [('estus_m%d' % i, b'#') for i in range(9)]),
+            collector_frame(self.COLLECTOR, (), [('estus_big', b'#' * 1048577)]),
+            collector_frame(self.COLLECTOR, (), self.MODULES)[:-1],
+            collector_frame(self.COLLECTOR, (), self.MODULES) + b'x',
+        ]
+        for raw in bad_frames:
+            with self.subTest(raw=raw[:24]):
+                refused = self.harness(raw)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertEqual(refused.stdout, b'')
 
 class PackagePrestate(unittest.TestCase):
     def test_apk_database_changes_invalidate_prestate(self):

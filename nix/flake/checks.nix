@@ -57,7 +57,11 @@
         touch "$out"
       '';
       checks.bootstrap-tests = pkgs.runCommand "estus-bootstrap-tests" {
-        nativeBuildInputs = [ pkgs.python3 ];
+        # util-linux and iproute2 let the live-kernel ethtool tests build a
+        # veth pair in a private user and network namespace (skipped if the
+        # sandbox forbids it; `lo` is always tested on Linux).
+        nativeBuildInputs = [ pkgs.python3 ]
+          ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.util-linux pkgs.iproute2 ];
       } ''
         # Keep the repository layout: the allowlist regression imports a shipped
         # collector from catalog/payloads relative to src/native_payload.
@@ -65,6 +69,16 @@
         cp -r ${commonArgs.src}/src/native_payload src/native_payload
         cp -r ${commonArgs.src}/catalog catalog
         python3 -I -m unittest discover -s src/native_payload -p 'test_bootstrap.py' -v
+        python3 -I -m unittest discover -s src/native_payload -p 'test_ethtool.py' -v
+        python3 -I -m unittest discover -s src/native_payload -p 'test_ethtool_kernel.py' -v
+        touch "$out"
+      '';
+      # The generated ethtool netlink spec must match the vendored YAML.
+      checks.ethtool-spec = pkgs.runCommand "estus-ethtool-spec" {
+        nativeBuildInputs = [ (pkgs.python3.withPackages (ps: [ ps.pyyaml ])) ];
+      } ''
+        cd ${sourceRoot}
+        python3 scripts/gen-ethtool-spec.py --check
         touch "$out"
       '';
       # The OMP approval-guard extension's tests. No dependencies, so no
@@ -91,6 +105,7 @@
             if res.returncode != 0:
                 sys.exit(res.returncode)
         check("3.8", [src / "src/native_payload/bootstrap.py", src / "src/native_payload/prestate.py"])
+        check("3.8", sorted((src / "src/native_payload/libraries").glob("estus_*.py")))
         check("3.8", [src / "python/estus/__init__.py", src / "python/estus/_windows.py"])
         # setup.py only runs at build time, under the pinned setuptools.
         check("3.10", [src / "setup.py"])
@@ -104,7 +119,8 @@
         # A NameError only surfaces when the collector runs on a target, and the
         # parser tables do not reach every code path; reject undefined names here.
         undefined = subprocess.run(
-            ["pyflakes", *[str(p) for p in sorted((src / "catalog/payloads").glob("*/collector.py"))]],
+            ["pyflakes", *[str(p) for p in sorted((src / "catalog/payloads").glob("*/collector.py"))],
+             *[str(p) for p in sorted((src / "src/native_payload/libraries").glob("estus_*.py"))]],
             check=False, capture_output=True, text=True,
         ).stdout.splitlines()
         undefined = [line for line in undefined if "undefined name" in line]
