@@ -2,7 +2,7 @@
 use crate::{
     audit,
     config::IdentityRole,
-    reply::{ErrorCode, ToolError},
+    reply::{ErrorCode, SshConnectReason, ToolError},
 };
 use futures_util::FutureExt;
 use openssh::Session;
@@ -109,13 +109,17 @@ struct State {
 #[derive(Clone, Copy, Debug)]
 enum Failure {
     Launch,
-    Connect,
+    /// The master exited or could not be reached before it was ready.
+    Connect(SshConnectReason),
     Timeout,
     Cancelled,
     Lost,
 }
 
 impl Failure {
+    /// A connect failure whose cause is not (yet) classified.
+    const CONNECT: Self = Self::Connect(SshConnectReason::Unknown);
+
     fn error(self) -> ToolError {
         match self {
             Self::Launch => ToolError::new(
@@ -123,7 +127,7 @@ impl Failure {
                 super::SPAWN_FAILED_MESSAGE,
                 false,
             ),
-            Self::Connect => ToolError::SSH_CONNECT_FAILED,
+            Self::Connect(reason) => ToolError::ssh_connect_failed(reason),
             Self::Timeout => {
                 ToolError::new(ErrorCode::Timeout, "SSH connection deadline expired", false)
             }
@@ -139,6 +143,14 @@ impl Failure {
     }
 }
 
+/// Appends `chunk`, keeping only the last [`super::DIAGNOSTIC_TAIL_BYTES`] bytes.
+fn keep_tail(tail: &mut Vec<u8>, chunk: &[u8]) {
+    let chunk = &chunk[chunk.len().saturating_sub(super::DIAGNOSTIC_TAIL_BYTES)..];
+    let excess = (tail.len() + chunk.len()).saturating_sub(super::DIAGNOSTIC_TAIL_BYTES);
+    tail.drain(..excess);
+    tail.extend_from_slice(chunk);
+}
+
 /// Native mux reports a failed channel only after the request may have reached
 /// the master, so no channel error proves that nothing started remotely.
 #[derive(Clone, Copy, Debug)]
@@ -150,6 +162,10 @@ impl NotDispatched {
     }
 
     pub(crate) fn message(self) -> &'static str {
+        match self {}
+    }
+
+    pub(crate) fn connect_reason(self) -> Option<SshConnectReason> {
         match self {}
     }
 }
@@ -551,7 +567,7 @@ impl Pool {
                             .session
                             .as_ref()
                             .map(Arc::clone)
-                            .ok_or_else(|| Failure::Connect.error())?,
+                            .ok_or_else(|| Failure::CONNECT.error())?,
                     )
                 }
             };
@@ -637,6 +653,8 @@ struct Master {
     child: Option<Child>,
     directory: Option<TempDir>,
     drain: Option<JoinHandle<()>>,
+    /// Last bytes of the master's stderr; see [`keep_tail`].
+    stderr_tail: Arc<Mutex<Vec<u8>>>,
     finalizer: Option<EntryFinalizer>,
 }
 
@@ -761,13 +779,17 @@ impl Master {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         let mut child = command.spawn().map_err(|_| Failure::Launch)?;
+        // Keep a bounded tail of ssh's diagnostics: it is classified into a fixed
+        // reason if the master fails, and never forwarded.
+        let stderr_tail = Arc::new(Mutex::new(Vec::new()));
         let drain = child.stderr.take().map(|mut stderr| {
+            let tail = Arc::clone(&stderr_tail);
             tokio::spawn(async move {
-                let mut discard = [0_u8; 8192];
+                let mut chunk = [0_u8; 8192];
                 loop {
-                    match stderr.read(&mut discard).await {
+                    match stderr.read(&mut chunk).await {
                         Ok(0) | Err(_) => break,
-                        Ok(_) => {}
+                        Ok(n) => keep_tail(&mut lock(&tail), &chunk[..n]),
                     }
                 }
             })
@@ -778,6 +800,7 @@ impl Master {
                 child: Some(child),
                 directory: Some(directory),
                 drain,
+                stderr_tail,
                 finalizer: None,
             },
             session,
@@ -837,6 +860,13 @@ impl Master {
             diagnostic("master_socket_cleanup_failed");
         }
         status
+    }
+
+    /// The master exited before it was ready: classify what it wrote to stderr.
+    async fn connect_failure(&mut self) -> Failure {
+        // The child has exited; collect whatever the drain still holds.
+        self.finish_drain().await;
+        Failure::Connect(super::classify_connect_failure(&lock(&self.stderr_tail)))
     }
 
     async fn finish_drain(&mut self) {
@@ -938,8 +968,8 @@ async fn ready(
         .directory
         .as_ref()
         .map(|dir| dir.path().join("c"))
-        .ok_or(Failure::Connect)?;
-    let child = master.child.as_mut().ok_or(Failure::Connect)?;
+        .ok_or(Failure::CONNECT)?;
+    let child = master.child.as_mut().ok_or(Failure::CONNECT)?;
     // Wait for OpenSSH to bind the Unix control socket before spawning `ssh -O check`.
     while tokio::fs::symlink_metadata(&socket).await.is_err() {
         tokio::select! {
@@ -948,7 +978,7 @@ async fn ready(
             _ = control.shutdown.cancelled() => return Err(Failure::Cancelled),
             _ = control.stopping.cancelled() => return Err(Failure::Cancelled),
             _ = connect_deadline(control.deadline) => return Err(Failure::Timeout),
-            _ = child.wait() => return Err(Failure::Connect),
+            _ = child.wait() => return Err(Failure::CONNECT),
             _ = sleep(SOCKET_POLL) => {}
         }
     }
@@ -959,7 +989,7 @@ async fn ready(
             _ = control.shutdown.cancelled() => return Err(Failure::Cancelled),
             _ = control.stopping.cancelled() => return Err(Failure::Cancelled),
             _ = connect_deadline(control.deadline) => return Err(Failure::Timeout),
-            _ = child.wait() => return Err(Failure::Connect),
+            _ = child.wait() => return Err(Failure::CONNECT),
             result = session.check() => if result.is_ok() { return Ok(()) }
         }
         tokio::select! {
@@ -968,7 +998,7 @@ async fn ready(
             _ = control.shutdown.cancelled() => return Err(Failure::Cancelled),
             _ = control.stopping.cancelled() => return Err(Failure::Cancelled),
             _ = connect_deadline(control.deadline) => return Err(Failure::Timeout),
-            _ = child.wait() => return Err(Failure::Connect),
+            _ = child.wait() => return Err(Failure::CONNECT),
             _ = sleep(READINESS_POLL) => {}
         }
     }
@@ -1116,7 +1146,10 @@ async fn run_entry(
             socket.as_deref(),
             control.launcher.as_ref(),
         );
-        let result = ready(master, session, &entry, &control).await;
+        let result = match ready(master, session, &entry, &control).await {
+            Err(Failure::Connect(_)) => Err(master.connect_failure().await),
+            other => other,
+        };
         {
             let mut state = lock(&entry.state);
             if let Err(failure) = result {
@@ -1352,6 +1385,7 @@ mod tests {
             child: Some(child),
             directory: Some(directory),
             drain: None,
+            stderr_tail: Arc::default(),
             finalizer: Some(EntryFinalizer {
                 owner: Arc::downgrade(&pool),
                 key: key.clone(),
@@ -1774,5 +1808,105 @@ mod tests {
             std::os::unix::net::UnixListener::bind(&too_long).is_err(),
             "the bound is not tight: one byte more also binds"
         );
+    }
+
+    #[test]
+    fn stderr_tail_keeps_only_the_most_recent_bytes() {
+        let limit = crate::ssh::DIAGNOSTIC_TAIL_BYTES;
+        let mut tail = Vec::new();
+        keep_tail(&mut tail, b"early");
+        assert_eq!(tail, b"early");
+        keep_tail(&mut tail, &vec![b'a'; limit - 2]);
+        assert_eq!(tail.len(), limit);
+        assert!(tail.starts_with(b"ly"));
+        // A chunk larger than the bound replaces the tail with its own end.
+        let mut chunk = vec![b'b'; limit];
+        chunk.extend_from_slice(b"end");
+        keep_tail(&mut tail, &chunk);
+        assert_eq!(tail.len(), limit);
+        assert!(tail.ends_with(b"bend"));
+        assert!(!tail.contains(&b'a'));
+    }
+
+    /// Runs `script` as the `--ssh` executable and returns how acquiring fails.
+    async fn failing_master(script: &str) -> ToolError {
+        let directory = tempfile::tempdir().unwrap();
+        let ssh = directory.path().join("fake-ssh");
+        {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o700)
+                .open(&ssh)
+                .unwrap();
+            file.write_all(format!("#!/bin/sh\n{script}\n").as_bytes())
+                .unwrap();
+        }
+        let pool = Pool::new(ssh, None, Duration::from_secs(10), CancellationToken::new());
+        let error = pool
+            .acquire(
+                "alpha",
+                "alice@host.example.test",
+                IdentityRole::Ordinary,
+                Instant::now() + Duration::from_secs(10),
+                &CancellationToken::new(),
+            )
+            .await
+            .err()
+            .expect("a master that exits cannot be leased");
+        pool.shutdown().await;
+        error
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn failed_master_reports_the_classified_reason_and_nothing_of_stderr() {
+        let error = failing_master(
+            "echo 'alice@host.example.test: Permission denied (publickey).' >&2; exit 255",
+        )
+        .await;
+        assert_eq!(error.code(), ErrorCode::SshConnectFailed);
+        assert_eq!(
+            error.connect_reason,
+            Some(SshConnectReason::AuthenticationFailed)
+        );
+        assert_eq!(
+            error.message,
+            SshConnectReason::AuthenticationFailed.message()
+        );
+        let wire = serde_json::to_string(&error).unwrap();
+        assert!(
+            wire.contains(r#""connect_reason":"authentication_failed""#),
+            "{wire}"
+        );
+        assert!(
+            !wire.contains("alice") && !wire.contains("example.test"),
+            "{wire}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn failed_master_classifies_the_last_lines_of_a_long_stderr() {
+        // Far more than the retained tail, ending in the line that matters.
+        let error = failing_master(
+            "head -c 20000 /dev/zero | tr '\\000' x >&2; echo >&2; \
+             echo 'ssh: connect to host host.example.test port 22: Connection refused' >&2; exit 255",
+        )
+        .await;
+        assert_eq!(error.code(), ErrorCode::SshConnectFailed);
+        assert_eq!(
+            error.connect_reason,
+            Some(SshConnectReason::ConnectionRefused)
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn failed_master_with_unrecognized_stderr_is_unknown() {
+        let error = failing_master("echo 'something nobody has seen before' >&2; exit 255").await;
+        assert_eq!(error.code(), ErrorCode::SshConnectFailed);
+        assert_eq!(error.connect_reason, Some(SshConnectReason::Unknown));
+        assert_eq!(error.message, SshConnectReason::Unknown.message());
+        let silent = failing_master("exit 255").await;
+        assert_eq!(silent.connect_reason, Some(SshConnectReason::Unknown));
     }
 }

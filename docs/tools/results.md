@@ -78,9 +78,27 @@ Generic SSH commands report `termination`, `exit_code` (nullable), and `remote_m
 | Where it appears | What it means |
 | --- | --- |
 | Top-level JSON-RPC `error` | The request failed at the protocol level. An unknown or unpublished tool, or arguments with the wrong shape, can produce `-32602` (invalid params). For an argument-shape rejection, Estus can include `error.data` with `code: "invalid_argument"`, `phase: "argument_shape"`, `schema_path`, and `constraint`. Compare the request with `tools/list`. |
-| `result.structuredContent.error` | The tool rejected or could not complete the call. Wrong bounds or disallowed values can produce a tool error before any connection, even when the arguments have the right types. Tool errors have `code`, `message`, and `remote_state_unknown`. A payload failure can add a fixed `reason`; a projection error can add `schema_path` and `constraint`. Local controller errors have only `code` and `message`. |
+| `result.structuredContent.error` | The tool rejected or could not complete the call. Wrong bounds or disallowed values can produce a tool error before any connection, even when the arguments have the right types. Tool errors have `code`, `message`, and `remote_state_unknown`. A payload failure can add a fixed `reason`; a failed SSH connection can add a fixed `connect_reason`; a projection error can add `schema_path` and `constraint`. Local controller errors have only `code` and `message`. |
 
 Use the fixed codes in [troubleshooting](../troubleshooting.md#error-codes) rather than matching human-readable messages. Validation diagnostics do not echo unknown keys, caller values, or backend stderr.
+
+## `ssh_connect_failed` reasons
+
+When OpenSSH cannot bring up the connection, the error adds `connect_reason`, a fixed code taken from OpenSSH's own diagnostics. The message is a fixed sentence per reason. Estus never returns ssh's text, host names or paths. The same code is in the `finish` audit record. If the cause is not recognised, or the connection failed another way, the reason is `unknown` or absent.
+
+| `connect_reason` | Meaning |
+| --- | --- |
+| `host_key_verification_failed` | The host key is unknown or not trusted (`Host key verification failed`). |
+| `host_key_changed` | The host key differs from the one in `known_hosts`. |
+| `authentication_failed` | The server rejected every login method (`Permission denied`). |
+| `connection_refused` | Nothing accepted the connection on that address and port. |
+| `connection_timed_out` | The server did not answer in time. |
+| `name_resolution_failed` | The host name could not be resolved. |
+| `network_unreachable` | No route to the host, or the network is unreachable. |
+| `proxy_failed` | A `ProxyJump` or `ProxyCommand` hop failed. |
+| `unknown` | ssh failed with a message Estus does not recognise. |
+
+Run `estus doctor --target <host>` locally for the same reason in its `ssh` check.
 
 ## Read retained output
 

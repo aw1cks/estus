@@ -349,6 +349,70 @@ impl PayloadFailureReason {
     }
 }
 
+// A closed, fixed set: the classifier never forwards ssh's own text, which can
+// carry host names, addresses and paths. The doc line below is published in
+// every tool's output schema, so it stays short.
+/// Why OpenSSH could not connect; `unknown` when unclassified.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SshConnectReason {
+    HostKeyVerificationFailed,
+    HostKeyChanged,
+    AuthenticationFailed,
+    ConnectionRefused,
+    ConnectionTimedOut,
+    NameResolutionFailed,
+    NetworkUnreachable,
+    ProxyFailed,
+    Unknown,
+}
+
+impl SshConnectReason {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::HostKeyVerificationFailed => "host_key_verification_failed",
+            Self::HostKeyChanged => "host_key_changed",
+            Self::AuthenticationFailed => "authentication_failed",
+            Self::ConnectionRefused => "connection_refused",
+            Self::ConnectionTimedOut => "connection_timed_out",
+            Self::NameResolutionFailed => "name_resolution_failed",
+            Self::NetworkUnreachable => "network_unreachable",
+            Self::ProxyFailed => "proxy_failed",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    pub(crate) const fn message(self) -> &'static str {
+        match self {
+            Self::HostKeyVerificationFailed => {
+                "SSH connection failed: host key verification failed (the host key is unknown or not trusted); run `estus doctor --target <host>` outside MCP"
+            }
+            Self::HostKeyChanged => {
+                "SSH connection failed: the host key differs from the one in known_hosts; verify the change out of band before updating known_hosts"
+            }
+            Self::AuthenticationFailed => {
+                "SSH connection failed: the server rejected authentication; check the user, key and agent with `estus doctor --target <host>` outside MCP"
+            }
+            Self::ConnectionRefused => {
+                "SSH connection failed: connection refused; check the host address and port, and that sshd is running"
+            }
+            Self::ConnectionTimedOut => {
+                "SSH connection failed: connection timed out; check the host address, port and firewall"
+            }
+            Self::NameResolutionFailed => {
+                "SSH connection failed: the host name could not be resolved; check the SSH alias or host name"
+            }
+            Self::NetworkUnreachable => {
+                "SSH connection failed: no route to the host or network unreachable; check the network and routing"
+            }
+            Self::ProxyFailed => {
+                "SSH connection failed: the ProxyJump or ProxyCommand connection failed; check the proxy or jump host"
+            }
+            Self::Unknown => SSH_CONNECT_FAILED_MESSAGE,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct ToolError {
     code: ErrorCode,
@@ -356,6 +420,8 @@ pub struct ToolError {
     pub remote_state_unknown: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<PayloadFailureReason>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connect_reason: Option<SshConnectReason>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub schema_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -377,9 +443,19 @@ impl ToolError {
             message: Cow::Borrowed(message),
             remote_state_unknown,
             reason: None,
+            connect_reason: None,
             schema_path: None,
             constraint: None,
         }
+    }
+
+    /// A failed connection with the closed reason OpenSSH's diagnostics map to.
+    /// Windows builds the same error from its `NotDispatched` code instead.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub(crate) const fn ssh_connect_failed(reason: SshConnectReason) -> Self {
+        let mut error = Self::new(ErrorCode::SshConnectFailed, reason.message(), false);
+        error.connect_reason = Some(reason);
+        error
     }
 
     pub const fn code(&self) -> ErrorCode {
@@ -392,6 +468,7 @@ impl ToolError {
             message: Cow::Owned(message),
             remote_state_unknown: false,
             reason: None,
+            connect_reason: None,
             schema_path: None,
             constraint: None,
         }
@@ -409,6 +486,7 @@ impl ToolError {
             message: Cow::Owned(message),
             remote_state_unknown: false,
             reason: None,
+            connect_reason: None,
             schema_path: Some(trimmed),
             constraint: Some(constraint),
         }
@@ -423,6 +501,7 @@ impl ToolError {
             message: Cow::Borrowed(reason.message()),
             remote_state_unknown,
             reason: Some(reason),
+            connect_reason: None,
             schema_path: None,
             constraint: None,
         }
@@ -952,6 +1031,39 @@ mod tests {
             assert_eq!(serialized["code"], *expected);
             assert!(serialized["message"].is_string());
             assert!(serialized.get("remote_state_unknown").is_none());
+        }
+    }
+}
+
+#[cfg(test)]
+mod connect_reason_tests {
+    use super::*;
+
+    #[test]
+    fn connect_failure_wire_shape_carries_a_fixed_reason_and_message() {
+        let all = [
+            SshConnectReason::HostKeyVerificationFailed,
+            SshConnectReason::HostKeyChanged,
+            SshConnectReason::AuthenticationFailed,
+            SshConnectReason::ConnectionRefused,
+            SshConnectReason::ConnectionTimedOut,
+            SshConnectReason::NameResolutionFailed,
+            SshConnectReason::NetworkUnreachable,
+            SshConnectReason::ProxyFailed,
+            SshConnectReason::Unknown,
+        ];
+        for reason in all {
+            let value = serde_json::to_value(ToolError::ssh_connect_failed(reason)).unwrap();
+            assert_eq!(
+                value,
+                serde_json::json!({
+                    "code": "ssh_connect_failed",
+                    "message": reason.message(),
+                    "remote_state_unknown": false,
+                    "connect_reason": reason.as_str(),
+                })
+            );
+            assert!(!reason.message().contains(['\n', '\r']));
         }
     }
 }

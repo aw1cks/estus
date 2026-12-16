@@ -119,6 +119,8 @@ struct Record<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     error_code: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    connect_reason: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     remote_state_unknown: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     owned_group_cleanup: Option<GroupCleanup>,
@@ -136,17 +138,25 @@ impl<'a> Metadata<'a> {
         exit_code: Option<i32>,
         error: Option<&ToolError>,
     ) {
-        emit_in_span(
-            self.call.span(),
-            &self.record(
+        let controller = matches!(self.identity_role, IdentityRole::Controller);
+        emit_in_span(self.call.span(), &{
+            let mut record = self.record(
                 event,
                 duration_ms,
                 exit_code,
                 error.map(|error| ErrorCode::as_str(error.code())),
                 duration_ms.map(|_| error.is_some_and(|error| error.remote_state_unknown)),
                 None,
-            ),
-        );
+            );
+            // A fixed reason code only: never ssh's own text, which names hosts.
+            // Controller records carry no target detail.
+            if !controller {
+                record.connect_reason = error
+                    .and_then(|error| error.connect_reason)
+                    .map(crate::reply::SshConnectReason::as_str);
+            }
+            record
+        });
     }
 
     fn record(
@@ -191,6 +201,7 @@ impl<'a> Metadata<'a> {
             duration_ms,
             exit_code,
             error_code,
+            connect_reason: None,
             remote_state_unknown: if controller {
                 None
             } else {

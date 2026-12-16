@@ -6,7 +6,7 @@
 //! concurrency bounds, and cancellation semantics.
 use crate::{
     config::IdentityRole,
-    reply::{ErrorCode, ToolError},
+    reply::{ErrorCode, SshConnectReason, ToolError},
 };
 use shell_escape::unix::escape as posix_escape;
 use std::{
@@ -86,28 +86,35 @@ pub(crate) enum SshError {
     Launch(#[source] io::Error),
     /// `ssh.exe` failed before user authentication, so no command was sent.
     #[error("ssh connection failed before authentication")]
-    Unauthenticated,
+    Unauthenticated(SshConnectReason),
 }
 
 /// Transport failure proving that no remote command started.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum NotDispatched {
     Spawn,
-    Connect,
+    Connect(SshConnectReason),
 }
 
 impl NotDispatched {
     pub(crate) fn code(self) -> ErrorCode {
         match self {
             Self::Spawn => ErrorCode::SshSpawnFailed,
-            Self::Connect => ErrorCode::SshConnectFailed,
+            Self::Connect(_) => ErrorCode::SshConnectFailed,
         }
     }
 
     pub(crate) fn message(self) -> &'static str {
         match self {
             Self::Spawn => super::SPAWN_FAILED_MESSAGE,
-            Self::Connect => crate::reply::SSH_CONNECT_FAILED_MESSAGE,
+            Self::Connect(reason) => reason.message(),
+        }
+    }
+
+    pub(crate) fn connect_reason(self) -> Option<SshConnectReason> {
+        match self {
+            Self::Spawn => None,
+            Self::Connect(reason) => Some(reason),
         }
     }
 }
@@ -115,7 +122,7 @@ impl NotDispatched {
 pub(crate) fn not_dispatched(error: &SshError) -> Option<NotDispatched> {
     match error {
         SshError::Launch(_) => Some(NotDispatched::Spawn),
-        SshError::Unauthenticated => Some(NotDispatched::Connect),
+        SshError::Unauthenticated(reason) => Some(NotDispatched::Connect(*reason)),
         _ => None,
     }
 }
@@ -293,10 +300,11 @@ impl Child<'_> {
         let status = self.inner.wait().await.map_err(SshError::ChildIo)?;
         // ssh exits 255 on its own failures, which a remote command can also do.
         if status.code() == Some(255) {
-            return Err(if authenticated(&self.log.path().join(LOG_FILE)).await {
+            let log = self.log.path().join(LOG_FILE);
+            return Err(if authenticated(&log).await {
                 SshError::Disconnected
             } else {
-                SshError::Unauthenticated
+                SshError::Unauthenticated(failure_reason(&log).await)
             });
         }
         Ok(status)
@@ -332,6 +340,25 @@ async fn authenticated(log: &Path) -> bool {
         || bytes
             .windows(AUTHENTICATED.len())
             .any(|window| window == AUTHENTICATED)
+}
+
+/// Why an `ssh.exe` that never authenticated failed, from the end of its log.
+async fn failure_reason(log: &Path) -> SshConnectReason {
+    let Ok(file) = tokio::fs::File::open(log).await else {
+        return SshConnectReason::Unknown;
+    };
+    let mut bytes = Vec::new();
+    if file
+        .take(LOG_SCAN_LIMIT)
+        .read_to_end(&mut bytes)
+        .await
+        .is_err()
+    {
+        return SshConnectReason::Unknown;
+    }
+    super::classify_connect_failure(
+        &bytes[bytes.len().saturating_sub(super::DIAGNOSTIC_TAIL_BYTES)..],
+    )
 }
 
 /// Master availability is independent of whether a remote operation completed.
@@ -684,5 +711,32 @@ mod tests {
         std::fs::remove_file(&log).unwrap();
         std::fs::create_dir(&log).unwrap();
         assert!(authenticated(&log).await);
+    }
+}
+
+#[cfg(test)]
+mod reason_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_unauthenticated_failure_is_classified_from_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join(LOG_FILE);
+        // No log at all: nothing to classify.
+        assert_eq!(failure_reason(&log).await, SshConnectReason::Unknown);
+        std::fs::write(
+            &log,
+            "ssh: Could not resolve hostname host: No such host is known.\r\n",
+        )
+        .unwrap();
+        assert_eq!(
+            failure_reason(&log).await,
+            SshConnectReason::NameResolutionFailed
+        );
+        std::fs::write(&log, "user@host: Permission denied (publickey).\r\n").unwrap();
+        assert_eq!(
+            failure_reason(&log).await,
+            SshConnectReason::AuthenticationFailed
+        );
     }
 }
