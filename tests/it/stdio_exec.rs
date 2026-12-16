@@ -659,6 +659,64 @@ async fn audit_records_carry_call_and_process_ids_on_stderr_and_in_the_file_sink
 }
 
 #[tokio::test]
+async fn audit_arguments_reach_the_file_sink_and_never_stderr() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let audit = directory.path().join("audit.jsonl");
+    let config = directory.path().join("operator.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "[audit]\nfile = {audit:?}\narguments = 'full'\n[targets.only]\nssh_host = 'never-connected.invalid'\n"
+        ),
+    )?;
+    let mut server = Server::start(&["--config", config.to_str().context("config path")?])?;
+    let scenario = async {
+        server.initialize().await?;
+        server
+            .send(json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+                "params":{"name":"observe_targets","arguments":{"zz":"ARGUMENT_SECRET","aa":[1,{"y":2,"x":1}]}}}))
+            .await?;
+        server.response(2).await?;
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    let finished = server.finish().await;
+    scenario?;
+    let (status, stderr) = finished?;
+    ensure!(status.success());
+    ensure!(
+        !String::from_utf8_lossy(&stderr).contains("ARGUMENT_SECRET"),
+        "arguments reached stderr"
+    );
+    let records: Vec<Value> = std::fs::read(&audit)?
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| Ok(serde_json::from_slice(line)?))
+        .collect::<Result<_>>()?;
+    // Unknown arguments make the call a `reject`; it still records them.
+    let recorded = records
+        .iter()
+        .find(|record| record["tool"] == "observe_targets" && record.get("arguments").is_some())
+        .context("record with arguments")?;
+    ensure!(
+        matches!(recorded["event"].as_str(), Some("start" | "reject")),
+        "{recorded}"
+    );
+    ensure!(
+        recorded["arguments"] == json!({"aa":[1,{"x":1,"y":2}],"zz":"ARGUMENT_SECRET"}),
+        "{recorded}"
+    );
+    ensure!(
+        records
+            .iter()
+            .filter(|record| record["event"] == "finish")
+            .all(|record| record.get("arguments").is_none()),
+        "a finish record carried arguments"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn unusable_audit_file_fails_startup_with_a_config_error() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let config = directory.path().join("operator.toml");

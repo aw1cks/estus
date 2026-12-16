@@ -352,6 +352,19 @@ fn invalid(field: &'static str, reason: &'static str) -> ConfigError {
     ConfigError::new(field, reason)
 }
 
+/// What the durable audit sinks record of a tool call's arguments. Stderr never
+/// receives argument data, whatever this is set to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum AuditArguments {
+    /// No argument data.
+    #[default]
+    None,
+    /// SHA-256 over the canonical JSON of the arguments.
+    Digest,
+    /// The arguments themselves, when the record still fits its size bound.
+    Full,
+}
+
 /// Extra audit sinks. Stderr is always on; these only add destinations, so a
 /// shared configuration cannot use them to weaken anything.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -361,6 +374,13 @@ pub(crate) struct AuditSettings {
     file: Option<PathBuf>,
     /// Send each record to the local journald socket (Linux only).
     journald: bool,
+    /// Argument data added to `start` and `reject` records of the file and
+    /// journald sinks only. Parsed from the raw `arguments` string in
+    /// `validate_audit`, so an unknown value names its field.
+    #[serde(rename = "arguments")]
+    raw_arguments: Option<String>,
+    #[serde(skip)]
+    arguments: AuditArguments,
 }
 
 impl AuditSettings {
@@ -370,6 +390,10 @@ impl AuditSettings {
 
     pub(crate) fn journald(&self) -> bool {
         self.journald
+    }
+
+    pub(crate) fn arguments(&self) -> AuditArguments {
+        self.arguments
     }
 }
 

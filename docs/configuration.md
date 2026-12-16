@@ -262,7 +262,9 @@ restarts or the tool clears it. An offline clear is audited as
 
 Audit records always go to stderr. `file` appends them to a file and
 `journald = true` sends them to the local journal (Linux only). Both default
-to off. See [Audit records](audit.md) for the record fields, IDs and limits.
+to off. `arguments = "digest"` or `"full"` records each call's arguments in
+those two sinks only, never on stderr. See [Audit records](audit.md) for the
+record fields, IDs and limits.
 
 ## Catalog assets: `[catalog]`
 

@@ -37,6 +37,40 @@ pub(super) enum Sink {
     },
 }
 
+/// A queued record as the writer sees it. The extension holds the
+/// `,"key":value` pairs only durable sinks receive; stderr reaches the MCP
+/// client and never does.
+#[derive(Clone, Copy)]
+pub(super) struct Wire<'a> {
+    pub(super) line: &'a [u8],
+    pub(super) extension: &'a [u8],
+}
+
+impl<'a> Wire<'a> {
+    #[cfg(test)]
+    pub(super) fn plain(line: &'a [u8]) -> Self {
+        Self {
+            line,
+            extension: &[],
+        }
+    }
+
+    /// The line a file or journald sink writes: the extension goes before the
+    /// closing `}\n`, so it is one write and one record.
+    pub(super) fn durable(&self) -> Cow<'a, [u8]> {
+        match self.line.strip_suffix(b"}\n") {
+            Some(body) if !self.extension.is_empty() => {
+                let mut line = Vec::with_capacity(self.line.len() + self.extension.len());
+                line.extend_from_slice(body);
+                line.extend_from_slice(self.extension);
+                line.extend_from_slice(b"}\n");
+                Cow::Owned(line)
+            }
+            _ => Cow::Borrowed(self.line),
+        }
+    }
+}
+
 impl Sink {
     /// Append-only, created owner-only, regular files only (never follows symlinks).
     /// Opened without blocking so a FIFO cannot hang startup; the metadata check
@@ -90,6 +124,15 @@ impl Sink {
             .set_nonblocking(true)
             .map_err(|_| "the journald socket is not available")?;
         Ok(Self::Journald(socket))
+    }
+
+    /// One record for one sink: stderr gets `line` as it is; durable sinks get
+    /// the line with the extension inserted.
+    fn deliver(&mut self, wire: Wire<'_>) -> io::Result<()> {
+        match self {
+            Self::Stderr(_) => self.write(wire.line),
+            _ => self.write(&wire.durable()),
+        }
     }
 
     fn write(&mut self, line: &[u8]) -> io::Result<()> {
@@ -303,12 +346,15 @@ fn run(
         {
             active.push(ActiveSink::new(sink));
         }
-        let record_line = match &message {
-            Message::Record(record) => Some(record.line.as_slice()),
+        let wire = match &message {
+            Message::Record(record) => Some(Wire {
+                line: record.line.as_slice(),
+                extension: record.extension.as_slice(),
+            }),
             Message::Wake => None,
         };
         let queue_drops = delivery.dropped.swap(0, Ordering::Relaxed);
-        deliver_step(&mut active, record_line, queue_drops, process);
+        deliver_step(&mut active, wire, queue_drops, process);
         if active.is_empty() {
             break;
         }
@@ -333,7 +379,7 @@ fn sink_lost(sink: &Sink) -> bool {
 /// emits spurious `diagnostic_loss` records to other healthy sinks.
 fn deliver_step(
     active: &mut Vec<ActiveSink>,
-    record_line: Option<&[u8]>,
+    record: Option<Wire<'_>>,
     queue_drops: u64,
     process: Id,
 ) {
@@ -346,8 +392,8 @@ fn deliver_step(
             }
         }
     }
-    if let Some(line) = record_line {
-        active.retain_mut(|entry| match entry.sink.write(line) {
+    if let Some(wire) = record {
+        active.retain_mut(|entry| match entry.sink.deliver(wire) {
             Ok(()) => true,
             Err(_) if sink_lost(&entry.sink) => false,
             Err(_) => {
@@ -460,14 +506,24 @@ mod tests {
         // 10 queue drops + 1 record: healthy sink receives the record and
         // dropped_records=10; failing sink fails on the record (+1 => 11) and
         // fails on its diagnostic_loss write (preserving 11).
-        deliver_step(&mut active, Some(b"{\"event\":\"a\"}\n"), 10, process);
+        deliver_step(
+            &mut active,
+            Some(Wire::plain(b"{\"event\":\"a\"}\n")),
+            10,
+            process,
+        );
         assert_eq!(active[0].unsent_losses, 0);
         assert_eq!(active[1].unsent_losses, 11);
 
         // Next record succeeds on both: healthy sink gets ONLY the record (no
         // spurious diagnostic_loss from sink 1); recovering sink gets the record
         // followed by dropped_records=11.
-        deliver_step(&mut active, Some(b"{\"event\":\"b\"}\n"), 0, process);
+        deliver_step(
+            &mut active,
+            Some(Wire::plain(b"{\"event\":\"b\"}\n")),
+            0,
+            process,
+        );
         assert_eq!(active[0].unsent_losses, 0);
         assert_eq!(active[1].unsent_losses, 0);
         let Sink::Buffer { lines: healthy, .. } = &active[0].sink else {
@@ -532,7 +588,7 @@ mod tests {
         for index in 0..records {
             deliver_step(
                 &mut active,
-                Some(format!("{index}\n").as_bytes()),
+                Some(Wire::plain(format!("{index}\n").as_bytes())),
                 0,
                 process,
             );
@@ -568,5 +624,66 @@ mod tests {
         drop(active);
         let text = String::from_utf8(out.lock().unwrap().clone()).unwrap();
         assert!(text.starts_with("0\n"), "{text}");
+    }
+    #[test]
+    fn extension_reaches_durable_sinks_and_never_stderr() {
+        let process = Id::call();
+        let out = Arc::new(Mutex::new(Vec::new()));
+        let relay = Relay::spawn(
+            Stalled {
+                gate: None,
+                out: Arc::clone(&out),
+            },
+            process,
+        )
+        .unwrap();
+        let mut active = vec![
+            ActiveSink::new(Sink::Stderr(relay)),
+            ActiveSink::new(Sink::Buffer {
+                lines: Vec::new(),
+                fail_next: 0,
+            }),
+        ];
+        let wire = Wire {
+            line: b"{\"event\":\"start\",\"call_id\":\"c\"}\n",
+            extension: b",\"arguments\":{\"cmd\":\"id\"}",
+        };
+        deliver_step(&mut active, Some(wire), 0, process);
+        deliver_step(
+            &mut active,
+            Some(Wire::plain(b"{\"event\":\"finish\"}\n")),
+            0,
+            process,
+        );
+        let Sink::Buffer { lines, .. } = &active[1].sink else {
+            panic!("buffer");
+        };
+        assert_eq!(
+            lines[0],
+            b"{\"event\":\"start\",\"call_id\":\"c\",\"arguments\":{\"cmd\":\"id\"}}\n"
+        );
+        assert_eq!(lines[1], b"{\"event\":\"finish\"}\n");
+        drop(active);
+        let stderr = String::from_utf8(out.lock().unwrap().clone()).unwrap();
+        assert_eq!(
+            stderr,
+            "{\"event\":\"start\",\"call_id\":\"c\"}\n{\"event\":\"finish\"}\n"
+        );
+    }
+
+    #[test]
+    fn file_sink_writes_the_extended_record_as_one_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        let (mut sink, _) = Sink::file(&path).unwrap();
+        sink.deliver(Wire {
+            line: b"{\"event\":\"start\"}\n",
+            extension: b",\"arguments_sha256\":\"ab\"",
+        })
+        .unwrap();
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b"{\"event\":\"start\",\"arguments_sha256\":\"ab\"}\n"
+        );
     }
 }
