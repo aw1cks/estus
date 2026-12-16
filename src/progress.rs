@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use crate::wire::{frame_fits, frame_len, size_error};
+use crate::wire::{frame_len, size_error};
 use rmcp::{
     RoleServer,
     model::{
@@ -20,10 +20,17 @@ use tokio::{sync::watch, task::AbortHandle};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 const MAX_ACTIVE: usize = 16;
+// Requests admitted at once, including those whose replies are still queued.
+// Beyond this a request is answered with a `Busy` error; the session survives.
 const MAX_IN_FLIGHT: usize = 64;
-// Aggregate serialized reply bytes allowed behind a stalled stdout consumer.
+// Serialized reply bytes queued behind the writer above which new requests are
+// answered `Busy` instead of admitted. Draining replies makes this transient.
 const MAX_BLOCKED_BYTES: usize = 32 * 1024 * 1024;
+// Hard memory bound: a client that leaves this much unread has stopped reading.
 const MAX_PENDING_BYTES: usize = 64 * 1024 * 1024;
+// `Busy` replies waiting for the writer. Each is tiny, but an unbounded count
+// would let a client that never reads grow tasks without limit.
+const MAX_QUEUED_BUSY: usize = 256;
 const MAX_TOKEN_BYTES: usize = 256;
 const INTERVAL: Duration = Duration::from_millis(250);
 const SEND_WAIT: Duration = Duration::from_millis(100);
@@ -329,6 +336,8 @@ struct PendingState {
     // Serialized bytes of every frame that has entered `CreditState::Sending`
     // and has not yet finished its wire write.
     queued_bytes: usize,
+    // `Busy` replies whose write has not finished.
+    busy_replies: usize,
     overloaded: bool,
 }
 
@@ -344,6 +353,7 @@ impl PendingReplies {
             state: Mutex::new(PendingState {
                 entries: HashMap::new(),
                 queued_bytes: 0,
+                busy_replies: 0,
                 overloaded: false,
             }),
             shutdown,
@@ -365,15 +375,12 @@ impl PendingReplies {
         self.overload.cancel();
     }
 
-    fn reserve(&self, id: &RequestId, writer_blocked: bool) -> ReserveOutcome {
+    /// Duplicate live ids and an exhausted memory bound end the session; any
+    /// other lack of capacity is transient and answered `Busy`.
+    fn reserve(&self, id: &RequestId) -> ReserveOutcome {
         let outcome = {
             let mut state = lock(&self.state);
-            if state.overloaded
-                || state.entries.contains_key(id)
-                || (writer_blocked
-                    && (state.entries.len() >= MAX_ACTIVE
-                        || state.queued_bytes >= MAX_BLOCKED_BYTES))
-            {
+            if state.overloaded || state.entries.contains_key(id) {
                 state.overloaded = true;
                 ReserveOutcome::Overloaded
             } else if state.entries.len() >= MAX_IN_FLIGHT
@@ -390,6 +397,28 @@ impl PendingReplies {
             self.overload.cancel();
         }
         outcome
+    }
+
+    /// Charge a `Busy` reply of `bytes` for `id`, which holds no entry. `None`
+    /// means too many are already waiting on a client that is not reading, and
+    /// the session is overloaded.
+    fn queue_busy(self: &Arc<Self>, id: &RequestId, bytes: usize) -> Option<ReplyCredit> {
+        {
+            let mut state = lock(&self.state);
+            if state.overloaded {
+                return None;
+            }
+            if state.busy_replies < MAX_QUEUED_BUSY {
+                state.busy_replies += 1;
+            } else {
+                drop(state);
+                self.trip_overload();
+                return None;
+            }
+        }
+        let mut credit = self.mark_sending(id, bytes);
+        credit.busy = true;
+        Some(credit)
     }
 
     /// Charge the frame's serialized size so the matching drop refunds exactly
@@ -419,6 +448,7 @@ impl PendingReplies {
             pending: Arc::clone(self),
             id: tracked.then(|| id.clone()),
             bytes,
+            busy: false,
         }
     }
 
@@ -489,6 +519,8 @@ pub(crate) struct ReplyCredit {
     id: Option<RequestId>,
     // Exact bytes this credit charged to `PendingState::queued_bytes`.
     bytes: usize,
+    // Whether this credit also counts in `PendingState::busy_replies`.
+    busy: bool,
 }
 
 impl Drop for ReplyCredit {
@@ -498,6 +530,9 @@ impl Drop for ReplyCredit {
             state.entries.remove(&id);
         }
         state.queued_bytes = state.queued_bytes.saturating_sub(self.bytes);
+        if self.busy {
+            state.busy_replies = state.busy_replies.saturating_sub(1);
+        }
     }
 }
 
@@ -594,15 +629,10 @@ impl<T: Transport<RoleServer, Error = io::Error>> Transport<RoleServer> for Boun
             let message = self.inner.receive().await?;
             match &message {
                 ClientJsonRpcMessage::Request(request) => {
-                    let writer_guard = self.writer.clone().try_lock_owned().ok();
-                    match self.pending.reserve(&request.id, writer_guard.is_none()) {
+                    match self.pending.reserve(&request.id) {
                         ReserveOutcome::Admitted => return Some(message),
                         ReserveOutcome::Overloaded => return None,
                         ReserveOutcome::Busy => {
-                            let Some(_writer) = writer_guard else {
-                                self.pending.trip_overload();
-                                return None;
-                            };
                             let busy = ServerJsonRpcMessage::error(
                                 rmcp::ErrorData::new(
                                     rmcp::model::ErrorCode(-32000),
@@ -611,18 +641,22 @@ impl<T: Transport<RoleServer, Error = io::Error>> Transport<RoleServer> for Boun
                                 ),
                                 Some(request.id.clone()),
                             );
-                            if !frame_fits(&busy) {
+                            let Some(bytes) = frame_len(&busy) else {
                                 self.pending.trip_overload();
                                 return None;
-                            }
+                            };
+                            let credit = self.pending.queue_busy(&request.id, bytes)?;
                             // `T::send` builds a `Send + 'static` future without
                             // awaiting, so the write completes in a spawned task
-                            // and `receive()` never awaits `FramedWrite` inside
-                            // RMCP's cancelable `select!`.
+                            // behind the writer lock and `receive()` never awaits
+                            // `FramedWrite` inside RMCP's cancelable `select!`.
+                            // The queued credit bounds how many can wait.
                             let send = self.inner.send(busy);
+                            let writer = self.writer.clone();
                             let pending = Arc::clone(&self.pending);
                             tokio::spawn(async move {
-                                let _writer = _writer;
+                                let _credit = credit;
+                                let _writer = writer.lock_owned().await;
                                 if send.await.is_err() {
                                     pending.trip_overload();
                                 }
@@ -892,7 +926,7 @@ mod tests {
                 .unwrap();
             client_in.write_all(b"\n").await.unwrap();
 
-            // Release cleanup immediately and cancel 20 sequential requests (> MAX_ACTIVE = 16).
+            // Release cleanup immediately and cancel 20 sequential requests.
             cleanup_gate.cancel();
             for id in 2..=21_u64 {
                 let call = serde_json::json!({
@@ -1080,49 +1114,142 @@ mod tests {
         .expect("queued byte accounting stalled");
     }
 
+    #[test]
+    fn queued_bytes_make_reserve_busy_and_only_the_hard_bound_overloads() {
+        let shutdown = CancellationToken::new();
+        let overload = CancellationToken::new();
+        let pending = PendingReplies::new(shutdown.clone(), overload.clone());
+        let first = RequestId::Number(100);
+        assert_eq!(pending.reserve(&first), ReserveOutcome::Admitted);
+        let credit = pending.mark_sending(&first, MAX_BLOCKED_BYTES);
+
+        // A large backlog is transient: answer Busy, keep the session.
+        let second = RequestId::Number(7);
+        assert_eq!(pending.reserve(&second), ReserveOutcome::Busy);
+        assert!(!lock(&pending.state).entries.contains_key(&second));
+        assert!(!overload.is_cancelled() && !shutdown.is_cancelled());
+
+        // Draining the backlog admits the same id again.
+        drop(credit);
+        assert_eq!(pending.reserve(&second), ReserveOutcome::Admitted);
+
+        // Bytes beyond the hard bound mean the client stopped reading.
+        let hard = pending.mark_sending(&RequestId::Number(8), MAX_PENDING_BYTES + 1);
+        assert!(overload.is_cancelled() && shutdown.is_cancelled());
+        assert_eq!(
+            pending.reserve(&RequestId::Number(9)),
+            ReserveOutcome::Overloaded
+        );
+        drop(hard);
+    }
+
+    #[test]
+    fn busy_reply_backlog_is_bounded_and_refunded() {
+        let overload = CancellationToken::new();
+        let pending = PendingReplies::new(CancellationToken::new(), overload.clone());
+        let credits: Vec<_> = (0..MAX_QUEUED_BUSY as i64)
+            .map(|id| {
+                pending
+                    .queue_busy(&RequestId::Number(id), 100)
+                    .expect("within the busy backlog bound")
+            })
+            .collect();
+        assert!(!overload.is_cancelled());
+        assert_eq!(lock(&pending.state).busy_replies, MAX_QUEUED_BUSY);
+        assert_eq!(lock(&pending.state).queued_bytes, 100 * MAX_QUEUED_BUSY);
+        assert!(pending.queue_busy(&RequestId::Number(-1), 100).is_none());
+        assert!(overload.is_cancelled());
+        drop(credits);
+        let state = lock(&pending.state);
+        assert_eq!((state.busy_replies, state.queued_bytes), (0, 0));
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn stalled_writer_above_blocked_bytes_trips_overload_below_active_limit() {
+    async fn pipelined_requests_while_the_writer_is_held_do_not_end_the_session() {
         use tokio::io::AsyncWriteExt;
         tokio::time::timeout(Duration::from_secs(3), async {
-            let (server_in, mut client_in) = tokio::io::duplex(4096);
-            let (client_out, server_out) = tokio::io::duplex(4096);
+            let (server_in, mut client_in) = tokio::io::duplex(16384);
+            let (_client_out, server_out) = tokio::io::duplex(16384);
             let shutdown = CancellationToken::new();
             let overload = CancellationToken::new();
-            let pending = PendingReplies::new(shutdown.clone(), overload.clone());
-            let mut transport = BoundedTransport::with_pending(
+            let mut transport = BoundedTransport::with_control(
                 rmcp::transport::async_rw::AsyncRwTransport::<RoleServer, _, _>::new(
                     server_in, server_out,
                 ),
-                Arc::clone(&pending),
+                shutdown.clone(),
+                overload.clone(),
             );
-
-            // Hold the writer so every later frame queues as `Sending`.
+            // A reply mid-write holds the writer; the client keeps pipelining.
             let writer_guard = transport.writer.clone().lock_owned().await;
-            let first = RequestId::Number(100);
-            assert_eq!(pending.reserve(&first, true), ReserveOutcome::Admitted);
-            let credit = pending.mark_sending(&first, MAX_BLOCKED_BYTES);
-            assert_eq!(lock(&pending.state).queued_bytes, MAX_BLOCKED_BYTES);
-            // Fewer than MAX_ACTIVE entries are queued, yet the byte bound trips.
-            assert!(lock(&pending.state).entries.len() < MAX_ACTIVE);
+            // Well past the 16-request rule the session used to die on.
+            let count = 33;
+            assert!(count < MAX_IN_FLIGHT);
+            for id in 1..=count {
+                let req = format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"ping"}}"#);
+                client_in.write_all(req.as_bytes()).await.unwrap();
+                client_in.write_all(b"\n").await.unwrap();
+            }
+            for _ in 0..count {
+                assert!(transport.receive().await.is_some());
+            }
+            assert_eq!(lock(&transport.pending.state).entries.len(), count);
             assert!(!overload.is_cancelled());
-
-            client_in
-                .write_all(br#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#)
-                .await
-                .unwrap();
-            client_in.write_all(b"\n").await.unwrap();
-            assert!(transport.receive().await.is_none());
-            assert!(overload.is_cancelled());
-            assert!(shutdown.is_cancelled());
-            assert!(lock(&pending.state).overloaded);
-            drop(credit);
+            assert!(!shutdown.is_cancelled());
             drop(writer_guard);
             transport.close().await.unwrap();
-            drop(client_out);
-            client_in.shutdown().await.unwrap();
         })
         .await
-        .expect("blocked-byte overload test stalled");
+        .expect("pipelined requests while the writer was held stalled");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn busy_rejection_while_the_writer_is_held_is_sent_later_without_overload() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        tokio::time::timeout(Duration::from_secs(3), async {
+            let (server_in, mut client_in) = tokio::io::duplex(16384);
+            let (client_out, server_out) = tokio::io::duplex(16384);
+            let shutdown = CancellationToken::new();
+            let overload = CancellationToken::new();
+            let mut transport = BoundedTransport::with_control(
+                rmcp::transport::async_rw::AsyncRwTransport::<RoleServer, _, _>::new(
+                    server_in, server_out,
+                ),
+                shutdown.clone(),
+                overload.clone(),
+            );
+            let writer_guard = transport.writer.clone().lock_owned().await;
+            for id in 1..=(MAX_IN_FLIGHT + 1) {
+                let req = format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"ping"}}"#);
+                client_in.write_all(req.as_bytes()).await.unwrap();
+                client_in.write_all(b"\n").await.unwrap();
+            }
+            for _ in 0..MAX_IN_FLIGHT {
+                assert!(transport.receive().await.is_some());
+            }
+            let pending = Arc::clone(&transport.pending);
+            let recv_task = tokio::spawn(async move { (transport.receive().await, transport) });
+            while lock(&pending.state).busy_replies == 0 {
+                tokio::task::yield_now().await;
+            }
+            assert!(!overload.is_cancelled());
+            assert!(!shutdown.is_cancelled());
+            // The rejection queues behind the held writer, then is delivered.
+            drop(writer_guard);
+            let mut reader = tokio::io::BufReader::new(client_out);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            let busy: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(busy["id"], (MAX_IN_FLIGHT + 1) as u64);
+            assert_eq!(busy["error"]["code"], -32000);
+            drop(client_in);
+            let (next, mut transport) = recv_task.await.unwrap();
+            assert!(next.is_none());
+            assert!(!overload.is_cancelled());
+            assert!(!shutdown.is_cancelled());
+            transport.close().await.unwrap();
+        })
+        .await
+        .expect("busy rejection behind a held writer stalled");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

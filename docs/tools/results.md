@@ -118,7 +118,7 @@ To request progress, put `_meta.progressToken` in the `tools/call` **params**, a
 
 Fast calls may finish without an update. Estus coalesces updates to at most four per second per request, enables up to 16 reporters, and ignores invalid or duplicate progress tokens. Missing updates do not indicate a stalled or failed operation. Read the final result.
 
-A session accepts up to 64 in-flight requests, including pending replies. When demand exceeds capacity and the writer is free, an extra request gets JSON-RPC `-32000` (server busy). If stdout is blocked, a new request can close the session once 16 requests are outstanding or 32 MiB of replies are queued. More than 64 MiB of pending replies or a duplicate live JSON-RPC **request ID** also closes the session. Look for `mcp_session_overloaded` on Estus's stderr; read responses continuously and reduce concurrency before reconnecting.
+A session accepts up to 64 in-flight requests, including pending replies. An extra request, or one that arrives while 32 MiB of replies are still queued, gets JSON-RPC `-32000` (server busy) and the session continues; retry it after earlier replies arrive. More than 64 MiB of unread replies or a duplicate live JSON-RPC **request ID** closes the session. Look for `mcp_session_overloaded` on Estus's stderr; read responses continuously and reduce concurrency before reconnecting.
 
 ## Handle an uncertain result
 
