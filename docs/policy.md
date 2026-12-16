@@ -462,11 +462,13 @@ own. It is not a substitute for `max_tier`, capabilities or selection.
 ### SSH aliases and IP literals
 
 For configured targets, `match_hosts` tests the logical name and `ssh_host`.
-For open destinations, Estus also tries `ssh -G` and tests the returned
-`hostname` when available. An alias pointing at a hostname matched by a stricter
-group can therefore match that group too. This is SSH config resolution, not
-an address lookup or verification of the remote host. Use configured targets
-if you need a closed inventory.
+For open destinations, Estus also runs `ssh -G` before each call and tests the
+returned `hostname` when available. An alias pointing at a hostname matched by
+a stricter group can therefore match that group too. If `ssh -G` fails, times
+out, or its result is not available when the call is evaluated, the host is
+denied for that call rather than matched by its alias alone. This is SSH config
+resolution, not an address lookup or verification of the remote host. Use
+configured targets if you need a closed inventory.
 
 Estus skips an otherwise matching group with `allow_ip_literals = false` when
 the destination is an IPv4 or IPv6 literal. This also covers a configured

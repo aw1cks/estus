@@ -528,6 +528,11 @@ impl Config {
         self.policy.evaluate(host, target)
     }
 
+    #[cfg(test)]
+    pub(crate) fn assume_unaliased(&self, hosts: &[&str]) {
+        self.policy.assume_unaliased(hosts);
+    }
+
     pub(crate) fn automation_target(
         &self,
         id: BindingId,

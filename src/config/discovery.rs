@@ -390,6 +390,7 @@ match_hosts = ["lab-*"]
             &[],
         )
         .unwrap();
+        config.assume_unaliased(&["db-01", "lab-01"]);
         let tools = catalog();
         let prod = config.target_policy_summary("db-01", &tools, None).unwrap();
         assert_eq!(prod["allowed"], true);
@@ -437,6 +438,7 @@ match_hosts = ["lab-*"]
             &[],
         )
         .unwrap();
+        config.assume_unaliased(&["lab-01"]);
         let tools = catalog();
         let discovery = serde_json::to_value(config.targets(&tools)).unwrap();
         assert_eq!(discovery["mode"], "open");
