@@ -9,8 +9,8 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::Ordering,
-        mpsc::{self, Receiver, SyncSender, TrySendError},
+        atomic::{AtomicU64, Ordering},
+        mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError},
     },
     thread::JoinHandle,
 };
@@ -114,21 +114,46 @@ impl Sink {
 }
 
 /// Writes stderr lines on a dedicated thread behind a bounded queue. A full
-/// queue (the client is not reading) reports `WouldBlock`, so the record counts
-/// as a stderr loss while the other sinks still receive it; a failed write ends
-/// the thread and the relay reports `BrokenPipe`.
+/// queue (the client is not reading) drops the line and counts it; the relay
+/// thread writes the `diagnostic_loss` record itself as soon as stderr drains,
+/// without waiting for another record. A failed write ends the thread and the
+/// relay then reports `BrokenPipe`.
 pub(super) struct Relay {
     sender: Option<SyncSender<Vec<u8>>>,
     thread: Option<JoinHandle<()>>,
+    lost: Arc<AtomicU64>,
 }
 
 impl Relay {
-    pub(super) fn spawn(mut out: impl Write + Send + 'static) -> io::Result<Self> {
+    pub(super) fn spawn(mut out: impl Write + Send + 'static, process: Id) -> io::Result<Self> {
         let (sender, receiver) = mpsc::sync_channel::<Vec<u8>>(MAX_RECORDS);
+        let lost = Arc::new(AtomicU64::new(0));
+        let counted = Arc::clone(&lost);
         let thread = std::thread::Builder::new()
             .name("estus-diagnostics-stderr".into())
             .spawn(move || {
-                for line in receiver {
+                // Losses are reported once the queue is empty, i.e. stderr drained.
+                let report = |out: &mut dyn Write| match counted.swap(0, Ordering::Relaxed) {
+                    0 => Ok(()),
+                    dropped => out.write_all(loss_line(dropped, process).as_bytes()),
+                };
+                loop {
+                    let line = match receiver.try_recv() {
+                        Ok(line) => line,
+                        Err(TryRecvError::Empty) => {
+                            if report(&mut out).is_err() {
+                                break;
+                            }
+                            match receiver.recv() {
+                                Ok(line) => line,
+                                Err(_) => break,
+                            }
+                        }
+                        Err(TryRecvError::Disconnected) => {
+                            let _ = report(&mut out);
+                            break;
+                        }
+                    };
                     if out.write_all(&line).is_err() {
                         break;
                     }
@@ -137,6 +162,7 @@ impl Relay {
         Ok(Self {
             sender: Some(sender),
             thread: Some(thread),
+            lost,
         })
     }
 
@@ -147,12 +173,25 @@ impl Relay {
             .map(|sender| sender.try_send(line.to_vec()))
         {
             Some(Ok(())) => Ok(()),
-            Some(Err(TrySendError::Full(_))) => Err(io::ErrorKind::WouldBlock.into()),
+            Some(Err(TrySendError::Full(_))) => {
+                self.add_losses(1);
+                Ok(())
+            }
             Some(Err(TrySendError::Disconnected(_))) | None => {
                 Err(io::ErrorKind::BrokenPipe.into())
             }
         }
     }
+
+    fn add_losses(&self, dropped: u64) {
+        self.lost.fetch_add(dropped, Ordering::Relaxed);
+    }
+}
+
+fn loss_line(dropped: u64, process: Id) -> String {
+    format!(
+        "{{\"event\":\"diagnostic_loss\",\"dropped_records\":{dropped},\"process_id\":\"{process}\"}}\n"
+    )
 }
 
 impl Drop for Relay {
@@ -238,7 +277,7 @@ pub(super) fn spawn(
     sinks: Arc<Mutex<Vec<Sink>>>,
     finished: SyncSender<()>,
 ) -> io::Result<JoinHandle<()>> {
-    let stderr = Relay::spawn(io::stderr())?;
+    let stderr = Relay::spawn(io::stderr(), Id::process())?;
     std::thread::Builder::new()
         .name("estus-diagnostics".into())
         .spawn(move || {
@@ -281,10 +320,10 @@ fn run(
     }
 }
 
-/// Whether a failed write removes the sink: stderr is dropped once its relay
-/// has failed, but a full relay queue is a counted loss like a durable sink's.
-fn sink_lost(sink: &Sink, error: &io::Error) -> bool {
-    matches!(sink, Sink::Stderr(_)) && error.kind() != io::ErrorKind::WouldBlock
+/// A failed write removes stderr, whose relay has then stopped; a durable sink
+/// stays and counts the loss.
+fn sink_lost(sink: &Sink) -> bool {
+    matches!(sink, Sink::Stderr(_))
 }
 
 /// Deliver one record and any accumulated losses per sink.
@@ -300,13 +339,17 @@ fn deliver_step(
 ) {
     if queue_drops != 0 {
         for entry in active.iter_mut() {
-            entry.unsent_losses = entry.unsent_losses.saturating_add(queue_drops);
+            match &entry.sink {
+                // The relay reports its own losses once stderr drains.
+                Sink::Stderr(relay) => relay.add_losses(queue_drops),
+                _ => entry.unsent_losses = entry.unsent_losses.saturating_add(queue_drops),
+            }
         }
     }
     if let Some(line) = record_line {
         active.retain_mut(|entry| match entry.sink.write(line) {
             Ok(()) => true,
-            Err(error) if sink_lost(&entry.sink, &error) => false,
+            Err(_) if sink_lost(&entry.sink) => false,
             Err(_) => {
                 entry.unsent_losses = entry.unsent_losses.saturating_add(1);
                 true
@@ -317,16 +360,15 @@ fn deliver_step(
         if entry.unsent_losses == 0 {
             return true;
         }
-        let dropped = entry.unsent_losses;
-        let loss = format!(
-            "{{\"event\":\"diagnostic_loss\",\"dropped_records\":{dropped},\"process_id\":\"{process}\"}}\n"
-        );
-        match entry.sink.write(loss.as_bytes()) {
+        match entry
+            .sink
+            .write(loss_line(entry.unsent_losses, process).as_bytes())
+        {
             Ok(()) => {
                 entry.unsent_losses = 0;
                 true
             }
-            Err(error) if sink_lost(&entry.sink, &error) => false,
+            Err(_) if sink_lost(&entry.sink) => false,
             Err(_) => true,
         }
     });
@@ -467,14 +509,17 @@ mod tests {
     }
 
     #[test]
-    fn stalled_stderr_does_not_hold_back_durable_sinks() {
+    fn stalled_stderr_does_not_hold_back_durable_sinks_and_reports_loss_once_drained() {
         let process = Id::call();
         let (open, gate) = mpsc::channel();
         let out = Arc::new(Mutex::new(Vec::new()));
-        let relay = Relay::spawn(Stalled {
-            gate: Some(gate),
-            out: Arc::clone(&out),
-        })
+        let relay = Relay::spawn(
+            Stalled {
+                gate: Some(gate),
+                out: Arc::clone(&out),
+            },
+            process,
+        )
         .unwrap();
         let mut active = vec![
             ActiveSink::new(Sink::Stderr(relay)),
@@ -492,34 +537,36 @@ mod tests {
                 process,
             );
         }
+        // Queue drops are reported on stderr too, together with its own losses.
+        deliver_step(&mut active, None, 3, process);
         // The durable sink got every record; stderr kept its queue and counts
         // the rest (the relay thread may or may not hold one in its write).
         assert_eq!(active.len(), 2);
         let Sink::Buffer { lines, .. } = &active[1].sink else {
             panic!("buffer");
         };
-        assert_eq!(lines.len(), records);
-        let lost = active[0].unsent_losses;
-        assert!((7..=8).contains(&lost), "{lost}");
+        assert_eq!(lines.len(), records + 1, "records + loss(3)");
+        let Sink::Stderr(relay) = &active[0].sink else {
+            panic!("stderr");
+        };
+        let lost = relay.lost.load(Ordering::Relaxed);
+        assert!((10..=11).contains(&lost), "{lost}");
 
-        // Once the client reads again, stderr reports the loss with the next record.
+        // Once the client reads again, stderr reports the loss by itself: no
+        // further record has to arrive.
         open.send(()).unwrap();
-        let mut accepted = false;
+        let expected = format!("\"dropped_records\":{lost}");
+        let mut reported = false;
         for _ in 0..500 {
-            deliver_step(&mut active, None, 0, process);
-            if active[0].unsent_losses == 0 {
-                accepted = true;
+            if String::from_utf8_lossy(&out.lock().unwrap()).contains(&expected) {
+                reported = true;
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        assert!(accepted, "stderr never drained");
+        assert!(reported, "stderr loss never reported after draining");
         drop(active);
         let text = String::from_utf8(out.lock().unwrap().clone()).unwrap();
         assert!(text.starts_with("0\n"), "{text}");
-        assert!(
-            text.contains(&format!("\"dropped_records\":{lost}")),
-            "{text}"
-        );
     }
 }
