@@ -51,7 +51,7 @@ def main():
     after=observe()
     if after!=expected: raise ValueError('RSS key readback mismatch; partial effects possible, no automatic recovery')
     def summary(key): return {'key_bytes':len(key),'key_sha256':hashlib.sha256(key).hexdigest()}
-    estus_runtime.emit({'interface':dev,'before':summary(before),'after':summary(after),'changed':before!=after,'verified':True,'persistence':'runtime_only'})
+    estus_runtime.receipt({'interface':dev,'before':summary(before),'after':summary(after),'changed':before!=after,'verified':True,'persistence':'runtime_only'})
 
 
 if __name__ == "__main__":

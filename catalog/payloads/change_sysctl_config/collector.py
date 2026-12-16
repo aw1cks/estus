@@ -1,6 +1,6 @@
 import estus_runtime
 def main():
-    import os, json, re, stat
+    import os, re, stat
     MAX=9007199254740991
     args=estus_runtime.request()
     def read(path, bound=65536):
@@ -10,10 +10,6 @@ def main():
     def run(argv, bound=1048576):
         return estus_runtime.run_bounded(
             argv, timeout=10, max_bytes=bound)['stdout']
-    def publish(value):
-        encoded=json.dumps(value,separators=(',',':'),allow_nan=False)
-        if len(encoded.encode())>4096: raise ValueError('result bound')
-        print(encoded)
 
     key,value=args[0],args[1]
     if not isinstance(key,str): raise ValueError('unapproved typed sysctl')
@@ -54,7 +50,7 @@ def main():
 
     after=current()
     if after!=value: raise ValueError('runtime readback mismatch; operation may already have effects')
-    publish({'key':key,'before':before,'value':after,'verified':True,'persistent':True,'application':'exact_config_file_sysctl_load','config_path':path,'atomic_compare_exchange':False,'rollback_guaranteed':False})
+    estus_runtime.receipt({'key':key,'before':before,'value':after,'verified':True,'persistent':True,'application':'exact_config_file_sysctl_load','config_path':path,'atomic_compare_exchange':False,'rollback_guaranteed':False})
 
 
 if __name__ == "__main__":

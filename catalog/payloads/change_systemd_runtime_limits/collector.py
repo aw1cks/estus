@@ -1,6 +1,6 @@
 import estus_runtime
 def main():
-    import json, os, re
+    import os, re
     request = estus_runtime.request()[0]
     scope = request['manager_scope']
     if scope not in ('system', 'user'):
@@ -45,10 +45,7 @@ def main():
     result.update(requested_limits=limits, persistent=False)
     result.update(unit=unit, properties=show(unit, ['Id', 'LoadState', 'ActiveState', 'SubState', 'UnitFileState', 'MainPID', 'Result', 'MemoryMax', 'TasksMax', 'CPUQuotaPerSecUSec']))
     result.update(operation='set_runtime_limits', operation_completed=True, health='not_checked')
-    encoded = json.dumps(result, separators=(',', ':'), allow_nan=False)
-    if len(encoded.encode('utf-8')) > 4096:
-        raise ValueError('projection output bound exceeded')
-    print(encoded)
+    estus_runtime.receipt(result)
 
 
 if __name__ == "__main__":

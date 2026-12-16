@@ -68,6 +68,7 @@ The collector completed successfully without making a change. Its memory reading
 | `changed` | The executor's change evidence. `null` means unknown or withheld, not `false`. A preview may report a proposed change. |
 | `censored` | The executor withheld details, for example because of `no_log`. This is independent of execution success. |
 | `projection.status` | `complete` and `truncated` include `value`. `censored`, `invalid`, and `unavailable` do not. A projection may also be absent. |
+| Change receipts | A change tool's receipt is limited to 4 KiB. If it would be larger, the change is still reported as done: the longest strings are cut and end in `...[truncated]`, and the longest lists keep their first entries. |
 | `owned_group_cleanup` | Cleanup evidence for a local controller process group when one was used. It is not evidence of rollback or that all descendants stopped. |
 | `error.remote_state_unknown` | Estus could not establish what happened after dispatch. See [uncertain results](#handle-an-uncertain-result). |
 

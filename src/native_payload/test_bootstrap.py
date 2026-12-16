@@ -577,6 +577,41 @@ class Execution(unittest.TestCase):
              'empty': False, 'non_list': False, 'malformed_unit': False},
         )
 
+    def test_receipt_shortens_instead_of_failing_after_a_change(self):
+        probe = (
+            b"import contextlib, io, json, sys, types\n"
+            b"bootstrap = types.ModuleType('b')\n"
+            b"exec(compile(open(sys.argv[1]).read(), 'b', 'exec'), bootstrap.__dict__)\n"
+            b"runtime = {'types': types, 'json': json}\n"
+            b"exec(compile(bootstrap.COLLECTOR_RUNTIME, 'r', 'exec'), runtime)\n"
+            b"rt = runtime['_make_runtime']([])\n"
+            b"def emitted(value):\n"
+            b"    out = io.StringIO()\n"
+            b"    with contextlib.redirect_stdout(out):\n"
+            b"        rt.receipt(value)\n"
+            b"    return out.getvalue()\n"
+            b"small = {'outcome': 'verified', 'entry': 'x' * 100}\n"
+            b"big = {'outcome': 'verified', 'previous': 'p' * 3000, 'observed': 'o' * 3000,\n"
+            b"       'added_modules': ['m%d' % i for i in range(400)]}\n"
+            b"print(json.dumps([emitted(small), emitted(big)]))\n"
+        )
+        result = subprocess.run(
+            [sys.executable, '-I', '-B', '-c', probe,
+             str(pathlib.Path(__file__).with_name('bootstrap.py'))],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        small, big = json.loads(result.stdout)
+        self.assertEqual(json.loads(small), {'outcome': 'verified', 'entry': 'x' * 100})
+        self.assertLessEqual(len(big.rstrip('\n').encode()), 4096)
+        receipt = json.loads(big)
+        self.assertIs(receipt['receipt_truncated'], True)
+        self.assertEqual(receipt['outcome'], 'verified')
+        self.assertTrue(receipt['previous'].endswith('...[truncated]'))
+        self.assertTrue(receipt['previous'].startswith('ppp'))
+        self.assertGreaterEqual(len(receipt['added_modules']), 1)
+        self.assertEqual(receipt['added_modules'][0], 'm0')
+
     def test_ansiballz_execution_cleans_tmpdir_and_classifies_missing_deps(self):
         import glob, os, tempfile
         wrapper = (

@@ -2,7 +2,7 @@ import estus_runtime
 
 
 def main():
-    import datetime, json, os, platform
+    import datetime, os, platform
     if platform.system() != 'Linux':
         raise ValueError('requires Linux')
     def read(path, maximum=4096, optional=False):
@@ -31,10 +31,7 @@ def main():
         'schedule_unit':'estus-catalog-reboot.timer'})
 
     result['observed_at'] = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='microseconds').replace('+00:00','Z')
-    encoded = json.dumps(result,separators=(',',':'),allow_nan=False)
-    if len(encoded.encode('utf-8')) > 4096:
-        raise ValueError('result exceeds bound')
-    print(encoded)
+    estus_runtime.receipt(result)
 
 
 if __name__ == "__main__":

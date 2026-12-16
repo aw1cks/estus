@@ -1,4 +1,3 @@
-import json
 import os
 import re
 
@@ -12,7 +11,6 @@ UNIT_FILE_STATES = [
     'masked', 'masked-runtime',
 ]
 UNIT_PATTERN = re.compile(r'[A-Za-z0-9_@.:-]{1,128}')
-PROJECTION_BOUND = 4096
 
 
 def unit_allowed(unit, allowed):
@@ -74,10 +72,7 @@ def main():
         'manager_reload_required': True,
     }
     result['properties']['UnitFileState'] = file_state
-    encoded = json.dumps(result, separators=(',', ':'), allow_nan=False)
-    if len(encoded.encode('utf-8')) > PROJECTION_BOUND:
-        raise ValueError('projection output bound exceeded')
-    print(encoded)
+    estus_runtime.receipt(result)
 
 
 if __name__ == '__main__':

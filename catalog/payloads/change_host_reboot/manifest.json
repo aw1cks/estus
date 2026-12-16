@@ -3,7 +3,7 @@
   "protocol": 1,
   "adapter_version": 1,
   "change_policy": "reboot_scheduled",
-  "source_sha256": "8d4b4d5bbeac82d51c6fd9db894298e08ac3b2fa69263b92d8699790fff76259",
+  "source_sha256": "053c37d92b5ea8b75871a7a4b75491631e62077fff1a7e113b96bfe151940f0d",
   "max_source_bytes": 1048576,
   "argv": [
     {

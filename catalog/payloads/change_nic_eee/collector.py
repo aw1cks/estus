@@ -119,7 +119,7 @@ def main():
             raise ValueError('EEE mutation readback mismatch; partial effects possible, no automatic recovery')
     else:
         after = before
-    estus_runtime.emit({'interface': dev, 'driver': driver, 'scope': 'software_model',
+    estus_runtime.receipt({'interface': dev, 'driver': driver, 'scope': 'software_model',
           'before': before, 'after': after, 'changed': changed,
           'verified': True, 'persistence': 'runtime_only'})
 
