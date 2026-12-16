@@ -44,6 +44,17 @@ class Loopback(unittest.TestCase):
         with self.assertRaises(eth.NotFound):
             eth.get("linkstate", "estusnope0")
 
+    def test_family_advertises_the_channels_commands(self):
+        self.assertIs(eth.supports("channels-get"), True)
+        self.assertIs(eth.supports("channels-set"), True)
+        self.assertIs(eth.supports("no-such-op"), False)
+
+    def test_loopback_has_no_rss_to_read(self):
+        with self.assertRaises(eth.Unsupported):
+            eth.rxfh_get("lo")
+        with self.assertRaises(eth.NotFound):
+            eth.rxfh_get("estusnope0")
+
 
 # Runs inside the private namespace: one JSON document of observations.
 VETH_PROBE = """
@@ -56,6 +67,14 @@ out['linkmodes_speed'] = eth.get('linkmodes', 'estusa').get('speed')
 out['drvinfo'] = eth.drvinfo('estusa')
 out['stats'] = sorted(eth.driver_stats('estusa'))[:8]
 out['features'] = list(eth.get('features', 'estusa')['active'])
+out['supports'] = eth.supports('channels-set')
+for name, call in (('rxfh_get', lambda: eth.rxfh_get('estusa')),
+                   ('rxfh_set', lambda: eth.rxfh_set('estusa', hkey=bytes(40)))):
+    try:
+        call()
+        out[name] = 'ok'
+    except eth.EthtoolError as exc:
+        out[name] = type(exc).__name__
 print(json.dumps(out))
 """
 
@@ -85,6 +104,10 @@ class Veth(unittest.TestCase):
         self.assertIn("peer_ifindex", seen["stats"], seen)
         self.assertIsInstance(seen["linkmodes_speed"], int, seen)
         self.assertTrue(seen["features"], seen)
+        self.assertIs(seen["supports"], True, seen)
+        # veth implements neither get_rxfh nor set_rxfh: typed Unsupported, not a crash.
+        self.assertEqual(seen["rxfh_get"], "Unsupported", seen)
+        self.assertEqual(seen["rxfh_set"], "Unsupported", seen)
 
 
 if __name__ == "__main__":
