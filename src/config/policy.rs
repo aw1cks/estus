@@ -431,8 +431,8 @@ impl Config {
         self.yolo
     }
 
-    pub(crate) fn confirm_mode(&self) -> ConfirmMode {
-        self.confirm_mode
+    pub(crate) fn confirm_mode(&self) -> &ConfirmMode {
+        &self.confirm_mode
     }
 
     pub(crate) fn global_capabilities(&self) -> Capabilities {

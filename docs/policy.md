@@ -460,6 +460,14 @@ calls that need confirmation run unconfirmed. On a workstation, where the
 client, its plugins and Estus run as your user, that is the same trust you
 already give the client.
 
+If one server entry is shared by several clients, use
+`--confirm-mode=external:<client name>` instead. Estus then skips the prompt
+only for calls from the client whose MCP `clientInfo.name` is exactly that
+name, and asks every other client through elicitation. Each `confirmation`
+audit record carries the calling client's name in `client`, which is how to
+find the name to use. The name is reported by the client itself, so this
+separates clients you run; it is not authentication.
+
 Confirmation is answered by the client, which may be set to accept on its
 own. It is not a substitute for `max_tier`, capabilities or selection.
 
