@@ -21,7 +21,7 @@
     }
   ],
   "raid_disks": 2,
-  "scope": "linux_md_raid1_reported",
+  "scope": "linux_md_reported",
   "source": "linux_sysfs_md",
   "sync_action": "idle"
 }

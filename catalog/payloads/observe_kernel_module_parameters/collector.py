@@ -3,7 +3,8 @@ import re
 import stat
 import estus_runtime
 
-APPROVED = ('dummy', 'estus_catalog')
+# A kernel module name; sysfs and /proc/modules spell it with `_`.
+MODULE = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_-]{0,54}')
 NAME = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}')
 MAX_PARAMETERS = 64  # real sfc exports 49
 MAX_VALUE = 128
@@ -16,10 +17,15 @@ def parse_parameters(entries, notes=None):
     `raw_bytes` is None when the file could not be read. Values are shown verbatim
     (`Y`/`N` booleans, negative integers, `(null)`, empty strings)."""
     notes = [] if notes is None else notes
-    if len(entries) > MAX_PARAMETERS:
+    if len(entries) > 4096:
         raise ValueError('parameter count exceeds bound')
+    entries = sorted(entries, key=lambda e: e[0])
+    if len(entries) > MAX_PARAMETERS:
+        notes.append(str(len(entries) - MAX_PARAMETERS) + ' parameters after the first '
+                     + str(MAX_PARAMETERS) + ' by name omitted')
+        entries = entries[:MAX_PARAMETERS]
     records = []
-    for parameter, mode, data in sorted(entries, key=lambda e: e[0]):
+    for parameter, mode, data in entries:
         if not NAME.fullmatch(parameter):
             raise ValueError('unexpected parameter name')
         record = {'parameter': parameter, 'supported': True, 'writable': bool(mode & stat.S_IWUSR), 'source': 'sysfs'}
@@ -75,12 +81,13 @@ def main():
     if platform.system() != 'Linux':
         raise ValueError('requires Linux')
     name = estus_runtime.request()[0]['name']
-    if name not in APPROVED:
-        raise ValueError('module name not approved')
+    if not isinstance(name, str) or not MODULE.fullmatch(name):
+        raise ValueError('invalid module name')
+    name = name.replace('-', '_')
     parameters, notes = collect(name)
     result = {'boot_id': estus_runtime.boot_id(), 'source': 'Linux procfs/sysfs; installed target utilities',
               'unavailable': notes[:32], 'name': name, 'parameters': parameters,
-              'approval_scope': 'only operator-approved module names; a loaded module without exported parameters returns an empty set'}
+              'approval_scope': 'any installed or built-in module name; a loaded module without exported parameters returns an empty set'}
     result['observed_at'] = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='microseconds').replace('+00:00', 'Z')
     estus_runtime.emit(result, EMIT_MAXIMUM)
 

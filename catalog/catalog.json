@@ -1257,31 +1257,73 @@
     },
     "observe_kernel_module": {
       "definition": "observe_kernel_module.toml",
-      "qualification": "laboratory_only",
-      "policy_required": true,
+      "qualification": "site_policy_template",
+      "policy_required": false,
       "requires": [
         "linux",
         "python3",
-        "kmod",
-        "reviewed_dummy_or_estus_catalog_module"
+        "kmod"
       ],
       "executor": {
         "kind": "native_payload",
         "path": "payloads/observe_kernel_module"
+      },
+      "workstation": {
+        "fixed_args": {
+          "target_python": "/usr/bin/python3"
+        },
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 55
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "additionalProperties": false
+        },
+        "input_map": {
+          "name": "name"
+        }
       }
     },
     "observe_kernel_module_parameters": {
       "definition": "observe_kernel_module_parameters.toml",
-      "qualification": "laboratory_only",
-      "policy_required": true,
+      "qualification": "site_policy_template",
+      "policy_required": false,
       "requires": [
         "linux",
-        "python3",
-        "reviewed_dummy_or_estus_catalog_module"
+        "python3"
       ],
       "executor": {
         "kind": "native_payload",
         "path": "payloads/observe_kernel_module_parameters"
+      },
+      "workstation": {
+        "fixed_args": {
+          "target_python": "/usr/bin/python3"
+        },
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 55
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "additionalProperties": false
+        },
+        "input_map": {
+          "name": "name"
+        }
       }
     },
     "observe_kernel_modules": {
@@ -1800,17 +1842,38 @@
     },
     "observe_nic_transceiver": {
       "definition": "observe_nic_transceiver.toml",
-      "qualification": "laboratory_only",
-      "policy_required": true,
+      "qualification": "site_policy_template",
+      "policy_required": false,
       "requires": [
         "linux",
         "python3",
-        "ethtool",
-        "estus_nic_model"
+        "ethtool"
       ],
       "executor": {
         "kind": "native_payload",
         "path": "payloads/observe_nic_transceiver"
+      },
+      "workstation": {
+        "fixed_args": {
+          "target_python": "/usr/bin/python3"
+        },
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "interface": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 15
+            }
+          },
+          "required": [
+            "interface"
+          ],
+          "additionalProperties": false
+        },
+        "input_map": {
+          "interface": "interface"
+        }
       }
     },
     "observe_packages": {
@@ -1970,17 +2033,38 @@
     },
     "observe_storage_device_health": {
       "definition": "observe_storage_device_health.toml",
-      "qualification": "laboratory_only",
-      "policy_required": true,
+      "qualification": "site_policy_template",
+      "policy_required": false,
       "requires": [
         "linux",
         "python3",
-        "nvme-cli",
-        "qemu_nvme_estus_lab_nvme"
+        "nvme-cli"
       ],
       "executor": {
         "kind": "native_payload",
         "path": "payloads/observe_storage_device_health"
+      },
+      "workstation": {
+        "fixed_args": {
+          "target_python": "/usr/bin/python3"
+        },
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "device": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32
+            }
+          },
+          "required": [
+            "device"
+          ],
+          "additionalProperties": false
+        },
+        "input_map": {
+          "device": "device"
+        }
       }
     },
     "observe_storage_devices": {
@@ -2034,16 +2118,37 @@
     },
     "observe_storage_raid": {
       "definition": "observe_storage_raid.toml",
-      "qualification": "laboratory_only",
-      "policy_required": true,
+      "qualification": "site_policy_template",
+      "policy_required": false,
       "requires": [
         "linux",
-        "python3",
-        "linux_md_raid1_md0_vdb_vdc"
+        "python3"
       ],
       "executor": {
         "kind": "native_payload",
         "path": "payloads/observe_storage_raid"
+      },
+      "workstation": {
+        "fixed_args": {
+          "target_python": "/usr/bin/python3"
+        },
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "device": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32
+            }
+          },
+          "required": [
+            "device"
+          ],
+          "additionalProperties": false
+        },
+        "input_map": {
+          "device": "device"
+        }
       }
     },
     "observe_sysctl": {

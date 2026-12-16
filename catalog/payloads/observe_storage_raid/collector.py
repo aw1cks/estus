@@ -4,6 +4,7 @@ import estus_runtime
 # Unprivileged sources only: /proc/mdstat and /sys/class/block/mdN/md. Neither mdadm
 # nor root is needed, so the observation works on every host that runs the md driver.
 DEVICE = re.compile(r'/dev/(md[0-9]{1,5})')
+REDUNDANT_LEVELS = ('raid1', 'raid4', 'raid5', 'raid6', 'raid10')
 MEMBER_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,47}')
 SUPERBLOCK = re.compile(r'super (\S{1,32})')
 MAX_MEMBERS = 32
@@ -58,8 +59,9 @@ def parse_md_snapshot(snapshot):
             raise ValueError('MD count outside bound')
         return int(value)
     level = selected('level')
-    if level != 'raid1':
-        raise ValueError('only reviewed Linux MD RAID1 is supported')
+    # Redundant levels only: raid0 and linear arrays have no degraded count.
+    if level not in REDUNDANT_LEVELS:
+        raise ValueError('only redundant Linux MD levels are supported')
     count = integer('raid_disks', 1, MAX_MEMBERS)
     degraded = integer('degraded', 0, count)
     members = []
@@ -83,7 +85,7 @@ def parse_md_snapshot(snapshot):
             raise ValueError('MD error count outside bound')
         members.append({'device': '/dev/' + name, 'states': member_state,
                         'slot': slot, 'read_errors': int(member['errors'])})
-    return {'scope': 'linux_md_raid1_reported',
+    return {'scope': 'linux_md_reported',
             'source': 'linux_sysfs_md', 'level': level, 'array_state': selected('array_state'),
             'raid_disks': count, 'degraded_members': degraded,
             'sync_action': selected('sync_action'),

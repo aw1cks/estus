@@ -105,6 +105,62 @@ fn modinfo_parser_handles_fifty_one_param_records_and_refuses_junk() -> Result<(
 }
 
 #[test]
+fn module_names_cover_real_drivers_and_refuse_options_and_paths() -> Result<()> {
+    for name in ["mlx5_core", "ice", "sfc", "exanic", "nvidia-drm", "x"] {
+        let result = payload::call("observe_kernel_module", "module_name", json!([name]))?;
+        ensure!(result["ok"] == json!(name), "{name} refused: {result}");
+    }
+    for name in [
+        json!("-oProxyCommand"),
+        json!("../dummy"),
+        json!("a/b"),
+        json!(""),
+        json!("a".repeat(56)),
+        json!(7),
+    ] {
+        let result = payload::call("observe_kernel_module", "module_name", json!([name]))?;
+        ensure!(
+            result == json!({"error":"ValueError"}),
+            "{name} accepted: {result}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn oversized_module_metadata_sheds_parameter_descriptions() -> Result<()> {
+    let parm: Vec<String> = (0..400)
+        .map(|i| format!("param_{i}:A long description of what this parameter of a large driver controls (int)"))
+        .collect();
+    let result = json!({
+        "unavailable": [], "name": "i915", "loaded": true,
+        "metadata": {"filename": ["/lib/modules/x/i915.ko.zst"], "parm": parm},
+    });
+    let fitted = payload::call("observe_kernel_module", "fit", json!([result]))?;
+    let fitted = &fitted["ok"];
+    ensure!(
+        serde_json::to_string(fitted)?.len() <= 16384,
+        "fitted metadata exceeds the bound"
+    );
+    let kept = fitted["metadata"]["parm"]
+        .as_array()
+        .context("parm records")?;
+    ensure!(
+        kept.len() == 400
+            && kept
+                .iter()
+                .all(|p| p.as_str().is_some_and(|p| !p.contains(':'))),
+        "descriptions not shed or names lost: {kept:?}"
+    );
+    ensure!(
+        fitted["unavailable"] == json!(["metadata parm descriptions omitted to fit the bound"]),
+        "omission not reported: {}",
+        fitted["unavailable"]
+    );
+    Ok(())
+}
+
+#[test]
 fn proc_modules_parser_handles_taint_column_dependents_and_zero_address() -> Result<()> {
     let text = "mlx5_core 2977792 2 mlx5_ib,mlx5_fwctl, Live 0x0000000000000000 (OE)\nice 1290240 0 - Live 0x0000000000000000\ni40e 1024000 1 irdma, Live 0x0000000000000000\n";
     let result = payload::call("observe_kernel_module", "parse_proc_modules", json!([text]))?;

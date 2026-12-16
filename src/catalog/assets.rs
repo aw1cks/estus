@@ -1506,7 +1506,7 @@ mod site_overlay_tests {
         assert!(
             catalog
                 .site_definition(
-                    "observe_kernel_module",
+                    "preview_kernel_module_load",
                     Some(&schema_only),
                     Some(&["host".to_owned()])
                 )
@@ -1514,7 +1514,11 @@ mod site_overlay_tests {
         );
         assert!(matches!(
             catalog
-                .site_definition("observe_kernel_module", None, Some(&["host".to_owned()]))
+                .site_definition(
+                    "preview_kernel_module_load",
+                    None,
+                    Some(&["host".to_owned()])
+                )
                 .unwrap_err(),
             CatalogError::SitePolicyRequired { .. }
         ));

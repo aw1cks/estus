@@ -100,8 +100,8 @@ fn listing_is_offline_and_health_preset_does_not_expand_authority() -> Result<()
     for name in [
         "observe_nic_eee",
         "change_nic_eee",
-        "observe_nic_transceiver",
         "observe_nic_fec",
+        "change_nic_channels",
         "change_nic_fec",
     ] {
         let tool = tools
