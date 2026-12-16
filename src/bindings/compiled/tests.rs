@@ -894,6 +894,353 @@ fn option_safety_depends_on_fixed_separator_or_closed_domain() {
     );
 }
 
+fn multi_flag(edit: impl FnOnce(&mut Value)) -> toml::Value {
+    let mut value = json!({
+        "description": "Multi-flag CLI",
+        "revision": "review-1",
+        "targets": ["server"],
+        "authority": "ordinary",
+        "effects": ["read"],
+        "execution": {"kind":"native_argv", "program":"/usr/bin/tool", "argv":[
+            {"flag":"-r", "input":"tier"},
+            {"flag":"--reason", "input":"reason", "join":true},
+            {"flag":"-n", "input":"count"},
+            {"flag":"--force", "when":"force"},
+            {"input":"mode", "map":{"delete":"-i", "decommission":"--decommission"}},
+            "--",
+            {"input":"target"}
+        ]},
+        "input_schema": {"type":"object", "additionalProperties":false,
+            "required":["target"],
+            "properties":{
+                "tier":{"type":"string", "maxLength":16, "enum":["admin","ops"]},
+                "reason":{"type":"string", "maxLength":64},
+                "count":{"type":"integer", "minimum":0, "maximum":9},
+                "force":{"type":"boolean"},
+                "mode":{"type":"string", "maxLength":16, "enum":["delete","decommission"]},
+                "target":{"type":"string", "maxLength":64}
+            }},
+        "result": {"kind":"command"}
+    });
+    edit(&mut value);
+    toml::Value::try_from(value).unwrap()
+}
+
+fn rendered(binding: &CompiledBinding, arguments: Value) -> Vec<String> {
+    let mut object = json!({"host":"server"}).as_object().unwrap().clone();
+    object.extend(arguments.as_object().unwrap().clone());
+    let BindingCall::Remote(request) = binding.parse_request(object).unwrap() else {
+        panic!("expected remote request")
+    };
+    match binding
+        .prepare(&request, &Limits::default())
+        .unwrap()
+        .invocation
+    {
+        Invocation::BoundArgv { arguments, .. } => {
+            arguments.iter().map(|v| v.to_string()).collect()
+        }
+        _ => panic!("expected bound argv"),
+    }
+}
+
+#[test]
+fn flag_when_and_map_slots_render_in_slot_order() {
+    let bindings = compile(multi_flag(|_| {})).unwrap();
+    let binding = bindings.get(BindingId(0)).unwrap();
+    assert_eq!(
+        rendered(binding, json!({"target":"web-1"})),
+        ["--", "web-1"],
+        "absent optional inputs emit nothing"
+    );
+    assert_eq!(
+        rendered(
+            binding,
+            json!({"target":"web-1", "force":false, "count":0, "tier":"ops"})
+        ),
+        ["-r", "ops", "-n", "0", "--", "web-1"],
+        "false emits nothing; zero is present"
+    );
+    assert_eq!(
+        rendered(
+            binding,
+            json!({"target":"-x", "tier":"admin", "reason":"-rf; $(id)", "count":7,
+                "force":true, "mode":"decommission"})
+        ),
+        [
+            "-r",
+            "admin",
+            "--reason=-rf; $(id)",
+            "-n",
+            "7",
+            "--force",
+            "--decommission",
+            "--",
+            "-x"
+        ]
+    );
+    assert_eq!(
+        rendered(binding, json!({"target":"t", "mode":"delete"})),
+        ["-i", "--", "t"]
+    );
+    let required = &binding.input_schema["required"];
+    assert_eq!(required, &json!(["target", "host"]));
+    assert_eq!(binding.input_schema["additionalProperties"], json!(false));
+    assert!(binding.input_schema["properties"]["tier"].is_object());
+}
+
+#[test]
+fn joined_integer_and_repeated_flag_inputs_render() {
+    let bindings = compile(multi_flag(|v| {
+        v["execution"]["argv"] = json!([
+            {"flag":"--count", "input":"count", "join":true},
+            {"flag":"-n", "input":"count"},
+            {"flag":"-m", "input":"count"},
+            "--"
+        ]);
+        v["input_schema"]["required"] = json!([]);
+        for key in ["tier", "reason", "force", "mode", "target"] {
+            v["input_schema"]["properties"]
+                .as_object_mut()
+                .unwrap()
+                .remove(key);
+        }
+    }))
+    .unwrap();
+    let binding = bindings.get(BindingId(0)).unwrap();
+    assert_eq!(
+        rendered(binding, json!({"count":5})),
+        ["--count=5", "-n", "5", "-m", "5", "--"]
+    );
+    assert_eq!(rendered(binding, json!({})), ["--"]);
+}
+
+#[test]
+fn optional_inputs_reject_null_wrong_types_and_out_of_domain_values() {
+    let bindings = compile(multi_flag(|_| {})).unwrap();
+    let binding = bindings.get(BindingId(0)).unwrap();
+    for (key, wrong) in [
+        ("tier", json!(null)),
+        ("tier", json!("root")),
+        ("tier", json!(1)),
+        ("force", json!(null)),
+        ("force", json!("true")),
+        ("count", json!(10)),
+        ("count", json!(null)),
+        ("mode", json!("purge")),
+        ("mode", json!(null)),
+    ] {
+        let mut arguments = json!({"host":"server", "target":"t"})
+            .as_object()
+            .unwrap()
+            .clone();
+        arguments.insert(key.into(), wrong.clone());
+        let rejected = match binding.parse_request(arguments) {
+            Err(_) => true,
+            Ok(BindingCall::Remote(request)) => {
+                binding.prepare(&request, &Limits::default()).is_err()
+            }
+            Ok(_) => false,
+        };
+        assert!(rejected, "{key}={wrong}");
+    }
+    // A required input is still required, and unknown keys are still refused.
+    for arguments in [
+        json!({"host":"server"}),
+        json!({"host":"server", "target":"t", "extra":1}),
+    ] {
+        assert!(
+            binding
+                .parse_request(arguments.as_object().unwrap().clone())
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn slot_kinds_reject_unsafe_or_inconsistent_definitions() {
+    type Edit = Box<dyn FnOnce(&mut Value)>;
+    let argv = |slots: Value| -> Edit { Box::new(move |v| v["execution"]["argv"] = slots) };
+    let cases: Vec<(&str, Edit)> = vec![
+        (
+            "free string flag value without join",
+            argv(json!([{"flag":"-m", "input":"reason"}, "--", {"input":"target"}])),
+        ),
+        (
+            "negative integer flag value without join",
+            Box::new(|v| {
+                v["input_schema"]["properties"]["count"]["minimum"] = json!(-1);
+                v["execution"]["argv"] =
+                    json!([{"flag":"-n", "input":"count"}, "--", {"input":"target"}]);
+            }),
+        ),
+        (
+            "join with a short flag",
+            argv(json!([{"flag":"-m", "input":"reason", "join":true}, "--", {"input":"target"}])),
+        ),
+        (
+            "join with an embedded equals sign",
+            argv(
+                json!([{"flag":"--m=x", "input":"reason", "join":true}, "--", {"input":"target"}]),
+            ),
+        ),
+        (
+            "flag after the separator",
+            argv(json!(["--", {"flag":"-r", "input":"tier"}, {"input":"target"}])),
+        ),
+        (
+            "when after the separator",
+            argv(json!(["--", {"flag":"--force", "when":"force"}, {"input":"target"}])),
+        ),
+        (
+            "map after the separator",
+            argv(
+                json!(["--", {"input":"mode", "map":{"delete":"-i", "decommission":"-d"}},
+                {"input":"target"}]),
+            ),
+        ),
+        (
+            "flag on a boolean input",
+            argv(json!([{"flag":"--force", "input":"force"}, "--", {"input":"target"}])),
+        ),
+        (
+            "when on a string input",
+            argv(json!([{"flag":"--force", "when":"tier"}, "--", {"input":"target"}])),
+        ),
+        (
+            "map on an integer input",
+            argv(json!([{"input":"count", "map":{"1":"-a"}}, "--", {"input":"target"}])),
+        ),
+        (
+            "map without an enum",
+            argv(json!([{"input":"reason", "map":{"a":"-a"}}, "--", {"input":"target"}])),
+        ),
+        (
+            "map missing an enum value",
+            argv(json!([{"input":"mode", "map":{"delete":"-i"}}, "--", {"input":"target"}])),
+        ),
+        (
+            "map with an extra key",
+            argv(json!([{"input":"mode",
+                "map":{"delete":"-i", "decommission":"-d", "purge":"-p"}}, "--", {"input":"target"}])),
+        ),
+        (
+            "map literal without a leading dash",
+            argv(
+                json!([{"input":"mode", "map":{"delete":"delete", "decommission":"-d"}},
+                "--", {"input":"target"}]),
+            ),
+        ),
+        (
+            "map literal that is the separator",
+            argv(
+                json!([{"input":"mode", "map":{"delete":"--", "decommission":"-d"}},
+                "--", {"input":"target"}]),
+            ),
+        ),
+        (
+            "empty flag",
+            argv(json!([{"flag":"", "when":"force"}, "--", {"input":"target"}])),
+        ),
+        (
+            "flag without a dash",
+            argv(json!([{"flag":"force", "when":"force"}, "--", {"input":"target"}])),
+        ),
+        (
+            "bare dash flag",
+            argv(json!([{"flag":"-", "when":"force"}, "--", {"input":"target"}])),
+        ),
+        (
+            "separator as a flag",
+            argv(json!([{"flag":"--", "when":"force"}, "--", {"input":"target"}])),
+        ),
+        (
+            "flag with NUL",
+            argv(json!([{"flag":"-a\u{0}", "when":"force"}, "--", {"input":"target"}])),
+        ),
+        (
+            "oversized flag",
+            argv(
+                json!([{"flag":format!("-{}", "a".repeat(4096)), "when":"force"},
+                "--", {"input":"target"}]),
+            ),
+        ),
+        (
+            "unknown flag input",
+            argv(json!([{"flag":"-r", "input":"nope"}, "--", {"input":"target"}])),
+        ),
+        (
+            "join on a when slot",
+            argv(
+                json!([{"flag":"--force", "when":"force", "join":true}, "--", {"input":"target"}]),
+            ),
+        ),
+        (
+            "plain slot on an optional input",
+            argv(
+                json!([{"flag":"-r", "input":"tier"}, {"flag":"--force", "when":"force"},
+                {"input":"mode", "map":{"delete":"-i", "decommission":"-d"}},
+                {"flag":"--reason", "input":"reason", "join":true},
+                {"flag":"-n", "input":"count"}, "--", {"input":"target"}, {"input":"tier"}]),
+            ),
+        ),
+        (
+            "optional input without any slot",
+            argv(json!([{"flag":"--force", "when":"force"},
+                {"input":"mode", "map":{"delete":"-i", "decommission":"-d"}},
+                {"flag":"--reason", "input":"reason", "join":true},
+                {"flag":"-n", "input":"count"}, "--", {"input":"target"}])),
+        ),
+        (
+            "required input without any slot",
+            Box::new(|v| {
+                v["input_schema"]["required"] = json!(["target", "tier"]);
+                v["input_schema"]["properties"] = json!({
+                    "tier":{"type":"string", "maxLength":16},
+                    "target":{"type":"string", "maxLength":64}
+                });
+                v["execution"]["argv"] = json!(["--", {"input":"target"}]);
+            }),
+        ),
+        (
+            "required entry for an unknown property",
+            Box::new(|v| v["input_schema"]["required"] = json!(["target", "ghost"])),
+        ),
+        (
+            "duplicate required entry",
+            Box::new(|v| v["input_schema"]["required"] = json!(["target", "target"])),
+        ),
+        (
+            "unknown slot key",
+            argv(json!([{"flag":"-r", "input":"tier", "extra":1}, "--", {"input":"target"}])),
+        ),
+        (
+            "mixed when and input keys",
+            argv(
+                json!([{"flag":"--force", "when":"force", "input":"tier"}, "--", {"input":"target"}]),
+            ),
+        ),
+    ];
+    for (name, edit) in cases {
+        let mut raw = multi_flag(|_| {});
+        let mut value = serde_json::to_value(&raw).unwrap();
+        edit(&mut value);
+        raw = toml::Value::try_from(value).unwrap();
+        assert!(compile(raw).is_err(), "{name}");
+    }
+    compile(multi_flag(|_| {})).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn controller_inputs_stay_required() {
+    let raw = controller_definition(Path::new("/unavailable/source"));
+    controller_compile(raw.clone(), false, true, None).unwrap();
+    let mut optional = raw;
+    optional["input_schema"]["required"] = toml::Value::Array(vec![]);
+    assert!(controller_compile(optional, false, true, None).is_err());
+}
+
 #[test]
 fn unsupported_schemas_and_bad_mappings_fail_even_when_disabled() {
     for schema in [
