@@ -1,4 +1,4 @@
-use crate::catalog;
+use crate::{catalog, payload};
 use anyhow::{Result, ensure};
 use serde_json::json;
 
@@ -14,7 +14,7 @@ async fn observe_nic_pause() -> Result<()> {
         binding.reject(json!({"interface":"pause0", "rx":false})).await?;
         let reply = binding.call(json!({"interface":"pause0"})).await?;
         let value = catalog::projection(&reply)?;
-        ensure!(value["autoneg"] == false && value["rx"] == true && value["tx"] == false, "actual selected pause state mismatch: {value}");
+        ensure!(value["structured"] == true && value["autoneg"] == false && value["rx"] == true && value["tx"] == false, "actual selected pause state mismatch: {value}");
         let oracle = guest.shell("/usr/bin/ethtool -a pause0").await?;
         ensure!(oracle.status.success(), "independent pause observation failed");
         let text = String::from_utf8_lossy(&oracle.stdout);
@@ -25,4 +25,35 @@ async fn observe_nic_pause() -> Result<()> {
     let cleanup = guest.stop().await;
     result?;
     cleanup
+}
+
+#[test]
+fn pause_state_maps_netlink_flags_to_booleans() -> Result<()> {
+    assert_eq!(
+        payload::call(
+            "observe_nic_pause",
+            "pause_state",
+            json!([{"autoneg":0,"rx":1,"tx":0}])
+        )?,
+        json!({"ok":{"autoneg":false,"rx":true,"tx":false}})
+    );
+    Ok(())
+}
+
+#[test]
+fn pause_state_refuses_missing_or_non_boolean_flags() -> Result<()> {
+    for reply in [
+        json!({"autoneg":0,"rx":1}),
+        json!({"autoneg":0,"rx":1,"tx":2}),
+        json!({"autoneg":0,"rx":true,"tx":0}),
+        json!({"autoneg":"on","rx":1,"tx":0}),
+        json!([]),
+    ] {
+        assert_eq!(
+            payload::call("observe_nic_pause", "pause_state", json!([reply]))?,
+            json!({"error":"ValueError"}),
+            "input: {reply}"
+        );
+    }
+    Ok(())
 }

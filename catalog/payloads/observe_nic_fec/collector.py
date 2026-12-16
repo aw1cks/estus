@@ -1,3 +1,4 @@
+import errno
 import json
 import os
 import re
@@ -5,24 +6,15 @@ import sys
 import estus_runtime
 
 
-SOURCE = 'ethtool --show-fec; driver-reported configuration and active encoding, not wire-level proof'
+SOURCE = 'ethtool netlink fec-get; driver-reported configuration and active encoding, not wire-level proof'
+SOURCE_TEXT = 'ethtool --show-fec raw output, not parsed; the kernel lacks ethtool netlink FEC'
+TEXT_BOUND = 2048
 
-
-class Unsupported(Exception):
-    """The driver or device answered that it has no FEC capability."""
-
-
-def fec_output(result):
-    # ethtool exits 1 with `netlink error: Operation not supported` (and `[ ]` on stdout
-    # with --json) for tg3, igb, in-tree sfc and USB gadgets: a capability answer, not a failure.
-    if result['timed_out']:
-        raise TimeoutError('subprocess deadline exceeded')
-    if result['returncode'] != 0:
-        if 'not supported' in result['stderr'].lower():
-            raise Unsupported('FEC not supported by driver')
-        raise estus_runtime.CommandFailed(
-            'subprocess failed with exit ' + str(result['returncode']) + ': ' + result['stderr'].strip()[:1024])
-    return result['stdout']
+# The kernel names the FEC bits of the link-mode string set "None", "RS", "BASER" and "LLRS".
+# "None" is the bit ETHTOOL_FEC_OFF sets: netlink cannot tell a disabled FEC from one the
+# driver reports no control for (ETHTOOL_FEC_NONE sets no bit and reports no active mode).
+MODES = {'none': 'off', 'rs': 'rs', 'baser': 'baser', 'llrs': 'llrs'}
+ORDER = ('auto', 'off', 'rs', 'baser', 'llrs')
 
 
 def usb_bus(bus):
@@ -30,43 +22,60 @@ def usb_bus(bus):
     return bus == 'usb'
 
 
-def parse_fec(text):
-    if not isinstance(text, str) or len(text) > 65536 or len(text.encode('utf8')) > 65536:
-        raise ValueError('FEC output exceeded bound')
-    labels = {
-        'Supported/Configured FEC encodings': 'configured',
-        'Active FEC encoding': 'active',
-    }
-    # Reported tokens are mixed case (BaseR); `--set-fec` takes lowercase.
-    modes = {'None': 'none', 'Off': 'off', 'Auto': 'auto', 'RS': 'rs', 'BaseR': 'baser', 'LLRS': 'llrs'}
-    result = {}
-    for line in text.splitlines():
-        label, sep, value = line.strip().partition(':')
-        if not sep or label not in labels:
-            continue
-        field = labels[label]
-        if field in result:
-            raise ValueError('duplicate FEC field')
-        tokens = value.split()
-        if not tokens or any(token not in modes for token in tokens):
-            raise ValueError('missing or unknown FEC encoding')
-        selected = [modes[token] for token in tokens]
-        if len(set(selected)) != len(selected):
-            raise ValueError('duplicate FEC encoding')
-        if field == 'active':
-            if len(selected) != 1:
-                raise ValueError('ambiguous active FEC encoding')
-            result[field] = selected[0]
-        else:
-            result[field] = selected
-    if set(result) != {'configured', 'active'}:
-        raise ValueError('selected driver FEC capability unavailable')
-    return result
+def fec_token(name):
+    token = MODES.get(name.lower()) if isinstance(name, str) else None
+    if token is None:
+        raise ValueError('unknown FEC encoding')
+    return token
 
 
-def run(args):
-    return fec_output(estus_runtime.run_bounded(
-        [os.environ['ESTUS_EXEC_ETHTOOL']] + args, timeout=6, max_bytes=65536, accepted=None))
+def fec_state(reply, link_modes):
+    # `reply` is a decoded fec-get reply, `link_modes` the ETH_SS_LINK_MODES names by index.
+    # No set bit and no auto flag is a driver without FEC control: reported as `none`, which is
+    # also what an absent `active` attribute means (the kernel omits it when no mode is active).
+    if not isinstance(reply, dict):
+        raise ValueError('FEC reply invalid')
+    selected = {fec_token(name) for name in reply.get('modes', ())}
+    if reply.get('auto'):
+        selected.add('auto')
+    configured = [token for token in ORDER if token in selected] or ['none']
+    index = reply.get('active', 0)
+    if isinstance(index, bool) or not isinstance(index, int) or index < 0:
+        raise ValueError('FEC active mode invalid')
+    if index == 0:
+        active = 'none'
+    elif index < len(link_modes):
+        active = fec_token(link_modes[index])
+    else:
+        raise ValueError('FEC active mode outside the link-mode string set')
+    return {'configured': configured, 'active': active}
+
+
+def read_fec(eth, dev):
+    # Netlink first. Unavailable (no ethtool family or no FEC command in this kernel) falls
+    # back to the raw `ethtool --show-fec` output: nothing is parsed from it.
+    try:
+        reply = eth.get('fec', dev)
+        link_modes = eth.strset(dev, eth.ETH_SS_LINK_MODES) if reply.get('active') else []
+        return {'structured': True, **fec_state(reply, link_modes), 'source': SOURCE}
+    except eth.Unavailable:
+        text = eth.raw_text(['--show-fec', dev])
+        if len(text) > TEXT_BOUND:
+            raise estus_runtime.BoundExceeded('FEC output exceeded bound')
+        return {'structured': False, 'text': text, 'source': SOURCE_TEXT}
+
+
+def failure_code(error):
+    names = [cls.__name__ for cls in type(error).__mro__]
+    if 'Unsupported' in names:
+        return 'unsupported_platform'
+    if 'PermissionDenied' in names:
+        return 'permission_denied'
+    if 'NotFound' in names:
+        return 'target_not_found'
+    if getattr(error, 'errno', None) == errno.ETIMEDOUT:
+        return 'timeout'
+    return 'dependency_unavailable'
 
 
 def main():
@@ -92,16 +101,13 @@ def main():
     driver = os.path.basename(os.path.realpath(link))
     if driver != policy['driver']:
         raise ValueError('driver outside reviewed policy')
+    import estus_ethtool as eth
     try:
-        state = parse_fec(run(['--show-fec', dev]))
-    except Unsupported:
-        print(json.dumps({'estus_error': {'code': 'unsupported_platform'}}))
+        state = read_fec(eth, dev)
+    except eth.EthtoolError as error:
+        print(json.dumps({'estus_error': {'code': failure_code(error)}}))
         sys.exit(1)
-    result = {'interface': dev, 'driver': driver, **state, 'source': SOURCE}
-    raw = json.dumps(result, separators=(',', ':'), allow_nan=False)
-    if len(raw.encode('utf8')) > 4096:
-        raise ValueError('projection bound exceeded')
-    print(raw)
+    estus_runtime.emit({'interface': dev, 'driver': driver, **state})
 
 
 if __name__ == '__main__':

@@ -3,7 +3,7 @@ use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 
 // `ethtool -m <if> hex on` dumps captured on real EL9 servers (rows of all zero bytes are
-// omitted here and rebuilt by `listing`). Serial numbers are the redacted placeholders.
+// omitted here and rebuilt by `dump`). Serial numbers are the redacted placeholders.
 const ICE_SFP_PLUS: &[(usize, &str)] = &[
     (0x000, "03 04 07 10 00 00 00 00 00 00 00 06 67 00 00 00"),
     (0x010, "08 03 00 1e 46 49 4e 49 53 41 52 20 43 4f 52 50"),
@@ -70,20 +70,25 @@ const MLX5_QSFP28: &[(usize, &str)] = &[
     (0x270, "00 00 ff ff ff ff ff ff 00 00 00 00 00 00 00 00"),
 ];
 
-fn listing(length: usize, rows: &[(usize, &str)]) -> String {
-    let mut text = String::from("Offset\t\tValues\n------\t\t------\n");
-    for offset in (0..length).step_by(16) {
-        let row = rows.iter().find(|(at, _)| *at == offset).map_or(
-            "00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
-            |(_, row)| *row,
-        );
-        text.push_str(&format!("0x{offset:04x}:\t\t{row} \n"));
+/// The first `length` bytes of the EEPROM image `rows` describe (all other rows are zero), in
+/// the layout the collector assembles: SFF-8472 A0h then the first half of A2h, or SFF-8636
+/// lower page then upper page 00h.
+fn dump(length: usize, rows: &[(usize, &str)]) -> Vec<u8> {
+    let mut data = vec![0u8; length];
+    for (offset, row) in rows.iter().filter(|(at, _)| *at < length) {
+        for (index, byte) in row.split(' ').enumerate() {
+            data[offset + index] = u8::from_str_radix(byte, 16).expect("hex byte");
+        }
     }
-    text
+    data
 }
 
-fn decode(text: &str) -> Result<Value> {
-    payload::call("observe_nic_transceiver", "decode_dump", json!([text]))
+fn decode(data: &[u8]) -> Result<Value> {
+    payload::call(
+        "observe_nic_transceiver",
+        "decode_module",
+        json!([payload::bytes(data)]),
+    )
 }
 
 fn approx(value: &Value, expected: f64, tolerance: f64) -> bool {
@@ -183,7 +188,7 @@ fn sfp_plus_modules_decode_to_the_values_ethtool_prints() -> Result<()> {
         ),
     ];
     for (rows, exact, text) in cases {
-        let decoded = decode(&listing(512, rows))?;
+        let decoded = decode(&dump(384, rows))?;
         let decoded = &decoded["ok"];
         assert_eq!(decoded["diagnostics"], exact);
         assert!(
@@ -207,8 +212,8 @@ fn sfp_plus_modules_decode_to_the_values_ethtool_prints() -> Result<()> {
 
 #[test]
 fn qsfp28_module_decodes_per_lane_diagnostics() -> Result<()> {
-    // host-01 mlx5_core, 640-byte dump (lower page, pages 00h-03h).
-    let decoded = decode(&listing(640, MLX5_QSFP28))?;
+    // host-01 mlx5_core: the lower page and upper page 00h, as the collector reads them.
+    let decoded = decode(&dump(256, MLX5_QSFP28))?;
     let decoded = &decoded["ok"];
     assert_eq!(decoded["identifier"], 17);
     assert_eq!(decoded["identifier_name"], "QSFP28");
@@ -251,7 +256,7 @@ fn checksum_mismatch_is_reported_not_hidden() -> Result<()> {
     let mut rows = ICE_SFP_PLUS.to_vec();
     // One flipped vendor-name byte breaks the base checksum; the extended one still holds.
     rows[1] = (0x010, "08 03 00 1e 47 49 4e 49 53 41 52 20 43 4f 52 50");
-    let decoded = decode(&listing(512, &rows))?;
+    let decoded = decode(&dump(384, &rows))?;
     assert_eq!(
         decoded["ok"]["checksums"],
         json!({"base":"mismatch","extended":"ok","diagnostics":"ok"})
@@ -262,13 +267,10 @@ fn checksum_mismatch_is_reported_not_hidden() -> Result<()> {
 
 #[test]
 fn unknown_identifier_returns_identity_bytes_without_guessing() -> Result<()> {
-    // CMIS QSFP-DD (0x18): layout not decoded.
-    let decoded = decode(&listing(
-        256,
-        &[
-            (0x000, "18 40 00 00 00 00 00 00 00 00 00 00 00 00 00 00"),
-            (0x080, "18 46 53 20 20 20 20 20 20 20 20 20 20 20 20 20"),
-        ],
+    // CMIS QSFP-DD (0x18): layout not decoded, so only the lower page is ever read.
+    let decoded = decode(&dump(
+        128,
+        &[(0x000, "18 40 00 00 00 00 00 00 00 00 00 00 00 00 00 00")],
     ))?;
     assert_eq!(
         decoded["ok"],
@@ -281,37 +283,31 @@ fn unknown_identifier_returns_identity_bytes_without_guessing() -> Result<()> {
 fn modules_without_diagnostics_report_none() -> Result<()> {
     let mut rows = ICE_SFP_PLUS.to_vec();
     rows[5] = (0x050, "20 20 20 20 32 34 31 31 30 37 20 20 00 f0 05 5c");
-    let decoded = decode(&listing(256, &rows[..6]))?;
+    let decoded = decode(&dump(256, &rows[..6]))?;
     assert_eq!(decoded["ok"]["diagnostics"], json!({"supported":false}));
     assert!(decoded["ok"]["checksums"].get("diagnostics").is_none());
     Ok(())
 }
 
 #[test]
-fn malformed_dumps_are_rejected() -> Result<()> {
-    let good = listing(512, ICE_SFP_PLUS);
-    let cases = [
-        String::new(),
-        "Offset\t\tValues\n------\t\t------\n0x0000:\t\t03 04 \n".to_owned(),
-        good.replacen("0x0010:", "0x0020:", 1),
-        good.replacen("03 04 07", "03 04 zz", 1),
-        good.replacen(
-            "0x0000:\t\t03 04 07 10 00 00 00 00 00 00 00 06 67 00 00 00 ",
-            "0x0000:\t\t03 04 07 10 00 00 00 00 00 00 00 06 67 00 00 ",
-            1,
-        ),
-        format!("{good}Unexpected trailing text\n"),
-        listing(8192, &[]),
-    ];
-    for text in cases {
-        let answer = decode(&text)?;
-        assert!(answer.get("error").is_some(), "accepted: {text:.80?}");
+fn truncated_pages_are_rejected() -> Result<()> {
+    let sfp = dump(96, ICE_SFP_PLUS);
+    let qsfp = dump(256, MLX5_QSFP28);
+    for data in [&sfp[..95], &qsfp[..223]] {
+        let answer = decode(data)?;
+        assert_eq!(
+            answer["error"],
+            "ValueError",
+            "accepted {} bytes",
+            data.len()
+        );
     }
     Ok(())
 }
 
 #[test]
-fn ethtool_failures_map_to_distinct_errors() -> Result<()> {
+fn raw_ethtool_failures_map_to_distinct_errors() -> Result<()> {
+    // No errno (the raw-text fallback ran ethtool): the code comes from what ethtool printed.
     for (stderr, code) in [
         (
             "netlink error: Operation not permitted",
@@ -329,7 +325,11 @@ fn ethtool_failures_map_to_distinct_errors() -> Result<()> {
         ("something else", "dependency_unavailable"),
     ] {
         assert_eq!(
-            payload::call("observe_nic_transceiver", "failure_code", json!([stderr]))?,
+            payload::call(
+                "observe_nic_transceiver",
+                "error_code",
+                json!([null, stderr])
+            )?,
             json!({"ok":code}),
             "{stderr}"
         );
@@ -342,7 +342,7 @@ fn ethtool_failures_map_to_distinct_errors() -> Result<()> {
 async fn observe_nic_transceiver() -> Result<()> {
     let guest = catalog::Guest::start_lab().await?;
     let result: Result<()> = async {
-        let denied = guest.ordinary("/usr/bin/ethtool -m model0 hex on").await?;
+        let denied = guest.ordinary("/usr/bin/ethtool -m model0").await?;
         ensure!(
             !denied.status.success(),
             "ordinary module EEPROM read unexpectedly permitted"
@@ -359,18 +359,21 @@ async fn observe_nic_transceiver() -> Result<()> {
         let reply = binding.call(json!({"interface":"model0"})).await?;
         let selected = catalog::projection(&reply)?;
         ensure!(
-            selected["decoded"] == true
+            selected["structured"] == true
+                && selected["decoded"] == true
                 && selected["identifier"] == 3
                 && selected["vendor"]["name"] == "ESTUS TEST"
                 && selected["vendor"]["part"] == "SIM-SFP-1"
                 && selected["diagnostics"]["supported"] == true
-                && selected["checksums"]["base"] == "ok",
+                && selected["checksums"]["base"] == "ok"
+                && selected["checksums"]["diagnostics"] == "ok"
+                && selected["text"].is_null(),
             "synthetic module projection wrong: {selected}"
         );
         ensure!(
-            selected["tx_bias_ma"] == json!([4.0])
-                && selected["tx_power_mw"] == json!([1.0])
-                && selected["rx_power_mw"] == json!([0.5]),
+            selected["diagnostics"]["tx_bias_ma"] == json!([4.0])
+                && selected["diagnostics"]["tx_power_mw"] == json!([1.0])
+                && selected["diagnostics"]["rx_power_mw"] == json!([0.5]),
             "sensor units incorrect: {selected}"
         );
         let management = guest
