@@ -319,6 +319,179 @@ class IoctlTest(unittest.TestCase):
         self.assertEqual(eth._DRVINFO.size, 196)
 
 
+class FakeRxfh:
+    """SIOCETHTOOL GRSSH/SRSSH as net/ethtool/ioctl.c handles them (reserved fields must be 0)."""
+
+    HEADER = 24
+
+    def __init__(self, indir=(0, 1, 0, 1), key=bytes(range(40)), hfunc=1, supported=True):
+        self.indir = list(indir)
+        self.key = bytearray(key)
+        self.hfunc = hfunc
+        self.supported = supported
+        self.calls = []
+
+    def __call__(self, fd, request, arg):
+        assert request == eth.SIOCETHTOOL
+        name, ptr = struct.unpack_from("16sP", arg)
+        assert name.rstrip(b"\x00") == b"eth0"
+        header = ctypes.string_at(ptr, self.HEADER)
+        cmd, context, indir_size, key_size, hfunc, xfrm, r0, r1, rsvd32 = struct.unpack("=IIIIBBBBI", header)
+        self.calls.append((cmd, context, indir_size, key_size, hfunc, xfrm))
+        if not self.supported:
+            raise OSError(errno.EOPNOTSUPP, "unsupported")
+        if (r0, r1, rsvd32, context) != (0, 0, 0, 0):
+            raise OSError(errno.EINVAL, "reserved")
+        if cmd == eth._ETHTOOL_GRSSH:
+            ctypes.memmove(ptr + 8, struct.pack("=II", len(self.indir), len(self.key)), 8)
+            if indir_size not in (0, len(self.indir)) or key_size not in (0, len(self.key)):
+                raise OSError(errno.EINVAL, "size")
+            ctypes.memmove(ptr + 16, struct.pack("B", self.hfunc), 1)
+            body = struct.pack("=%dI" % indir_size, *self.indir) if indir_size else b""
+            body += bytes(self.key) if key_size else b""
+            ctypes.memmove(ptr + self.HEADER, body, len(body))
+        elif cmd == eth._ETHTOOL_SRSSH:
+            if indir_size not in (0, eth.ETH_RXFH_INDIR_NO_CHANGE, len(self.indir)) or key_size not in (0, len(self.key)):
+                raise OSError(errno.EINVAL, "size")
+            if indir_size == eth.ETH_RXFH_INDIR_NO_CHANGE and key_size == 0 and hfunc == 0:
+                raise OSError(errno.EINVAL, "nothing to change")
+            offset = self.HEADER
+            if indir_size not in (0, eth.ETH_RXFH_INDIR_NO_CHANGE):
+                self.indir = list(struct.unpack("=%dI" % indir_size, ctypes.string_at(ptr + offset, indir_size * 4)))
+            if indir_size != eth.ETH_RXFH_INDIR_NO_CHANGE:
+                offset += len(self.indir) * 4
+            if key_size:
+                self.key = bytearray(ctypes.string_at(ptr + offset, key_size))
+        else:
+            raise OSError(errno.EOPNOTSUPP, "unsupported")
+
+
+class RxfhTest(unittest.TestCase):
+    def test_header_layout_matches_struct_ethtool_rxfh(self):
+        self.assertEqual(eth._RXFH.size, 24)
+        self.assertEqual(eth._RXFH.pack(0x46, 0, 4, 40, 1, 2, 0), struct.pack(
+            "=IIIIBBBBI", 0x46, 0, 4, 40, 1, 2, 0, 0, 0))
+        self.assertEqual((eth._ETHTOOL_GRSSH, eth._ETHTOOL_SRSSH), (0x46, 0x47))
+
+    def test_get_asks_for_the_sizes_then_the_data(self):
+        fake = FakeRxfh()
+        with mock.patch.object(eth, "_fcntl_ioctl", fake):
+            result = eth.rxfh_get("eth0")
+        self.assertEqual(result, {"indir": [0, 1, 0, 1], "hkey": bytes(range(40)), "hfunc": 1})
+        self.assertEqual([call[:4] for call in fake.calls],
+                         [(0x46, 0, 0, 0), (0x46, 0, 4, 40)])
+
+    def test_get_without_a_table_or_key_is_one_call(self):
+        fake = FakeRxfh(indir=(), key=b"", hfunc=0)
+        with mock.patch.object(eth, "_fcntl_ioctl", fake):
+            self.assertEqual(eth.rxfh_get("eth0"), {"indir": [], "hkey": b"", "hfunc": 0})
+        self.assertEqual(len(fake.calls), 1)
+
+    def test_get_key_only_device(self):
+        fake = FakeRxfh(indir=())
+        with mock.patch.object(eth, "_fcntl_ioctl", fake):
+            self.assertEqual(eth.rxfh_get("eth0")["hkey"], bytes(range(40)))
+
+    def test_get_refuses_unbounded_sizes(self):
+        def huge(fd, request, arg):
+            name, ptr = struct.unpack_from("16sP", arg)
+            ctypes.memmove(ptr + 8, struct.pack("=II", 1 << 20, 40), 8)
+
+        with mock.patch.object(eth, "_fcntl_ioctl", huge):
+            with self.assertRaises(eth.EthtoolError):
+                eth.rxfh_get("eth0")
+
+    def test_set_key_only_leaves_the_table_and_function(self):
+        fake = FakeRxfh()
+        key = bytes(range(100, 140))
+        with mock.patch.object(eth, "_fcntl_ioctl", fake):
+            eth.rxfh_set("eth0", hkey=key)
+        self.assertEqual(bytes(fake.key), key)
+        self.assertEqual(fake.indir, [0, 1, 0, 1])
+        self.assertEqual(fake.calls, [(0x47, 0, eth.ETH_RXFH_INDIR_NO_CHANGE, 40, 0, 0)])
+
+    def test_set_table_only_and_both(self):
+        fake = FakeRxfh()
+        with mock.patch.object(eth, "_fcntl_ioctl", fake):
+            eth.rxfh_set("eth0", indir=[1, 1, 0, 0])
+            self.assertEqual((fake.indir, bytes(fake.key)), ([1, 1, 0, 0], bytes(range(40))))
+            eth.rxfh_set("eth0", indir=[0, 0, 1, 1], hkey=bytes(40))
+        self.assertEqual((fake.indir, bytes(fake.key)), ([0, 0, 1, 1], bytes(40)))
+        self.assertEqual(fake.calls[0][2:4], (4, 0))
+        self.assertEqual(fake.calls[1][2:4], (4, 40))
+
+    def test_set_rejects_bad_input_before_any_ioctl(self):
+        fake = FakeRxfh()
+        bad = [{}, {"hkey": b""}, {"hkey": "text"}, {"hkey": bytes(257)}, {"indir": []},
+               {"indir": [True]}, {"indir": [-1]}, {"indir": [1 << 32]}, {"indir": "01"}]
+        with mock.patch.object(eth, "_fcntl_ioctl", fake):
+            for kwargs in bad:
+                with self.assertRaises(ValueError, msg=kwargs):
+                    eth.rxfh_set("eth0", **kwargs)
+        self.assertEqual(fake.calls, [])
+
+    def test_errno_becomes_typed_exceptions(self):
+        with mock.patch.object(eth, "_fcntl_ioctl", FakeRxfh(supported=False)):
+            with self.assertRaises(eth.Unsupported):
+                eth.rxfh_get("eth0")
+            with self.assertRaises(eth.Unsupported):
+                eth.rxfh_set("eth0", hkey=bytes(40))
+        for code, cls in ((errno.EPERM, eth.PermissionDenied), (errno.ENODEV, eth.NotFound),
+                          (errno.EINVAL, eth.EthtoolError)):
+            def refuse(fd, request, arg, code=code):
+                raise OSError(code, "no")
+
+            with mock.patch.object(eth, "_fcntl_ioctl", refuse):
+                with self.assertRaises(cls) as ctx:
+                    eth.rxfh_set("eth0", hkey=bytes(40))
+            self.assertIs(type(ctx.exception), cls)
+
+
+class SupportsTest(unittest.TestCase):
+    def setUp(self):
+        eth._family = None
+        self.addCleanup(setattr, eth, "_family", None)
+
+    def supports(self, kernel, op, **kwargs):
+        with mock.patch.object(socket, "socket", kernel), \
+                mock.patch.object(socket, "AF_NETLINK", 16, create=True):
+            return eth.supports(op, **kwargs)
+
+    def test_advertised_commands_only(self):
+        # 1 strset-get, 17 channels-get, 18 channels-set is not advertised.
+        kernel = Kernel(commands=(1, 17), handler=lambda c, p: self.fail("request sent"))
+        self.assertTrue(self.supports(kernel, "channels-get"))
+        self.assertFalse(self.supports(kernel, "channels-set"))
+        self.assertFalse(self.supports(kernel, "no-such-op"))
+        kernel = Kernel(commands=(18,))
+        eth._family = None
+        self.assertTrue(self.supports(kernel, "channels-set"))
+
+    def test_the_family_is_asked_once_per_process(self):
+        kernel = Kernel(commands=(18, 48))
+        self.assertTrue(self.supports(kernel, "channels-set"))
+        self.assertTrue(self.supports(kernel, "rss-set"))
+        self.assertFalse(self.supports(kernel, "rings-set"))
+        self.assertEqual(len(kernel.sent), 1)
+
+    def test_missing_family_or_netlink_is_false(self):
+        kernel = Kernel(ctrl=lambda seq: error(seq, errno.ENOENT))
+        self.assertFalse(self.supports(kernel, "channels-set"))
+
+        def refuse(*args):
+            raise OSError(97, "Address family not supported")
+
+        self.assertFalse(self.supports(refuse, "channels-set"))
+        # No AF_NETLINK attribute at all (a Python built without it).
+        with mock.patch.object(eth, "socket", types.SimpleNamespace(socket=refuse)):
+            self.assertFalse(eth.supports("channels-set"))
+
+    def test_invalid_operation_names_raise(self):
+        for op in ("", None, 3):
+            with self.assertRaises(ValueError):
+                eth.supports(op)
+
+
 class RawTextTest(unittest.TestCase):
     def run_text(self, result):
         calls = []

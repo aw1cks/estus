@@ -12,6 +12,9 @@ only. Collectors import it and never parse `ethtool` text.
     drvinfo(ifname) -> dict                           # ETHTOOL_GDRVINFO ioctl
     driver_stats(ifname) -> dict                      # GSSET_INFO/GSTRINGS/GSTATS
     raw_text(args) -> str                             # `ethtool ARGS`, unparsed
+    supports(op) -> bool                              # does the kernel family advertise op
+    rxfh_get(ifname) -> dict                          # ETHTOOL_GRSSH: indir, hkey, hfunc
+    rxfh_set(ifname, *, hkey=None, indir=None)        # ETHTOOL_SRSSH
 
 `op` is 'fec' or 'fec-get' (get) / 'fec-set' (set). `ifname` is an interface
 name (at most 15 ASCII characters) or an interface index. Replies are plain
@@ -28,6 +31,13 @@ Failures raise EthtoolError (.errno, .extack). Unavailable: no netlink or no
 ethtool family or the kernel lacks the command (nothing was asked of the
 driver; fall back to raw_text). Unsupported: the driver or device lacks it
 (EOPNOTSUPP). PermissionDenied: EPERM/EACCES. NotFound: ENODEV.
+
+`supports('channels-set')` says whether the kernel advertises the command, so a
+mutation can be refused before it starts (False without AF_NETLINK or the
+family). rxfh_get/rxfh_set are the legacy-ioctl RSS path for kernels without the
+netlink rss-get/rss-set (RHEL 9's 5.14): rxfh_get returns {'indir': [u32...],
+'hkey': bytes, 'hfunc': bitmask}, rxfh_set changes the key and/or indirection
+table (None leaves one unchanged; the hash function is never changed).
 """
 
 import builtins
@@ -55,8 +65,16 @@ _ETHTOOL_GDRVINFO = 0x03
 _ETHTOOL_GSTRINGS = 0x1B
 _ETHTOOL_GSTATS = 0x1D
 _ETHTOOL_GSSET_INFO = 0x37
+_ETHTOOL_GRSSH = 0x46
+_ETHTOOL_SRSSH = 0x47
 _GSTRING_LEN = 32
 _DRVINFO = struct.Struct('=I32s32s32s32s32s12s5I')
+# struct ethtool_rxfh header: cmd, rss_context, indir_size, key_size, hfunc,
+# input_xfrm (reserved on older kernels), rsvd8[2], rsvd32; rss_config follows.
+_RXFH = struct.Struct('=IIIIBB2xI')
+ETH_RXFH_INDIR_NO_CHANGE = 0xFFFFFFFF
+_MAX_INDIR = 65536
+_MAX_HKEY = 256
 
 _CTRL_ATTR_FAMILY_ID = 1
 _CTRL_ATTR_FAMILY_NAME = 2
@@ -64,6 +82,7 @@ _CTRL_ATTR_OPS = 6
 _CTRL_ATTR_OP_ID = 1
 
 _family = None
+_op_numbers = None
 
 
 class EthtoolError(Exception):
@@ -194,6 +213,35 @@ def _getfamily(timeout):
             raise _from_errno(exc.errno or 0, str(exc))
     _family = _parse_family(data)
     return _family
+
+
+def _op_number(name):
+    global _op_numbers
+    if _op_numbers is None:
+        numbers = {}
+        for op in estus_ethtool_spec.SPEC['operations']['list']:
+            request = (op.get('do') or {}).get('request') or {}
+            if 'value' in request:
+                numbers[op['name']] = request['value']
+        _op_numbers = numbers
+    return _op_numbers.get(name)
+
+
+def supports(op, *, timeout=_TIMEOUT):
+    """Whether the kernel's ethtool family advertises `op` (for example 'channels-set').
+
+    False when the operation is unknown to the spec, the kernel has no ethtool
+    family or this Python has no AF_NETLINK. The family is asked once per process.
+    """
+    if not isinstance(op, str) or not op:
+        raise ValueError('invalid ethtool operation')
+    number = _op_number(op)
+    if number is None:
+        return False
+    try:
+        return number in _getfamily(timeout)[1]
+    except Unavailable:
+        return False
 
 
 def _open(timeout):
@@ -427,6 +475,53 @@ def driver_stats(ifname):
         name = names[index]
         stats[name if name not in stats else '%s#%d' % (name, index)] = values[index]
     return stats
+
+
+def rxfh_get(ifname):
+    """RSS table and key through ETHTOOL_GRSSH: {'indir': [u32], 'hkey': bytes, 'hfunc': int}.
+
+    `hfunc` is the kernel's hash function bitmask (bit N names string N of
+    ETH_SS_RSS_HASH_FUNCS). Drivers without RSS raise Unsupported.
+    """
+    raw = _ethtool_ioctl(ifname, _RXFH.pack(_ETHTOOL_GRSSH, 0, 0, 0, 0, 0, 0))
+    _, _, indir_size, key_size, hfunc, _, _ = _RXFH.unpack(raw)
+    if indir_size > _MAX_INDIR or key_size > _MAX_HKEY:
+        raise EthtoolError('RSS table or key too large')
+    indir, hkey = [], b''
+    if indir_size or key_size:
+        raw = _ethtool_ioctl(
+            ifname, _RXFH.pack(_ETHTOOL_GRSSH, 0, indir_size, key_size, 0, 0, 0)
+            + bytes(indir_size * 4 + key_size))
+        hfunc = _RXFH.unpack_from(raw)[4]
+        indir = list(struct.unpack_from('=%dI' % indir_size, raw, _RXFH.size))
+        start = _RXFH.size + indir_size * 4
+        hkey = raw[start:start + key_size]
+    return {'indir': indir, 'hkey': hkey, 'hfunc': hfunc}
+
+
+def rxfh_set(ifname, *, hkey=None, indir=None):
+    """Change the RSS hash key and/or indirection table through ETHTOOL_SRSSH.
+
+    None leaves that part unchanged; the hash function is never changed. The
+    kernel requires `hkey` and `indir` to have the device's exact sizes.
+    """
+    if hkey is None and indir is None:
+        raise ValueError('nothing to change')
+    body = b''
+    indir_size = ETH_RXFH_INDIR_NO_CHANGE
+    if indir is not None:
+        if (not isinstance(indir, (list, tuple)) or not 0 < len(indir) <= _MAX_INDIR
+                or any(type(q) is not int or not 0 <= q < 1 << 32 for q in indir)):
+            raise ValueError('invalid RSS indirection table')
+        indir_size = len(indir)
+        body += struct.pack('=%dI' % indir_size, *indir)
+    key_size = 0
+    if hkey is not None:
+        if not isinstance(hkey, (bytes, bytearray)) or not 0 < len(hkey) <= _MAX_HKEY:
+            raise ValueError('invalid RSS hash key')
+        key_size = len(hkey)
+        body += bytes(hkey)
+    _ethtool_ioctl(ifname, _RXFH.pack(_ETHTOOL_SRSSH, 0, indir_size, key_size, 0, 0, 0) + body)
 
 
 def raw_text(args, *, timeout=6, max_bytes=65536):
