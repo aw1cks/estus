@@ -7,6 +7,7 @@ use crate::bundle::{self, BundleCheck};
 use crate::{
     config::{Config, DoctorArgs, IdentityRole},
     filesystem::operations::{self, FileContext},
+    reply::SshConnectReason,
     ssh::Pool,
 };
 use serde::Serialize;
@@ -38,6 +39,8 @@ struct Check {
     error_code: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     phase: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    connect_reason: Option<&'static str>,
 }
 
 impl Check {
@@ -46,6 +49,7 @@ impl Check {
             status: Status::Passed,
             error_code: None,
             phase: None,
+            connect_reason: None,
         }
     }
     fn failed(code: &'static str, phase: &'static str) -> Self {
@@ -53,6 +57,14 @@ impl Check {
             status: Status::Failed,
             error_code: Some(code),
             phase: Some(phase),
+            connect_reason: None,
+        }
+    }
+    /// A failed `ssh_connect`; the reason, when classified, is a fixed code.
+    fn failed_connect(code: &'static str, reason: Option<SshConnectReason>) -> Self {
+        Self {
+            connect_reason: reason.map(SshConnectReason::as_str),
+            ..Self::failed(code, "ssh_connect")
         }
     }
     fn untested(code: Option<&'static str>, phase: &'static str) -> Self {
@@ -60,6 +72,7 @@ impl Check {
             status: Status::NotTested,
             error_code: code,
             phase: code.map(|_| phase),
+            connect_reason: None,
         }
     }
 }
@@ -381,7 +394,7 @@ pub(crate) async fn run(config: Config, args: DoctorArgs, shutdown: Cancellation
             Err(error) => {
                 ok = false;
                 (
-                    Check::failed(error.code().as_str(), "ssh_connect"),
+                    Check::failed_connect(error.code().as_str(), error.connect_reason),
                     Check::untested(None, "sftp_probe"),
                 )
             }
@@ -432,9 +445,13 @@ async fn connect_probe(
         result = tokio::time::timeout_at(deadline, probe) => match result {
             Err(_) => failed(ErrorCode::Timeout),
             Ok(Ok(_)) => Ok(()),
-            Ok(Err(error)) => failed(
-                crate::ssh::not_dispatched(&error).map_or(ErrorCode::ConnectionLost, |failure| failure.code()),
-            ),
+            Ok(Err(error)) => match crate::ssh::not_dispatched(&error) {
+                Some(failure) => Err(Check::failed_connect(
+                    failure.code().as_str(),
+                    failure.connect_reason(),
+                )),
+                None => failed(ErrorCode::ConnectionLost),
+            },
         },
     }
 }

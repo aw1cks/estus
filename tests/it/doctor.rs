@@ -121,11 +121,13 @@ fn report(output: &Output, exit: i32) -> Result<Value> {
                 .get(name)
                 .and_then(Value::as_object)
                 .context("check object")?;
-            ensure!(
-                check
-                    .keys()
-                    .all(|key| matches!(key.as_str(), "status" | "error_code" | "phase"))
-            );
+            ensure!(check.keys().all(|key| matches!(
+                key.as_str(),
+                "status" | "error_code" | "phase" | "connect_reason"
+            )));
+            if let Some(reason) = check.get("connect_reason") {
+                ensure!(name == "ssh" && reason.is_string());
+            }
             ensure!(matches!(
                 check.get("status").and_then(Value::as_str),
                 Some("passed" | "failed" | "not_tested")
@@ -740,9 +742,13 @@ async fn doctor_native_unknown_host_key_is_not_enrolled_or_repaired() -> Result<
             .finish()
             .await?;
         let value = report(&output, 1)?;
+        let ssh = &value["targets"][0]["ssh"];
         ensure!(
-            value["targets"][0]["ssh"]
-                == json!({"status":"failed","error_code":"ssh_connect_failed","phase":"ssh_connect"})
+            ssh["status"] == "failed"
+                && ssh["error_code"] == "ssh_connect_failed"
+                && ssh["phase"] == "ssh_connect"
+                && ssh["connect_reason"] == "host_key_verification_failed",
+            "{ssh}"
         );
         ensure!(value["targets"][0]["sftp"]["status"] == "not_tested");
         cleaned(&output).await?;

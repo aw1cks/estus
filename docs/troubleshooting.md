@@ -75,7 +75,7 @@ Look at where the error appeared. [Tool results](tools/results.md#tell-a-protoco
 | `resource_unavailable` | A required runtime, approved interpreter, command, or target subsystem could not be used. | Check the message and provision or repair the dependency under the intended identity. |
 | `shutdown` | The server stopped a local retained-output read. | Reconnect if needed; handles do not carry over into a new session. |
 | `spawn_failed` | A local controller child could not start. | Check the local executable, permissions, and runtime. |
-| `ssh_connect_failed` | OpenSSH did not establish a connection. | Follow the SSH diagnostic steps above. |
+| `ssh_connect_failed` | OpenSSH did not establish a connection. | Read `connect_reason`: `host_key_verification_failed` or `host_key_changed` (fix `known_hosts` after verifying the key), `authentication_failed` (check user, key and agent), `connection_refused`, `connection_timed_out`, `network_unreachable` (check address, port, firewall, routing), `name_resolution_failed` (check the alias or host name), `proxy_failed` (check the jump host or `ProxyCommand`). `unknown` or no reason: follow the SSH diagnostic steps above. [Reasons](tools/results.md#ssh_connect_failed-reasons) |
 | `ssh_spawn_failed` | The local SSH process or its workspace could not start. | Check the configured SSH executable, local process limits, and writable runtime directory. |
 | `target_quarantined` | An earlier operation left the target's state uncertain. | Inspect and reconcile the target independently before clearing the gate. |
 | `timeout` | A request or one of its stages exceeded its deadline. | Identify the slow stage; narrow the request or adjust the deadline within policy. Check for uncertainty first. |

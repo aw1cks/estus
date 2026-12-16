@@ -8,7 +8,7 @@ if you need to keep them.
 
 | `event` | When |
 | --- | --- |
-| `start`, `finish`, `reject` | A tool call is accepted, ends, or is refused before it runs. Carries `tool`, `host`, `request_id`, `identity_role`, `duration_ms`, `error_code` and related fields. |
+| `start`, `finish`, `reject` | A tool call is accepted, ends, or is refused before it runs. Carries `tool`, `host`, `request_id`, `identity_role`, `duration_ms`, `error_code` and related fields. A failed SSH connection also carries `connect_reason`, one of the fixed reasons in [Tool results](tools/results.md#ssh_connect_failed-reasons); never ssh's own text. |
 | `confirmation` | A call that needs confirmation was confirmed or denied. |
 | `target_quarantine`, `cleanup_quarantine` | A target or the local cleanup queue was quarantined or cleared. |
 | `ssh_master` | Estus started an SSH ControlMaster. See [Matching sshd logins](#matching-sshd-logins). |

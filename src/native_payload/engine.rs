@@ -68,11 +68,14 @@ struct Failure {
     code: ErrorCode,
     message: &'static str,
     unknown: bool,
+    connect_reason: Option<crate::reply::SshConnectReason>,
 }
 
 impl Failure {
     fn into_tool(self) -> ToolError {
-        ToolError::new(self.code, self.message, self.unknown)
+        let mut error = ToolError::new(self.code, self.message, self.unknown);
+        error.connect_reason = self.connect_reason;
+        error
     }
 
     fn into_code(self) -> ErrorCode {
@@ -1223,12 +1226,14 @@ fn frame_bounded<'a>(
         code: ErrorCode::InvalidArgument,
         message: "Invalid payload frame",
         unknown: false,
+        connect_reason: None,
     })?;
     if data.len() > MAX_INPUT || source.len() > max_source {
         return Err(Failure {
             code: ErrorCode::ResourceLimit,
             message: "Payload frame exceeds bounds",
             unknown: false,
+            connect_reason: None,
         });
     }
     let mut header = Vec::with_capacity(16 + data.len());
@@ -1350,22 +1355,26 @@ async fn channel(request: ChannelRequest<'_>) -> Result<Output, Failure> {
                 code: ErrorCode::ConnectionLost,
                 message: "Payload channel failed; remote state is unknown",
                 unknown: true,
+                connect_reason: None,
             })
         })?;
         let mut stdin = child.stdin().take().ok_or(Failure {
             code: ErrorCode::IoError,
             message: "Missing payload input pipe",
             unknown: true,
+            connect_reason: None,
         })?;
         let stdout = child.stdout().take().ok_or(Failure {
             code: ErrorCode::IoError,
             message: "Missing payload output pipe",
             unknown: true,
+            connect_reason: None,
         })?;
         let stderr = child.stderr().take().ok_or(Failure {
             code: ErrorCode::IoError,
             message: "Missing payload error pipe",
             unknown: true,
+            connect_reason: None,
         })?;
         let (out, err, write) =
             tokio::join!(bounded(stdout, limit), bounded(stderr, 0), async move {
@@ -1382,28 +1391,33 @@ async fn channel(request: ChannelRequest<'_>) -> Result<Output, Failure> {
             code: ErrorCode::IoError,
             message: "Payload output failed; remote state is unknown",
             unknown: true,
+            connect_reason: None,
         })?;
         err.map_err(|_| Failure {
             code: ErrorCode::IoError,
             message: "Payload error stream failed; remote state is unknown",
             unknown: true,
+            connect_reason: None,
         })?;
         write.map_err(|_| Failure {
             code: ErrorCode::IoError,
             message: "Payload input failed; remote state is unknown",
             unknown: true,
+            connect_reason: None,
         })?;
         let status = child.wait().await.map_err(|error| {
             undispatched(&error).unwrap_or(Failure {
                 code: ErrorCode::ConnectionLost,
                 message: "Payload channel lost; remote state is unknown",
                 unknown: true,
+                connect_reason: None,
             })
         })?;
         let rc = status.code().ok_or(Failure {
             code: ErrorCode::ConnectionLost,
             message: "Payload exit unavailable; remote state is unknown",
             unknown: true,
+            connect_reason: None,
         })?;
         Ok(Output {
             stdout,
@@ -1413,9 +1427,9 @@ async fn channel(request: ChannelRequest<'_>) -> Result<Output, Failure> {
     };
     tokio::select! {
         biased;
-        _ = ct.cancelled() => Err(Failure { code: ErrorCode::Cancelled, message: "Payload cancelled; remote execution may continue", unknown: true }),
-        _ = shutdown.cancelled() => Err(Failure { code: ErrorCode::Cancelled, message: "Server stopped; remote execution may continue", unknown: true }),
-        _ = sleep_until(deadline) => Err(Failure { code: ErrorCode::Timeout, message: "Payload deadline exceeded; remote execution may continue", unknown: true }),
+        _ = ct.cancelled() => Err(Failure { code: ErrorCode::Cancelled, message: "Payload cancelled; remote execution may continue", unknown: true, connect_reason: None }),
+        _ = shutdown.cancelled() => Err(Failure { code: ErrorCode::Cancelled, message: "Server stopped; remote execution may continue", unknown: true, connect_reason: None }),
+        _ = sleep_until(deadline) => Err(Failure { code: ErrorCode::Timeout, message: "Payload deadline exceeded; remote execution may continue", unknown: true, connect_reason: None }),
         result = operation => result,
     }
 }
@@ -1425,6 +1439,7 @@ fn undispatched(error: &crate::ssh::SshError) -> Option<Failure> {
         code: failure.code(),
         message: failure.message(),
         unknown: false,
+        connect_reason: failure.connect_reason(),
     })
 }
 
