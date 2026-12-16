@@ -3,7 +3,7 @@
   "protocol": 1,
   "adapter_version": 1,
   "change_policy": "reported_changed",
-  "source_sha256": "75f8c3bda4811243c6e8abeebd7a79a34dadd648e525bf547b81e6d3ce47c6f2",
+  "source_sha256": "56b6580a806f7244070dd40df3e2df0a02a69a85781c33ccbe7dee4e985398cc",
   "max_source_bytes": 1048576,
   "argv": [
     {
@@ -13,7 +13,20 @@
           "name": "interface"
         },
         "rx": {
-          "name": "rx"
+          "name": "rx",
+          "default": null
+        },
+        "tx": {
+          "name": "tx",
+          "default": null
+        },
+        "combined": {
+          "name": "combined",
+          "default": null
+        },
+        "other": {
+          "name": "other",
+          "default": null
         }
       }
     },
@@ -83,13 +96,21 @@
         },
         "rx": {
           "type": "integer"
+        },
+        "tx": {
+          "type": "integer"
+        },
+        "combined": {
+          "type": "integer"
+        },
+        "other": {
+          "type": "integer"
         }
       },
       "required": [
         "target_python",
         "operator_policy",
-        "interface",
-        "rx"
+        "interface"
       ],
       "additionalProperties": false
     },
@@ -126,6 +147,18 @@
           "properties": {}
         },
         "rx": {
+          "aliases": {},
+          "properties": {}
+        },
+        "tx": {
+          "aliases": {},
+          "properties": {}
+        },
+        "combined": {
+          "aliases": {},
+          "properties": {}
+        },
+        "other": {
           "aliases": {},
           "properties": {}
         }

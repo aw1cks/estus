@@ -322,12 +322,6 @@ fn all_payload_manifests_pin_modules_executable_candidates_and_python_min() {
     use sha2::{Digest, Sha256};
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("catalog");
     let catalog = canonical_catalog();
-    let py310 = [
-        "observe_nic_eee",
-        "change_nic_eee",
-        "observe_nic_fec",
-        "observe_nic_transceiver",
-    ];
     for (name, template) in &catalog.manifest().tools {
         let assets::Executor::NativePayload { path } = &template.executor else {
             continue;
@@ -342,12 +336,12 @@ fn all_payload_manifests_pin_modules_executable_candidates_and_python_min() {
             "{name}: source_sha256 drift"
         );
         let req = &manifest["requirements"];
-        let expected_py = if py310.contains(&name.as_str()) {
-            serde_json::json!([3, 10])
-        } else {
-            serde_json::json!([3, 8])
-        };
-        assert_eq!(req["python_min"], expected_py, "{name}: python_min");
+        // Every collector runs on the EL9 baseline (Python 3.9).
+        assert_eq!(
+            req["python_min"],
+            serde_json::json!([3, 8]),
+            "{name}: python_min"
+        );
         assert_eq!(
             req["executables"],
             serde_json::json!([]),

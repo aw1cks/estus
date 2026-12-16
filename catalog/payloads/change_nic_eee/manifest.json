@@ -3,7 +3,7 @@
   "protocol": 1,
   "adapter_version": 1,
   "change_policy": "reported_changed",
-  "source_sha256": "d8cffe44bc64a2f5c079ff30657a3f2bb5f929ac38e8d3776a0d5b553481c1ff",
+  "source_sha256": "61ba6d01e7566308f7676a12df5228b70e54f202f4d03fc8b7b2e3c94e08938c",
   "max_source_bytes": 1048576,
   "argv": [
     {
@@ -29,7 +29,7 @@
   "requirements": {
     "python_min": [
       3,
-      10
+      8
     ],
     "modules": [
       "json",

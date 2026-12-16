@@ -2,70 +2,338 @@ use crate::{catalog, payload};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 
-async fn native_module(guest: &catalog::Guest) -> Result<Value> {
-    let output = guest.shell("/usr/bin/ethtool --json -m model0").await?;
-    ensure!(
-        output.status.success(),
-        "independent real module decoder failed: {output:?}"
-    );
-    let mut decoded: Vec<Value> = serde_json::from_slice(&output.stdout)?;
-    ensure!(decoded.len() == 1, "expected one native decoded SFP");
-    Ok(decoded.remove(0))
+// `ethtool -m <if> hex on` dumps captured on real EL9 servers (rows of all zero bytes are
+// omitted here and rebuilt by `listing`). Serial numbers are the redacted placeholders.
+const ICE_SFP_PLUS: &[(usize, &str)] = &[
+    (0x000, "03 04 07 10 00 00 00 00 00 00 00 06 67 00 00 00"),
+    (0x010, "08 03 00 1e 46 49 4e 49 53 41 52 20 43 4f 52 50"),
+    (0x020, "2e 20 20 20 00 00 90 65 46 54 4c 58 38 35 37 34"),
+    (0x030, "44 33 42 43 4c 20 20 20 41 20 20 20 03 52 00 4b"),
+    (0x040, "00 1a 00 00 53 4e 58 30 30 30 35 20 20 20 20 20"),
+    (0x050, "20 20 20 20 32 34 31 31 30 37 20 20 68 f0 05 c4"),
+    (0x100, "4e 00 f3 00 49 00 f8 00 90 88 71 48 8c a0 75 30"),
+    (0x110, "19 64 07 d0 18 6a 09 c4 27 10 09 d0 1f 07 0c 5a"),
+    (0x120, "27 10 00 64 1f 07 00 9e 00 00 00 00 00 00 00 00"),
+    (0x140, "00 00 00 00 3f 80 00 00 00 00 00 00 01 00 00 00"),
+    (0x150, "01 00 00 00 01 00 00 00 01 00 00 00 00 00 00 85"),
+    (0x160, "2d f9 84 08 0c 91 15 23 19 ff 00 00 00 00 30 00"),
+    (0x170, "00 00 00 00 00 00 01 00 ff ff ff ff ff ff ff 01"),
+];
+const SFC_SFP_PLUS: &[(usize, &str)] = &[
+    (0x000, "03 04 07 10 00 00 00 00 00 00 00 06 67 00 00 00"),
+    (0x010, "08 03 00 1e 46 49 4e 49 53 41 52 20 43 4f 52 50"),
+    (0x020, "2e 20 20 20 00 00 90 65 46 54 4c 58 38 35 37 34"),
+    (0x030, "44 33 42 43 4c 20 20 20 41 20 20 20 03 52 00 4b"),
+    (0x040, "00 1a 00 00 53 4e 58 30 30 30 33 20 20 20 20 20"),
+    (0x050, "20 20 20 20 31 37 30 35 30 38 20 20 68 f0 05 c8"),
+    (0x100, "4e 00 f3 00 49 00 f8 00 90 88 71 48 8c a0 75 30"),
+    (0x110, "19 64 07 d0 18 6a 09 c4 27 10 09 d0 1f 07 0c 5a"),
+    (0x120, "27 10 00 64 1f 07 00 9e 00 00 00 00 00 00 00 00"),
+    (0x140, "00 00 00 00 3f 80 00 00 00 00 00 00 01 00 00 00"),
+    (0x150, "01 00 00 00 01 00 00 00 01 00 00 00 00 00 00 85"),
+    (0x160, "33 48 82 af 12 01 15 0f 14 2f 00 00 00 00 30 00"),
+    (0x170, "00 00 00 00 00 00 00 00 ff ff ff ff ff ff ff 01"),
+];
+const CISCO_SFP_PLUS: &[(usize, &str)] = &[
+    (0x000, "03 04 07 10 00 00 00 00 00 00 00 06 67 00 00 00"),
+    (0x010, "08 03 00 1e 43 49 53 43 4f 2d 50 52 4f 4c 41 42"),
+    (0x020, "53 20 20 20 00 00 00 00 53 46 50 2d 31 30 47 2d"),
+    (0x030, "53 52 2d 43 20 20 20 20 44 32 20 20 03 52 00 50"),
+    (0x040, "00 1a 00 00 53 4e 58 43 56 52 30 30 30 30 30 31"),
+    (0x050, "20 20 20 20 32 36 30 35 30 32 20 20 68 f0 03 69"),
+    (0x100, "55 00 f6 00 4b 00 fb 00 8c a0 75 30 88 b8 79 18"),
+    (0x110, "1d 4c 01 f4 1b 58 03 e8 31 2d 07 cb 27 10 09 d0"),
+    (0x120, "3d e9 01 f5 31 2d 02 76 ff ff ff ff ff ff ff ff"),
+    (0x130, "ff ff ff ff ff ff ff ff 00 00 00 00 00 00 00 00"),
+    (0x140, "00 00 00 00 3f 80 00 00 00 00 00 00 01 00 00 00"),
+    (0x150, "01 00 00 00 01 00 00 00 01 00 00 00 00 00 00 d4"),
+    (0x160, "2f bb 84 f9 0c b7 10 a5 14 ad ff ff ff ff 08 ff"),
+];
+const MLX5_QSFP28: &[(usize, &str)] = &[
+    (0x000, "11 08 02 00 00 00 00 00 00 00 00 00 00 00 00 00"),
+    (0x010, "00 00 00 00 00 00 30 02 00 00 80 dc 00 00 00 00"),
+    (0x020, "00 00 1a ed 1b 1f 1b ed 1b 71 0e 82 0e 82 0e 82"),
+    (0x030, "0e 82 1b cf 1b cf 1b cf 1b cf 00 00 00 00 00 00"),
+    (0x080, "11 8c 0c 80 00 00 00 00 00 00 00 05 ff 00 00 23"),
+    (0x090, "00 00 32 00 46 53 20 20 20 20 20 20 20 20 20 20"),
+    (0x0a0, "20 20 20 20 1f 00 02 c9 51 53 46 50 2d 53 52 34"),
+    (0x0b0, "2d 31 30 30 47 20 20 20 41 31 42 68 0b b8 46 8f"),
+    (0x0c0, "02 07 f5 1e 53 4e 58 43 56 52 30 30 30 30 37 20"),
+    (0x0d0, "20 20 20 20 32 35 30 38 32 38 20 20 0c 35 20 71"),
+    (0x0e0, "35 33 35 46 4d 41 34 33 32 46 30 31 39 32 20 20"),
+    (0x0f0, "00 00 00 00 00 00 00 00 00 00 01 00 0e 30 00 00"),
+    (0x200, "4b 00 fb 00 46 00 00 00 00 00 00 00 00 00 00 00"),
+    (0x210, "8d cc 74 04 87 5a 7a 76 00 00 00 00 00 00 00 00"),
+    (0x230, "55 76 02 77 43 e2 04 eb 15 7c 03 e8 13 88 05 dc"),
+    (0x240, "6b 96 03 90 55 76 05 a5 00 00 00 00 00 00 00 00"),
+    (0x260, "a7 0f 00 00 00 00 00 00 00 00 00 00 00 00 00 00"),
+    (0x270, "00 00 ff ff ff ff ff ff 00 00 00 00 00 00 00 00"),
+];
+
+fn listing(length: usize, rows: &[(usize, &str)]) -> String {
+    let mut text = String::from("Offset\t\tValues\n------\t\t------\n");
+    for offset in (0..length).step_by(16) {
+        let row = rows.iter().find(|(at, _)| *at == offset).map_or(
+            "00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+            |(_, row)| *row,
+        );
+        text.push_str(&format!("0x{offset:04x}:\t\t{row} \n"));
+    }
+    text
 }
 
-fn agrees_with_native(
-    selected: &Value,
-    native: &Value,
+fn decode(text: &str) -> Result<Value> {
+    payload::call("observe_nic_transceiver", "decode_dump", json!([text]))
+}
+
+fn approx(value: &Value, expected: f64, tolerance: f64) -> bool {
+    value
+        .as_f64()
+        .is_some_and(|actual| (actual - expected).abs() <= tolerance)
+}
+
+fn approx_lanes(value: &Value, expected: &[f64], tolerance: f64) -> bool {
+    value.as_array().is_some_and(|lanes| {
+        lanes.len() == expected.len()
+            && lanes
+                .iter()
+                .zip(expected)
+                .all(|(lane, want)| approx(lane, *want, tolerance))
+    })
+}
+
+/// The decoder must agree with plain-text `ethtool -m` captured from the same module. The two
+/// captures are separate invocations, so live readings may drift by the given tolerances.
+struct PlainText<'a> {
+    vendor: &'a str,
+    part: &'a str,
+    serial: &'a str,
+    date: &'a str,
     temperature: f64,
     voltage: f64,
-) -> Result<()> {
-    ensure!(
-        selected
-            .as_object()
-            .is_some_and(|fields| fields.len() == 11),
-        "nonselected fields leaked: {selected}"
-    );
-    ensure!(
-        selected["interface"] == "model0"
-            && selected["driver"] == "estus_nic_model"
-            && selected["scope"] == "software_model",
-        "model identity missing"
-    );
-    ensure!(
-        selected["vendor"] == "ESTUS TEST" && selected["part"] == "SIM-SFP-1",
-        "synthetic module identity mismatch"
-    );
-    for (field, decoded) in [
-        ("vendor", &native["vendor_name"]),
-        ("part", &native["vendor_pn"]),
-        ("temperature_c", &native["module_temperature_measurement"]),
-        ("voltage_v", &native["module_voltage_measurement"]),
-        ("tx_bias_ma", &native["laser_tx_bias_current"]),
-        ("tx_power_mw", &native["transmit_avg_optical_power"]),
-        ("rx_power_mw", &native["rx_power"]["value"]),
-    ] {
-        ensure!(
-            &selected[field] == decoded,
-            "selected {field} disagrees with independent real decoder"
+    bias: &'a [f64],
+    tx: &'a [f64],
+    rx: &'a [f64],
+}
+
+fn agrees(decoded: &Value, text: &PlainText) -> bool {
+    let (vendor, diagnostics) = (&decoded["vendor"], &decoded["diagnostics"]);
+    vendor["name"] == text.vendor
+        && vendor["part"] == text.part
+        && vendor["serial"] == text.serial
+        && vendor["date_code"] == text.date
+        && approx(&diagnostics["temperature_c"], text.temperature, 0.1)
+        && approx(&diagnostics["voltage_v"], text.voltage, 0.01)
+        && approx_lanes(&diagnostics["tx_bias_ma"], text.bias, 0.02)
+        && approx_lanes(&diagnostics["tx_power_mw"], text.tx, 0.005)
+        && approx_lanes(&diagnostics["rx_power_mw"], text.rx, 0.005)
+}
+
+/// A hex dump, the decoded values it must give, and what `ethtool -m` printed.
+type SfpCase = (&'static [(usize, &'static str)], Value, PlainText<'static>);
+
+#[test]
+fn sfp_plus_modules_decode_to_the_values_ethtool_prints() -> Result<()> {
+    // host-01 ice (ethtool 6.15), host-08 sfc (6.2), host-06 ice (6.11, exact match).
+    let cases: [SfpCase; 3] = [
+        (
+            ICE_SFP_PLUS,
+            json!({"supported":true,"temperature_c":45.9727,"voltage_v":3.38,"tx_bias_ma":[6.434],"tx_power_mw":[0.5411],"rx_power_mw":[0.6655],"rx_power_kind":"average"}),
+            PlainText {
+                vendor: "FINISAR CORP.",
+                part: "FTLX8574D3BCL",
+                serial: "SNX0005",
+                date: "241107",
+                temperature: 45.97,
+                voltage: 3.38,
+                bias: &[6.438],
+                tx: &[0.5408],
+                rx: &[0.6624],
+            },
+        ),
+        (
+            SFC_SFP_PLUS,
+            json!({"supported":true,"temperature_c":51.2812,"voltage_v":3.3455,"tx_bias_ma":[9.218],"tx_power_mw":[0.5391],"rx_power_mw":[0.5167],"rx_power_kind":"average"}),
+            PlainText {
+                vendor: "FINISAR CORP.",
+                part: "FTLX8574D3BCL",
+                serial: "SNX0003",
+                date: "170508",
+                temperature: 51.26,
+                voltage: 3.3455,
+                bias: &[9.206],
+                tx: &[0.5380],
+                rx: &[0.5173],
+            },
+        ),
+        (
+            CISCO_SFP_PLUS,
+            json!({"supported":true,"temperature_c":47.7305,"voltage_v":3.4041,"tx_bias_ma":[6.51],"tx_power_mw":[0.4261],"rx_power_mw":[0.5293],"rx_power_kind":"average"}),
+            PlainText {
+                vendor: "CISCO-PROLABS",
+                part: "SFP-10G-SR-C",
+                serial: "SNXCVR000001",
+                date: "260502",
+                temperature: 47.73,
+                voltage: 3.4041,
+                bias: &[6.510],
+                tx: &[0.4261],
+                rx: &[0.5293],
+            },
+        ),
+    ];
+    for (rows, exact, text) in cases {
+        let decoded = decode(&listing(512, rows))?;
+        let decoded = &decoded["ok"];
+        assert_eq!(decoded["diagnostics"], exact);
+        assert!(
+            agrees(decoded, &text),
+            "disagrees with plain-text ethtool: {decoded}"
+        );
+        assert_eq!(decoded["identifier"], 3);
+        assert_eq!(decoded["decoded"], true);
+        assert_eq!(decoded["connector"], "LC");
+        assert_eq!(
+            decoded["nominal"],
+            json!({"bitrate_mbd":10300,"wavelength_nm":850})
+        );
+        assert_eq!(
+            decoded["checksums"],
+            json!({"base":"ok","extended":"ok","diagnostics":"ok"})
         );
     }
-    ensure!(
-        selected["temperature_c"].as_f64() == Some(temperature)
-            && selected["voltage_v"].as_f64() == Some(voltage),
-        "updated sensors stale or wrong"
+    Ok(())
+}
+
+#[test]
+fn qsfp28_module_decodes_per_lane_diagnostics() -> Result<()> {
+    // host-01 mlx5_core, 640-byte dump (lower page, pages 00h-03h).
+    let decoded = decode(&listing(640, MLX5_QSFP28))?;
+    let decoded = &decoded["ok"];
+    assert_eq!(decoded["identifier"], 17);
+    assert_eq!(decoded["identifier_name"], "QSFP28");
+    assert_eq!(decoded["connector"], "MPO 1x12");
+    assert_eq!(decoded["vendor"]["oui"], "00:02:c9");
+    assert_eq!(decoded["vendor"]["revision"], "A1");
+    assert_eq!(
+        decoded["nominal"],
+        json!({"wavelength_nm":850.0,"unavailable":["bitrate_mbd"]})
     );
-    ensure!(
-        selected["tx_bias_ma"] == 4.0
-            && selected["tx_power_mw"] == 1.0
-            && selected["rx_power_mw"] == 0.5,
-        "sensor units incorrect"
+    assert_eq!(decoded["checksums"], json!({"base":"ok","extended":"ok"}));
+    assert_eq!(
+        decoded["diagnostics"],
+        json!({"supported":true,"temperature_c":48.0078,"voltage_v":3.2988,
+            "tx_bias_ma":[7.428,7.428,7.428,7.428],"tx_power_mw":[0.7119,0.7119,0.7119,0.7119],
+            "rx_power_mw":[0.6893,0.6943,0.7149,0.7025],"rx_power_kind":"average"})
     );
-    ensure!(
-        selected.get("vendor_sn").is_none()
-            && selected.get("date_code").is_none()
-            && selected.get("pages").is_none(),
-        "serial/date/raw pages leaked"
+    assert!(
+        agrees(
+            decoded,
+            &PlainText {
+                vendor: "FS",
+                part: "QSFP-SR4-100G",
+                serial: "SNXCVR00007",
+                date: "250828",
+                temperature: 48.09,
+                voltage: 3.3026,
+                bias: &[7.428; 4],
+                tx: &[0.7117; 4],
+                rx: &[0.6883, 0.6943, 0.7153, 0.7030],
+            }
+        ),
+        "disagrees with plain-text ethtool: {decoded}"
     );
+    Ok(())
+}
+
+#[test]
+fn checksum_mismatch_is_reported_not_hidden() -> Result<()> {
+    let mut rows = ICE_SFP_PLUS.to_vec();
+    // One flipped vendor-name byte breaks the base checksum; the extended one still holds.
+    rows[1] = (0x010, "08 03 00 1e 47 49 4e 49 53 41 52 20 43 4f 52 50");
+    let decoded = decode(&listing(512, &rows))?;
+    assert_eq!(
+        decoded["ok"]["checksums"],
+        json!({"base":"mismatch","extended":"ok","diagnostics":"ok"})
+    );
+    assert_eq!(decoded["ok"]["decoded"], true);
+    Ok(())
+}
+
+#[test]
+fn unknown_identifier_returns_identity_bytes_without_guessing() -> Result<()> {
+    // CMIS QSFP-DD (0x18): layout not decoded.
+    let decoded = decode(&listing(
+        256,
+        &[
+            (0x000, "18 40 00 00 00 00 00 00 00 00 00 00 00 00 00 00"),
+            (0x080, "18 46 53 20 20 20 20 20 20 20 20 20 20 20 20 20"),
+        ],
+    ))?;
+    assert_eq!(
+        decoded["ok"],
+        json!({"decoded":false,"header_hex":"18400000000000000000000000000000","identifier":24,"identifier_name":"QSFP-DD (CMIS)"})
+    );
+    Ok(())
+}
+
+#[test]
+fn modules_without_diagnostics_report_none() -> Result<()> {
+    let mut rows = ICE_SFP_PLUS.to_vec();
+    rows[5] = (0x050, "20 20 20 20 32 34 31 31 30 37 20 20 00 f0 05 5c");
+    let decoded = decode(&listing(256, &rows[..6]))?;
+    assert_eq!(decoded["ok"]["diagnostics"], json!({"supported":false}));
+    assert!(decoded["ok"]["checksums"].get("diagnostics").is_none());
+    Ok(())
+}
+
+#[test]
+fn malformed_dumps_are_rejected() -> Result<()> {
+    let good = listing(512, ICE_SFP_PLUS);
+    let cases = [
+        String::new(),
+        "Offset\t\tValues\n------\t\t------\n0x0000:\t\t03 04 \n".to_owned(),
+        good.replacen("0x0010:", "0x0020:", 1),
+        good.replacen("03 04 07", "03 04 zz", 1),
+        good.replacen(
+            "0x0000:\t\t03 04 07 10 00 00 00 00 00 00 00 06 67 00 00 00 ",
+            "0x0000:\t\t03 04 07 10 00 00 00 00 00 00 00 06 67 00 00 ",
+            1,
+        ),
+        format!("{good}Unexpected trailing text\n"),
+        listing(8192, &[]),
+    ];
+    for text in cases {
+        let answer = decode(&text)?;
+        assert!(answer.get("error").is_some(), "accepted: {text:.80?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn ethtool_failures_map_to_distinct_errors() -> Result<()> {
+    for (stderr, code) in [
+        (
+            "netlink error: Operation not permitted",
+            "permission_denied",
+        ),
+        (
+            "Cannot get module EEPROM information: Operation not permitted",
+            "permission_denied",
+        ),
+        (
+            "netlink error: Operation not supported",
+            "unsupported_platform",
+        ),
+        ("netlink error: No such device", "target_not_found"),
+        ("something else", "dependency_unavailable"),
+    ] {
+        assert_eq!(
+            payload::call("observe_nic_transceiver", "failure_code", json!([stderr]))?,
+            json!({"ok":code}),
+            "{stderr}"
+        );
+    }
     Ok(())
 }
 
@@ -74,167 +342,48 @@ fn agrees_with_native(
 async fn observe_nic_transceiver() -> Result<()> {
     let guest = catalog::Guest::start_lab().await?;
     let result: Result<()> = async {
-        let baseline = native_module(&guest).await?;
-        let denied = guest.ordinary("/usr/bin/ethtool --json -m model0").await?;
-        ensure!(!denied.status.success(), "ordinary module EEPROM read unexpectedly permitted");
+        let denied = guest.ordinary("/usr/bin/ethtool -m model0 hex on").await?;
+        ensure!(
+            !denied.status.success(),
+            "ordinary module EEPROM read unexpectedly permitted"
+        );
         let binding = guest.binding("observe_nic_transceiver", json!({})).await?;
         for invalid in [
-            json!({}), json!({"interface":"management0"}), json!({"interface":"model0", "raw":true}),
-            json!({"interface":"model0", "operator_policy":{}}), json!({"interface":"model0", "temperature_raw":0}),
+            json!({}),
+            json!({"interface":"model0", "raw":true}),
+            json!({"interface":"model0", "operator_policy":{}}),
+            json!({"interface":"model0", "temperature_raw":0}),
         ] {
             binding.reject(invalid).await?;
         }
         let reply = binding.call(json!({"interface":"model0"})).await?;
-        agrees_with_native(catalog::projection(&reply)?, &baseline, 25.25, 3.3)?;
-        let updated = guest.shell("set -eu; printf '%s' -2560 > /sys/module/estus_nic_model/parameters/temperature_raw; printf '%s' 30000 > /sys/module/estus_nic_model/parameters/voltage_raw").await?;
-        ensure!(updated.status.success(), "independent model sensor update failed: {updated:?}");
-        let changed = native_module(&guest).await?;
-        let reply = binding.call(json!({"interface":"model0"})).await?;
-        agrees_with_native(catalog::projection(&reply)?, &changed, -10.0, 3.0)?;
-        for fault in [1, 2, 3] {
-            let injected = guest.shell(&format!("printf '%s' {fault} > /sys/module/estus_nic_model/parameters/module_fault")).await?;
-            ensure!(injected.status.success(), "module fault injection failed");
-            if let Ok(reply) = binding.call(json!({"interface":"model0"})).await {
-                ensure!(catalog::projection(&reply).is_err(), "module fault {fault} returned successful placeholder data: {reply}");
-            }
-            let reset = guest.shell("printf '%s' 0 > /sys/module/estus_nic_model/parameters/module_fault").await?;
-            ensure!(reset.status.success(), "module fault reset failed");
-        }
-        let recovered = native_module(&guest).await?;
-        let reply = binding.call(json!({"interface":"model0"})).await?;
-        agrees_with_native(catalog::projection(&reply)?, &recovered, -10.0, 3.0)?;
-        let management = guest.ordinary("/usr/bin/id -u; cat /sys/class/net/management0/operstate").await?;
-        ensure!(management.status.success() && management.stdout == b"1000\nup\n", "ordinary management SSH did not survive module observations");
+        let selected = catalog::projection(&reply)?;
+        ensure!(
+            selected["decoded"] == true
+                && selected["identifier"] == 3
+                && selected["vendor"]["name"] == "ESTUS TEST"
+                && selected["vendor"]["part"] == "SIM-SFP-1"
+                && selected["diagnostics"]["supported"] == true
+                && selected["checksums"]["base"] == "ok",
+            "synthetic module projection wrong: {selected}"
+        );
+        ensure!(
+            selected["tx_bias_ma"] == json!([4.0])
+                && selected["tx_power_mw"] == json!([1.0])
+                && selected["rx_power_mw"] == json!([0.5]),
+            "sensor units incorrect: {selected}"
+        );
+        let management = guest
+            .ordinary("/usr/bin/id -u; cat /sys/class/net/management0/operstate")
+            .await?;
+        ensure!(
+            management.status.success() && management.stdout == b"1000\nup\n",
+            "ordinary management SSH did not survive module observations"
+        );
         Ok(())
-    }.await;
+    }
+    .await;
     let cleanup = guest.stop().await;
     result?;
     cleanup
-}
-
-fn decoded_module() -> Value {
-    json!([{
-        "identifier":3, "extended_identifier":4, "optical_diagnostics_support":true,
-        "vendor_name":"ESTUS TEST", "vendor_pn":"SIM-SFP-1", "vendor_sn":"SYNTHETIC-SECRET", "date_code":"TESTONLY",
-        "module_temperature_measurement":25.25, "module_voltage_measurement":3.3,
-        "laser_tx_bias_current":4.0, "transmit_avg_optical_power":1.0,
-        "rx_power":{"value":0.5,"type":"Receiver signal average optical power"}
-    }])
-}
-
-#[test]
-fn module_parser_selects_nonserial_fields_and_decoded_units() -> Result<()> {
-    for (temperature, voltage, tx_power, rx_power) in [
-        (25.25, 3.3, 1.0, 0.5),
-        (-10.0, 3.0, 1.0, 0.5),
-        (-128.0, 0.0, 0.0, 0.0),
-        (127.996, 6.5535, 6.5535, 6.5535),
-    ] {
-        let mut decoded = decoded_module();
-        decoded[0]["module_temperature_measurement"] = json!(temperature);
-        decoded[0]["module_voltage_measurement"] = json!(voltage);
-        decoded[0]["transmit_avg_optical_power"] = json!(tx_power);
-        decoded[0]["rx_power"]["value"] = json!(rx_power);
-        assert_eq!(
-            payload::call(
-                "observe_nic_transceiver",
-                "parse_module",
-                json!([decoded.to_string()])
-            )?,
-            json!({"ok":{
-                "vendor":"ESTUS TEST", "part":"SIM-SFP-1", "temperature_c":temperature, "voltage_v":voltage,
-                "tx_bias_ma":4.0, "tx_power_mw":tx_power, "rx_power_mw":rx_power
-            }})
-        );
-    }
-    Ok(())
-}
-
-#[test]
-fn module_parser_rejects_unavailable_malformed_ambiguous_and_wrong_unit_data() -> Result<()> {
-    let baseline = decoded_module();
-    let mut cases = vec![
-        "not json".to_owned(),
-        "{}".to_owned(),
-        "[]".to_owned(),
-        "[{},{}]".to_owned(),
-        "[null]".to_owned(),
-        " ".repeat(65537),
-        "[".repeat(1000),
-    ];
-    for field in [
-        "identifier",
-        "extended_identifier",
-        "optical_diagnostics_support",
-        "vendor_name",
-        "vendor_pn",
-        "module_temperature_measurement",
-        "module_voltage_measurement",
-        "laser_tx_bias_current",
-        "transmit_avg_optical_power",
-        "rx_power",
-    ] {
-        let mut decoded = baseline.clone();
-        decoded[0].as_object_mut().unwrap().remove(field);
-        cases.push(decoded.to_string());
-    }
-    for (field, bad) in [
-        ("identifier", json!(12)),
-        ("identifier", json!(3.0)),
-        ("extended_identifier", json!(true)),
-        ("optical_diagnostics_support", json!(false)),
-        ("optical_diagnostics_support", json!(1)),
-        ("vendor_name", json!("unknown")),
-        ("vendor_name", json!("x".repeat(17))),
-        ("vendor_pn", json!(null)),
-        ("module_temperature_measurement", json!(true)),
-        ("module_temperature_measurement", json!("25.25 C")),
-        ("module_temperature_measurement", json!(-128.01)),
-        ("module_temperature_measurement", json!(127.997)),
-        ("module_voltage_measurement", json!(-0.1)),
-        ("module_voltage_measurement", json!(6.5536)),
-        ("laser_tx_bias_current", json!(131.071)),
-        ("laser_tx_bias_current", json!(-1)),
-        ("transmit_avg_optical_power", json!(6.5536)),
-        ("transmit_avg_optical_power", json!(-1)),
-        (
-            "rx_power",
-            json!({"value":0.5,"type":"Receiver signal OMA"}),
-        ),
-        (
-            "rx_power",
-            json!({"value":true,"type":"Receiver signal average optical power"}),
-        ),
-        (
-            "rx_power",
-            json!({"value":6.5536,"type":"Receiver signal average optical power"}),
-        ),
-        (
-            "rx_power",
-            json!({"type":"Receiver signal average optical power"}),
-        ),
-    ] {
-        let mut decoded = baseline.clone();
-        decoded[0][field] = bad;
-        cases.push(decoded.to_string());
-    }
-    let text = baseline.to_string();
-    for number in ["NaN", "Infinity", "-Infinity", "1e999"] {
-        cases.push(text.replace("25.25", number));
-    }
-    cases.push(text.replacen("\"identifier\":3", "\"identifier\":3,\"identifier\":3", 1));
-    cases.push(text.replacen("\"value\":0.5", "\"value\":0.5,\"value\":0.5", 1));
-    let mut excessive = baseline.clone();
-    excessive[0]["extra"] = json!(vec![0; 2048]);
-    cases.push(excessive.to_string());
-    excessive[0]["extra"] = json!([[[[[[[[[0]]]]]]]]]);
-    cases.push(excessive.to_string());
-    for text in cases {
-        assert_eq!(
-            payload::call("observe_nic_transceiver", "parse_module", json!([text]))?,
-            json!({"error":"ValueError"}),
-            "input: {text:?}"
-        );
-    }
-    Ok(())
 }

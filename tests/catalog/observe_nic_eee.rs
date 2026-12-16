@@ -58,96 +58,100 @@ async fn observe_nic_eee() -> Result<()> {
 }
 
 #[test]
-fn eee_parser_preserves_configuration_active_and_unknown_timer() -> Result<()> {
+fn eee_text_parser_handles_every_captured_driver() -> Result<()> {
+    let wrapped = "\tSupported EEE link modes:  100baseT/Full\n\t                           1000baseT/Full\n\tAdvertised EEE link modes:  100baseT/Full\n\t                            1000baseT/Full\n\tLink partner advertised EEE link modes:  Not reported\n";
+    let cases = [
+        // host-06 ens10f0 (igb, ethtool 6.11): enabled - inactive, Tx LPI 0, wrapped modes.
+        ("ens10f0", format!("EEE settings for ens10f0:\n\tEEE status: enabled - inactive\n\tTx LPI: 0 (us)\n{wrapped}"),
+         json!({"enabled":true,"active":false,"tx_lpi_enabled":true,"tx_lpi_timer_us":0,"supported_modes":["100baseT/Full","1000baseT/Full"],"advertised_modes":["100baseT/Full","1000baseT/Full"],"peer_modes":[]})),
+        // host-05 ens15f0 (tg3, ethtool 6.2).
+        ("ens15f0", format!("EEE settings for ens15f0:\n\tEEE status: enabled - inactive\n\tTx LPI: 2047 (us)\n{wrapped}"),
+         json!({"enabled":true,"active":false,"tx_lpi_enabled":true,"tx_lpi_timer_us":2047,"supported_modes":["100baseT/Full","1000baseT/Full"],"advertised_modes":["100baseT/Full","1000baseT/Full"],"peer_modes":[]})),
+        // host-04 ens10f0np0 (bnxt_en).
+        ("ens10f0np0", "EEE settings for ens10f0np0:\n\tEEE status: enabled - inactive\n\tTx LPI: 8 (us)\n\tSupported EEE link modes:  10000baseT/Full\n\tAdvertised EEE link modes:  10000baseT/Full\n\tLink partner advertised EEE link modes:  Not reported\n".to_owned(),
+         json!({"enabled":true,"active":false,"tx_lpi_enabled":true,"tx_lpi_timer_us":8,"supported_modes":["10000baseT/Full"],"advertised_modes":["10000baseT/Full"],"peer_modes":[]})),
+        // host-03 eno1 (i40e): Tx LPI disabled and no modes reported at all.
+        ("eno1", "EEE settings for eno1:\n\tEEE status: enabled - inactive\n\tTx LPI: disabled\n\tSupported EEE link modes:  Not reported\n\tAdvertised EEE link modes:  Not reported\n\tLink partner advertised EEE link modes:  Not reported\n".to_owned(),
+         json!({"enabled":true,"active":false,"tx_lpi_enabled":false,"supported_modes":[],"advertised_modes":[],"peer_modes":[]})),
+        // host-06 part-c after `--set-eee eee off`: no timer, no advertised modes.
+        ("ens10f0", "EEE settings for ens10f0:\n\tEEE status: disabled\n\tTx LPI: disabled\n\tSupported EEE link modes:  100baseT/Full\n\t                           1000baseT/Full\n\tAdvertised EEE link modes:  Not reported\n\tLink partner advertised EEE link modes:  Not reported\n".to_owned(),
+         json!({"enabled":false,"active":false,"tx_lpi_enabled":false,"supported_modes":["100baseT/Full","1000baseT/Full"],"advertised_modes":[],"peer_modes":[]})),
+        ("x0", "EEE settings for x0:\n\tEEE status: enabled - active\n\tTx LPI: 10 (us)\n\tSupported EEE link modes:  1000baseT/Full\n\tAdvertised EEE link modes:  1000baseT/Full\n\tLink partner advertised EEE link modes:  1000baseT/Full\n".to_owned(),
+         json!({"enabled":true,"active":true,"tx_lpi_enabled":true,"tx_lpi_timer_us":10,"supported_modes":["1000baseT/Full"],"advertised_modes":["1000baseT/Full"],"peer_modes":["1000baseT/Full"]})),
+    ];
     for tool in ["observe_nic_eee", "change_nic_eee"] {
-        for (status, enabled, active) in [
-            ("disabled", false, false),
-            ("inactive", true, false),
-            ("active", true, true),
-        ] {
-            for timer in [None, Some(0), Some(237), Some(4294967295_u64)] {
-                let mut row = json!({"ifname":"model0","status":status,"supported-eee-link-modes":["100baseT/Full","1000baseT/Full"],"advertised-eee-link-modes":["100baseT/Full"],"link-partner-advertised-eee-link-modes":[]});
-                let mut expected = json!({"enabled":enabled,"active":active,"tx_lpi_enabled":timer.is_some(),"supported_modes":["100baseT/Full","1000baseT/Full"],"advertised_modes":["100baseT/Full"],"peer_modes":[]});
-                if let Some(timer) = timer {
-                    row["tx-lpi"] = json!(timer);
-                    expected["tx_lpi_timer_us"] = json!(timer);
-                }
-                let text = json!([row]).to_string();
-                assert_eq!(
-                    payload::call(tool, "parse_eee", json!([text]))?,
-                    json!({"ok":expected}),
-                    "{tool} status={status}, timer={timer:?}"
-                );
-            }
+        for (interface, text, expected) in &cases {
+            assert_eq!(
+                payload::call(tool, "parse_eee", json!([text, interface]))?,
+                json!({"ok":expected}),
+                "{tool} {interface}: {text:?}"
+            );
         }
     }
     Ok(())
 }
 
 #[test]
-fn eee_parsers_refuse_ambiguous_missing_nonfinite_and_unbounded_data() -> Result<()> {
-    let baseline = json!({"ifname":"model0","status":"inactive","tx-lpi":100,"supported-eee-link-modes":["100baseT/Full"],"advertised-eee-link-modes":["100baseT/Full"],"link-partner-advertised-eee-link-modes":[]});
+fn eee_unsupported_is_a_capability_answer_and_bad_text_is_refused() -> Result<()> {
+    let good = "EEE settings for eth0:\n\tEEE status: enabled - inactive\n\tTx LPI: 8 (us)\n\tSupported EEE link modes:  100baseT/Full\n\tAdvertised EEE link modes:  100baseT/Full\n\tLink partner advertised EEE link modes:  Not reported\n";
     let mut invalid = vec![
-        "[]".to_owned(),
-        "{}".to_owned(),
-        "[null]".to_owned(),
-        " ".repeat(65537),
-        json!([baseline, baseline]).to_string(),
+        String::new(),
+        good.replace("eth0", "eth1"),
+        good.replace("enabled - inactive", "enabled"),
+        good.replace("enabled - inactive", "maybe"),
+        good.replace("8 (us)", "8"),
+        good.replace("8 (us)", "4294967296 (us)"),
+        good.replace("\tTx LPI: 8 (us)\n", ""),
+        good.replace("\tTx LPI: 8 (us)\n", "\tTx LPI: 8 (us)\n\tTx LPI: 8 (us)\n"),
+        good.replace(
+            "Advertised EEE link modes:  100baseT/Full",
+            "Advertised EEE link modes:  1000baseT/Full",
+        ),
+        good.replace("Not reported", "100baseT/Full 100baseT/Full"),
+        format!("{good}\tFuture: 1\n"),
+        format!("{good}{}", " ".repeat(65536)),
     ];
-    for key in [
-        "ifname",
-        "status",
-        "supported-eee-link-modes",
-        "advertised-eee-link-modes",
-        "link-partner-advertised-eee-link-modes",
-    ] {
-        let mut row = baseline.clone();
-        row.as_object_mut().unwrap().remove(key);
-        invalid.push(json!([row]).to_string());
-    }
-    for (key, value) in [
-        ("ifname", json!("management0")),
-        ("status", json!("not supported")),
-        ("status", json!("enabled")),
-        ("status", json!(true)),
-        ("tx-lpi", json!(true)),
-        ("tx-lpi", json!(-1)),
-        ("tx-lpi", json!(1.5)),
-        ("tx-lpi", json!(4294967296_u64)),
-        ("supported-eee-link-modes", json!([])),
-        ("advertised-eee-link-modes", json!(["1000baseT/Full"])),
-        (
-            "supported-eee-link-modes",
-            json!(["100baseT/Full", "100baseT/Full"]),
-        ),
-        ("link-partner-advertised-eee-link-modes", json!([false])),
-        (
-            "link-partner-advertised-eee-link-modes",
-            json!(["x".repeat(65)]),
-        ),
-        (
-            "link-partner-advertised-eee-link-modes",
-            json!((0..17).map(|i| format!("mode{i}")).collect::<Vec<_>>()),
-        ),
-        ("future", json!(null)),
-    ] {
-        let mut row = baseline.clone();
-        row[key] = value;
-        invalid.push(json!([row]).to_string());
-    }
-    let text = json!([baseline]).to_string();
-    invalid.push(text.replace("\"tx-lpi\":100", "\"tx-lpi\":100,\"tx-lpi\":100"));
-    for constant in ["NaN", "Infinity", "-Infinity"] {
-        invalid.push(text.replace("\"tx-lpi\":100", &format!("\"tx-lpi\":{constant}")));
-    }
+    let many = (0..17)
+        .map(|i| format!("m{i}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    invalid.push(good.replace(
+        "100baseT/Full\n\tAdvertised",
+        &format!("{many}\n\tAdvertised"),
+    ));
     for tool in ["observe_nic_eee", "change_nic_eee"] {
         for text in &invalid {
             assert_eq!(
-                payload::call(tool, "parse_eee", json!([text]))?,
+                payload::call(tool, "parse_eee", json!([text, "eth0"]))?,
                 json!({"error":"ValueError"}),
                 "{tool} input: {text:?}"
             );
         }
+        let not_supported = good.replace("enabled - inactive", "not supported");
+        assert_eq!(
+            payload::call(tool, "parse_eee", json!([not_supported, "eth0"]))?,
+            json!({"error":"Unsupported"}),
+            "{tool}"
+        );
+        // host-01 ice/mlx5_core with ethtool 6.15 and USB gadgets: rc=1, Operation not supported.
+        let unsupported = json!({"returncode":1,"timed_out":false,"stdout":"","stderr":"netlink error: Operation not supported\n"});
+        assert_eq!(
+            payload::call(tool, "eee_output", json!([unsupported]))?,
+            json!({"error":"Unsupported"}),
+            "{tool}"
+        );
+        // ethtool 6.2 rejects --json: a real failure, not a capability answer.
+        let bad_arg = json!({"returncode":1,"timed_out":false,"stdout":"","stderr":"ethtool: bad command line argument(s)\n"});
+        assert_eq!(
+            payload::call(tool, "eee_output", json!([bad_arg]))?,
+            json!({"error":"CommandFailed"}),
+            "{tool}"
+        );
+        assert_eq!(
+            payload::call(tool, "usb_bus", json!(["usb"]))?,
+            json!({"ok":true}),
+            "{tool}"
+        );
     }
     Ok(())
 }

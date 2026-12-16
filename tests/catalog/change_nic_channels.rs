@@ -1,4 +1,4 @@
-use crate::catalog;
+use crate::{catalog, payload};
 use anyhow::{Result, ensure};
 use serde_json::json;
 
@@ -36,4 +36,84 @@ async fn change_nic_channels() -> Result<()> {
     let cleanup = guest.stop().await;
     result?;
     cleanup
+}
+
+#[test]
+fn channel_parser_reads_all_five_geometries_and_plans_only_reported_axes() -> Result<()> {
+    let mlx5 = "Channel parameters for ens2f0np0:\nPre-set maximums:\nRX:\t\tn/a\nTX:\t\tn/a\nOther:\t\tn/a\nCombined:\t32\nCurrent hardware settings:\nRX:\t\tn/a\nTX:\t\tn/a\nOther:\t\tn/a\nCombined:\t32\n";
+    let igb = "Channel parameters for ens10f0:\nPre-set maximums:\nRX:\t\tn/a\nTX:\t\tn/a\nOther:\t\t1\nCombined:\t8\nCurrent hardware settings:\nRX:\t\tn/a\nTX:\t\tn/a\nOther:\t\t1\nCombined:\t8\n";
+    let ice = "Channel parameters for ens21f0np0:\nPre-set maximums:\nRX:\t\t32\nTX:\t\t32\nOther:\t\t1\nCombined:\t32\nCurrent hardware settings:\nRX:\t\t0\nTX:\t\t0\nOther:\t\t1\nCombined:\t32\n";
+    let bnxt = "Channel parameters for ens10f0np0:\nPre-set maximums:\nRX:\t\t37\nTX:\t\t37\nOther:\t\tn/a\nCombined:\t74\nCurrent hardware settings:\nRX:\t\t0\nTX:\t\t0\nOther:\t\tn/a\nCombined:\t8\n";
+    let tg3 = "Channel parameters for ens15f0:\nPre-set maximums:\nRX:\t\t4\nTX:\t\t4\nOther:\t\tn/a\nCombined:\t\tn/a\nCurrent hardware settings:\nRX:\t\t4\nTX:\t\t1\nOther:\t\tn/a\nCombined:\tn/a\n";
+    let parse = |text: &str| payload::call("change_nic_channels", "parse_channels", json!([text]));
+    let m = json!({"rx":null,"tx":null,"other":null,"combined":32});
+    assert_eq!(parse(mlx5)?, json!({"ok":{"maximum":m,"current":m}}));
+    assert_eq!(
+        parse(igb)?,
+        json!({"ok":{"maximum":{"rx":null,"tx":null,"other":1,"combined":8},"current":{"rx":null,"tx":null,"other":1,"combined":8}}})
+    );
+    assert_eq!(
+        parse(ice)?,
+        json!({"ok":{"maximum":{"rx":32,"tx":32,"other":1,"combined":32},"current":{"rx":0,"tx":0,"other":1,"combined":32}}})
+    );
+    assert_eq!(
+        parse(bnxt)?,
+        json!({"ok":{"maximum":{"rx":37,"tx":37,"other":null,"combined":74},"current":{"rx":0,"tx":0,"other":null,"combined":8}}})
+    );
+    let tg3_parsed = json!({"maximum":{"rx":4,"tx":4,"other":null,"combined":null},"current":{"rx":4,"tx":1,"other":null,"combined":null}});
+    assert_eq!(parse(tg3)?, json!({"ok":tg3_parsed}));
+    let plan = |parsed: &serde_json::Value, requested: serde_json::Value| {
+        payload::call(
+            "change_nic_channels",
+            "plan_channels",
+            json!([parsed, requested]),
+        )
+    };
+    // mlx5_core: combined only; rx/tx/other are n/a and refused.
+    assert_eq!(
+        plan(&json!({"maximum":m,"current":m}), json!({"combined":31}))?,
+        json!({"ok":["combined","31"]})
+    );
+    assert_eq!(
+        plan(&json!({"maximum":m,"current":m}), json!({"rx":2}))?,
+        json!({"error":"ValueError"})
+    );
+    assert_eq!(
+        plan(&json!({"maximum":m,"current":m}), json!({"combined":33}))?,
+        json!({"error":"ValueError"})
+    );
+    assert_eq!(
+        plan(&json!({"maximum":m,"current":m}), json!({}))?,
+        json!({"error":"ValueError"})
+    );
+    // tg3: RX/TX only; combined is n/a, rx and tx are set together in a fixed order.
+    assert_eq!(
+        plan(&tg3_parsed, json!({"tx":2,"rx":3}))?,
+        json!({"ok":["rx","3","tx","2"]})
+    );
+    assert_eq!(
+        plan(&tg3_parsed, json!({"combined":2}))?,
+        json!({"error":"ValueError"})
+    );
+    assert_eq!(
+        plan(&tg3_parsed, json!({"rx":5}))?,
+        json!({"error":"ValueError"})
+    );
+    for bad in [
+        "".to_owned(),
+        mlx5.replace("Combined:\t32\nCurrent", "Current"),
+        mlx5.replacen("RX:\t\tn/a", "RX:\t\tx", 1),
+        mlx5.replacen("Other:\t\tn/a", "Other:\t\tn/a\nOther:\t\tn/a", 1),
+        mlx5.replacen("RX:\t\tn/a", "RX:\t\t4", 1),
+        tg3.replace("4\nTX:\t\t4", "n/a\nTX:\t\tn/a")
+            .replace("RX:\t\t4\nTX:\t\t1", "RX:\t\tn/a\nTX:\t\tn/a"),
+        format!("{mlx5}{}", " ".repeat(65536)),
+    ] {
+        assert_eq!(
+            parse(&bad)?,
+            json!({"error":"ValueError"}),
+            "input: {bad:?}"
+        );
+    }
+    Ok(())
 }
