@@ -568,7 +568,6 @@ async fn installed_wheel_channels() -> Result<()> {
         for (name, prerequisite) in [
             ("observe_nic_eee", "estus_nic_model"),
             ("change_nic_eee", "estus_nic_model"),
-            ("observe_nic_transceiver", "estus_nic_model"),
             ("observe_nic_fec", "netdevsim"),
             ("change_nic_fec", "netdevsim"),
         ] {
@@ -644,7 +643,7 @@ async fn installed_wheel_channels() -> Result<()> {
                     "--tool",
                     "change_nic_eee",
                     "--tool",
-                    "observe_nic_transceiver",
+                    "observe_nic_fec",
                     "--output",
                 ])
                 .arg(&laboratory),
@@ -661,7 +660,7 @@ async fn installed_wheel_channels() -> Result<()> {
             &[
                 "observe_nic_eee",
                 "change_nic_eee",
-                "observe_nic_transceiver",
+                "observe_nic_fec",
             ],
         )?;
         for signal in [None, Some(Signal::SIGINT), Some(Signal::SIGTERM)] {
