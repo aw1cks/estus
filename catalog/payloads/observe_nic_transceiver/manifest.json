@@ -3,8 +3,9 @@
   "protocol": 1,
   "adapter_version": 1,
   "change_policy": "read_only",
-  "source_sha256": "6ef58178581a28a4dbc2223344b356e4726acfe642e9154ae174f3b97752cca8",
+  "source_sha256": "63a18a648bec3cebf039da1c0dfa46e724b28b0d5513ac032aa92148211eb56f",
   "max_source_bytes": 1048576,
+  "libraries": ["estus_ethtool"],
   "argv": [
     {
       "kind": "argument",
@@ -19,6 +20,7 @@
     ],
     "modules": [
       "datetime",
+      "errno",
       "json",
       "math",
       "os",

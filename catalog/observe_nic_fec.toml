@@ -1,6 +1,6 @@
 [tools.observe_nic_fec]
-description = "Read the driver-reported FEC configuration and active encoding. Lab-only; no physical proof."
-revision = "2_native1"
+description = "Read the driver-reported FEC configuration and active encoding over ethtool netlink. Without ethtool netlink FEC in the kernel, returns the raw `ethtool --show-fec` output unparsed with structured false. Lab-only; no physical proof."
+revision = "3_native1"
 authority = "automation"
 effects = ["read"]
 execution = { kind = "native_payload", source = "/etc/estus/payloads/observe_nic_fec/collector.py", no_log = false }
@@ -11,8 +11,8 @@ limits = { timeout_secs = 40 }
 input_schema = {"type" = "object","properties" = {"interface" = {"type" = "string","enum" = ["fec0"],"maxLength" = 15}},"required" = ["interface"],"additionalProperties" = false}
 [tools.observe_nic_fec.result]
 kind = "capability_projection"
-fields = {"interface" = ["mcp_result","interface"],"driver" = ["mcp_result","driver"],"configured" = ["mcp_result","configured"],"active" = ["mcp_result","active"],"source" = ["mcp_result","source"]}
+fields = {"interface" = ["mcp_result","interface"],"driver" = ["mcp_result","driver"],"structured" = ["mcp_result","structured"],"configured" = ["mcp_result","configured"],"active" = ["mcp_result","active"],"text" = ["mcp_result","text"],"source" = ["mcp_result","source"]}
 max_bytes = 4096
 max_items = 256
 max_depth = 8
-schema = {"type" = "object","properties" = {"interface" = {"type" = "string","enum" = ["fec0"],"maxLength" = 15},"driver" = {"type" = "string","enum" = ["netdevsim"],"maxLength" = 32},"configured" = {"type" = "array","maxItems" = 6,"items" = {"type" = "string","enum" = ["none","off","auto","rs","baser","llrs"],"maxLength" = 5}},"active" = {"type" = "string","enum" = ["none","off","auto","rs","baser","llrs"],"maxLength" = 5},"source" = {"type" = "string","maxLength" = 128}},"required" = ["interface","driver","configured","active","source"],"additionalProperties" = false}
+schema = {"type" = "object","properties" = {"interface" = {"type" = "string","enum" = ["fec0"],"maxLength" = 15},"driver" = {"type" = "string","enum" = ["netdevsim"],"maxLength" = 32},"structured" = {"type" = "boolean"},"configured" = {"type" = "array","maxItems" = 6,"items" = {"type" = "string","enum" = ["none","off","auto","rs","baser","llrs"],"maxLength" = 5}},"active" = {"type" = "string","enum" = ["none","off","auto","rs","baser","llrs"],"maxLength" = 5},"text" = {"type" = "string","maxLength" = 2048},"source" = {"type" = "string","maxLength" = 128}},"required" = ["interface","driver","structured","source"],"additionalProperties" = false}

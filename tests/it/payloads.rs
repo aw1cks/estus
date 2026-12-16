@@ -421,25 +421,26 @@ fn psi_absence_distinguishes_disabled_from_unsupported() -> Result<()> {
 
 #[test]
 fn rss_large_tables_summarize_and_page_without_the_key() -> Result<()> {
-    // Shape of `ethtool -x` on an Intel X550 (ixgbe): 512 slots over 12 rings.
-    let mut text = String::from("\nRX flow hash indirection table for eth0 with 12 RX ring(s):\n");
-    for row in 0..64 {
-        let cells: Vec<String> = (0..8)
-            .map(|c| format!("{:5}", (row * 8 + c) % 12))
-            .collect();
-        text.push_str(&format!("{:5}:  {}\n", row * 8, cells.join(" ")));
-    }
-    text.push_str("RSS hash key:\nc3:ff:8c:c4\nRSS hash function:\n    toeplitz: on\n    xor: off\n    crc32: off\nRSS input transformation:\n    symmetric-xor: off\n");
-    let parsed_rss = parsed("observe_nic_rss", "parse_rss", json!([text]))?;
+    // An Intel X550 (ixgbe) rss-get reply: 512 slots over 12 rings, toeplitz.
     let table: Vec<u64> = (0..512).map(|i| i % 12).collect();
-    assert_eq!(parsed_rss[0], json!(table));
+    let reply = json!({"indir": table, "hfunc": 1});
     assert_eq!(
-        parsed_rss[1][0],
-        json!({"name": "toeplitz", "enabled": true})
+        parsed("observe_nic_rss", "table_from", json!([reply]))?,
+        json!(table)
     );
-    assert!(!serde_json::to_string(&parsed_rss)?.contains("c3:ff"));
+    let functions = parsed(
+        "observe_nic_rss",
+        "functions_from",
+        json!([reply, ["toeplitz", "xor", "crc32"]]),
+    )?;
+    assert_eq!(functions[0], json!({"name": "toeplitz", "enabled": true}));
+    assert_eq!(functions[1], json!({"name": "xor", "enabled": false}));
+    // The key never reaches the fallback text either.
+    let text = "RSS hash key:\nc3:ff:8c:c4\nRSS hash function:\n    toeplitz: on\n";
+    let redacted = parsed("observe_nic_rss", "redact_key", json!([text]))?;
+    assert!(!redacted.to_string().contains("c3:ff"), "{redacted}");
 
-    let base = json!({"source": "ethtool -x", "observed_at": "2026-11-24T00:00:00+00:00", "unavailable": [], "interface": "eth0", "supported": true, "hash_functions": parsed_rss[1]});
+    let base = json!({"source": "ethtool netlink", "observed_at": "2026-11-24T00:00:00+00:00", "unavailable": [], "interface": "eth0", "supported": true, "hash_functions": functions});
     let mut seen = Vec::new();
     let mut offset = 0;
     loop {
@@ -468,8 +469,12 @@ fn rss_large_tables_summarize_and_page_without_the_key() -> Result<()> {
             "ValueError",
         )?;
     }
-    let gap = text.replace("    8:", "    9:");
-    rejected("observe_nic_rss", "parse_rss", json!([gap]), "ValueError")?;
+    rejected(
+        "observe_nic_rss",
+        "table_from",
+        json!([{"indir": [0, 70000]}]),
+        "ValueError",
+    )?;
     Ok(())
 }
 

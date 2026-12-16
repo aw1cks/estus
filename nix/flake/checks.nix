@@ -71,6 +71,7 @@
         python3 -I -m unittest discover -s src/native_payload -p 'test_bootstrap.py' -v
         python3 -I -m unittest discover -s src/native_payload -p 'test_ethtool.py' -v
         python3 -I -m unittest discover -s src/native_payload -p 'test_ethtool_kernel.py' -v
+        python3 -I -m unittest discover -s src/native_payload -p 'test_collectors_*.py' -v
         touch "$out"
       '';
       # The generated ethtool netlink spec must match the vendored YAML.

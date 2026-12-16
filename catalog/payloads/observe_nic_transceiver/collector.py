@@ -1,4 +1,5 @@
 import datetime
+import errno
 import json
 import math
 import os
@@ -8,17 +9,23 @@ import sys
 
 import estus_runtime
 
-# Decodes the module EEPROM from `ethtool -m <interface> hex on` itself. `ethtool --json -m`
-# is absent in ethtool 6.2/6.11, appends text after the JSON array for SFP+ in 6.15 and
-# repeats keys for QSFP28 in 6.15, so its output is never parsed.
+# Reads the module EEPROM over the ethtool netlink `module-eeprom-get` request (through the
+# shipped estus_ethtool library) and decodes SFF-8472/SFF-8636 itself. Only where the kernel
+# has no such request does it return the raw text of `ethtool -m`, unparsed.
 
-SOURCE = 'ethtool -m hex on; SFF-8472/SFF-8636 EEPROM decoded by the collector'
+SOURCE = 'ethtool netlink module-eeprom-get; SFF-8472/SFF-8636 EEPROM decoded by the collector'
+TEXT_SOURCE = 'ethtool -m raw text; the kernel lacks ethtool netlink module-eeprom-get'
 INTERFACE_PATTERN = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,14}')
 DRIVER_PATTERN = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,31}')
-ROW_PATTERN = re.compile(r'0x([0-9a-f]{4}):\s+([0-9a-f]{2}(?: [0-9a-f]{2})*)')
-MAX_DUMP_BYTES = 4096
-MAX_OUTPUT_BYTES = 65536
-PROJECTION_BOUND = 4096
+EEPROM_ADDRESS = 0x50
+DIAGNOSTICS_ADDRESS = 0x51
+HALF_PAGE = 128
+READ_TIMEOUT = 10
+TEXT_TIMEOUT = 10
+TEXT_BOUND = 12288
+PROJECTION_BOUND = 16384
+# SFF-8472 A0h (256 bytes) then the first 96 bytes of A2h, whose checksum sits at byte 351.
+SFP_DIAGNOSTICS_END = 352
 
 SFP_IDENTIFIERS = {0x03: 'SFP/SFP+/SFP28'}
 QSFP_IDENTIFIERS = {0x0c: 'QSFP', 0x0d: 'QSFP+', 0x11: 'QSFP28'}
@@ -33,29 +40,6 @@ CONNECTORS = {
     0x01: 'SC', 0x07: 'LC', 0x0b: 'optical pigtail', 0x0c: 'MPO 1x12', 0x0d: 'MPO 2x16',
     0x21: 'copper pigtail', 0x22: 'RJ45', 0x23: 'no separable connector',
 }
-
-
-def parse_dump(text):
-    """The EEPROM bytes of an `ethtool -m <interface> hex on` listing."""
-    if not isinstance(text, str) or len(text) > MAX_OUTPUT_BYTES:
-        raise estus_runtime.BoundExceeded('module dump exceeded bound')
-    data = bytearray()
-    short_row = False
-    for line in text.splitlines():
-        fields = line.split()
-        if not fields or fields in (['Offset', 'Values'], ['------', '------']):
-            continue
-        match = ROW_PATTERN.fullmatch(line.strip())
-        if match is None or short_row or int(match.group(1), 16) != len(data):
-            raise ValueError('malformed module dump')
-        row = bytes.fromhex(match.group(2).replace(' ', ''))
-        short_row = len(row) < 16
-        data += row
-        if len(data) > MAX_DUMP_BYTES:
-            raise estus_runtime.BoundExceeded('module dump exceeded bound')
-    if len(data) < 128:
-        raise ValueError('module dump too short')
-    return bytes(data)
 
 
 def text_field(data, start, length):
@@ -175,8 +159,9 @@ def decode_sfp(data):
     if not data[8] & 0x0c and u16(data, 60):
         nominal['wavelength_nm'] = u16(data, 60)
     result['nominal'] = nominal
-    diag = data[92]
-    if bool(diag & 0x40) and not diag & 0x04 and len(data) >= 512:
+    # Page A2h starts at byte 256; its checksum covers the first 96 bytes and the readings
+    # sit below byte 128, so the half page read from 0x51 is all that is needed.
+    if sfp_diagnostics_in_a2(data) and len(data) >= SFP_DIAGNOSTICS_END:
         result['checksums']['diagnostics'] = checksum_state(data, 256, 351, 351)
         readings, rx_kind = sfp_dom(data)
         result['diagnostics'] = diagnostics_block(True, readings, rx_kind)
@@ -231,8 +216,51 @@ def decode_module(data):
     return result
 
 
-def decode_dump(text):
-    return decode_module(parse_dump(text))
+def sfp_diagnostics_in_a2(base):
+    """Whether the SFF-8472 base page says live readings sit at 2-wire address 0x51."""
+    return bool(base[92] & 0x40) and not base[92] & 0x04
+
+
+def read_half_page(eth, interface, address, offset):
+    """One 128-byte half of page 0 at a 2-wire address, from netlink module-eeprom-get."""
+    reply = eth.get(
+        'module-eeprom', interface,
+        {'offset': offset, 'length': HALF_PAGE, 'page': 0, 'i2c-address': address},
+        timeout=READ_TIMEOUT)
+    data = (reply or {}).get('data')
+    if not isinstance(data, (bytes, bytearray)) or len(data) != HALF_PAGE:
+        raise ValueError('module EEPROM read returned the wrong length')
+    return bytes(data)
+
+
+def read_eeprom(eth, interface):
+    """The bytes `decode_module` reads, laid out as SFF-8472 (A0h then A2h) or SFF-8636 do.
+
+    SFF-8472 yields A0h bytes 0-255 plus A2h bytes 0-127 when the module keeps its diagnostics
+    there. SFF-8636 yields the lower page and upper page 00h. Other identifiers yield the lower
+    page only, which is all that is decoded for them.
+    """
+    data = read_half_page(eth, interface, EEPROM_ADDRESS, 0)
+    if data[0] in QSFP_IDENTIFIERS:
+        return data + read_half_page(eth, interface, EEPROM_ADDRESS, HALF_PAGE)
+    if data[0] in SFP_IDENTIFIERS:
+        data += read_half_page(eth, interface, EEPROM_ADDRESS, HALF_PAGE)
+        if sfp_diagnostics_in_a2(data):
+            data += read_half_page(eth, interface, DIAGNOSTICS_ADDRESS, 0)
+    return data
+
+
+def collect(eth, interface):
+    try:
+        data = read_eeprom(eth, interface)
+    except eth.Unavailable:
+        # The kernel has no ethtool netlink module-eeprom-get: hand back what ethtool prints.
+        text = eth.raw_text(['-m', interface], timeout=TEXT_TIMEOUT, max_bytes=TEXT_BOUND)
+        return {'structured': False, 'source': TEXT_SOURCE, 'text': text}
+    result = decode_module(data)
+    result['structured'] = True
+    result['source'] = SOURCE
+    return result
 
 
 def failure_code(text):
@@ -244,6 +272,19 @@ def failure_code(text):
     if 'no such device' in lowered:
         return 'target_not_found'
     return 'dependency_unavailable'
+
+
+def error_code(code, message):
+    """The catalog error code for a failed netlink read (errno) or ethtool run (message)."""
+    if code in (errno.EPERM, errno.EACCES):
+        return 'permission_denied'
+    if code == errno.EOPNOTSUPP:
+        return 'unsupported_platform'
+    if code == errno.ENODEV:
+        return 'target_not_found'
+    if code == errno.ETIMEDOUT:
+        return 'timeout'
+    return failure_code(message)
 
 
 def fail(code):
@@ -265,25 +306,18 @@ def main():
         raise ValueError('invalid interface selector')
     if not os.path.isdir('/sys/class/net/' + interface):
         fail('target_not_found')
-    executable = os.environ.get('ESTUS_EXEC_ETHTOOL')
-    if not executable:
-        fail('dependency_unavailable')
+    # Shipped beside the collector (manifest `libraries`); imported here so the pure decoders
+    # above load without it.
+    import estus_ethtool as eth
     try:
-        observed = estus_runtime.run_bounded(
-            [executable, '-m', interface, 'hex', 'on'],
-            timeout=10, max_bytes=MAX_OUTPUT_BYTES, accepted=None)
-        if observed['timed_out']:
-            fail('timeout')
-        if observed['returncode'] != 0:
-            fail(failure_code(observed['stderr'] + observed['stdout']))
-        data = parse_dump(observed['stdout'])
+        result = collect(eth, interface)
     except estus_runtime.BoundExceeded:
         fail('output_bound_exceeded')
+    except eth.EthtoolError as error:
+        fail(error_code(error.errno, str(error)))
     except ValueError:
         fail('policy_violation')
-    result = decode_module(data)
     result['interface'] = interface
-    result['source'] = SOURCE
     result['observed_at'] = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds')
     driver = driver_name(interface)
     if driver is not None:

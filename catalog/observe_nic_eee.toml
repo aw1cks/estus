@@ -1,6 +1,6 @@
 [tools.observe_nic_eee]
-description = "Read an interface's EEE configuration and active state from ethtool text output. Driver-reported, not physical link proof; drivers without EEE report unsupported."
-revision = "2_native1"
+description = "Read an interface's EEE configuration and active state over ethtool netlink. Without ethtool netlink EEE in the kernel, returns the raw `ethtool --show-eee` output unparsed with structured false. Driver-reported, not physical link proof; drivers without EEE report unsupported."
+revision = "3_native1"
 authority = "automation"
 effects = ["read"]
 execution = { kind = "native_payload", source = "/etc/estus/payloads/observe_nic_eee/collector.py", no_log = false }
@@ -11,8 +11,8 @@ limits = {"timeout_secs" = 40}
 input_schema = {"type" = "object","properties" = {"interface" = {"type" = "string","maxLength" = 15,"enum" = ["model0"]}},"required" = ["interface"],"additionalProperties" = false}
 [tools.observe_nic_eee.result]
 kind = "capability_projection"
-fields = {"interface" = ["mcp_result","interface"],"driver" = ["mcp_result","driver"],"scope" = ["mcp_result","scope"],"enabled" = ["mcp_result","enabled"],"active" = ["mcp_result","active"],"tx_lpi_enabled" = ["mcp_result","tx_lpi_enabled"],"tx_lpi_timer_us" = ["mcp_result","tx_lpi_timer_us"],"supported_modes" = ["mcp_result","supported_modes"],"advertised_modes" = ["mcp_result","advertised_modes"],"peer_modes" = ["mcp_result","peer_modes"]}
+fields = {"interface" = ["mcp_result","interface"],"driver" = ["mcp_result","driver"],"scope" = ["mcp_result","scope"],"structured" = ["mcp_result","structured"],"enabled" = ["mcp_result","enabled"],"active" = ["mcp_result","active"],"tx_lpi_enabled" = ["mcp_result","tx_lpi_enabled"],"tx_lpi_timer_us" = ["mcp_result","tx_lpi_timer_us"],"supported_modes" = ["mcp_result","supported_modes"],"advertised_modes" = ["mcp_result","advertised_modes"],"peer_modes" = ["mcp_result","peer_modes"],"text" = ["mcp_result","text"],"source" = ["mcp_result","source"]}
 max_bytes = 4096
 max_items = 256
 max_depth = 8
-schema = {"type" = "object","properties" = {"interface" = {"type" = "string","maxLength" = 15,"enum" = ["model0"]},"driver" = {"type" = "string","maxLength" = 32},"scope" = {"type" = "string","maxLength" = 14,"enum" = ["software_model","hardware"]},"enabled" = {"type" = "boolean"},"active" = {"type" = "boolean"},"tx_lpi_enabled" = {"type" = "boolean"},"tx_lpi_timer_us" = {"type" = "integer","minimum" = 0,"maximum" = 4294967295},"supported_modes" = {"type" = "array","maxItems" = 16,"items" = {"type" = "string","maxLength" = 64}},"advertised_modes" = {"type" = "array","maxItems" = 16,"items" = {"type" = "string","maxLength" = 64}},"peer_modes" = {"type" = "array","maxItems" = 16,"items" = {"type" = "string","maxLength" = 64}}},"required" = ["interface","driver","scope","enabled","active","tx_lpi_enabled","supported_modes","advertised_modes","peer_modes"],"additionalProperties" = false}
+schema = {"type" = "object","properties" = {"interface" = {"type" = "string","maxLength" = 15,"enum" = ["model0"]},"driver" = {"type" = "string","maxLength" = 32},"structured" = {"type" = "boolean"},"text" = {"type" = "string","maxLength" = 2048},"source" = {"type" = "string","maxLength" = 128},"scope" = {"type" = "string","maxLength" = 14,"enum" = ["software_model","hardware"]},"enabled" = {"type" = "boolean"},"active" = {"type" = "boolean"},"tx_lpi_enabled" = {"type" = "boolean"},"tx_lpi_timer_us" = {"type" = "integer","minimum" = 0,"maximum" = 4294967295},"supported_modes" = {"type" = "array","maxItems" = 16,"items" = {"type" = "string","maxLength" = 64}},"advertised_modes" = {"type" = "array","maxItems" = 16,"items" = {"type" = "string","maxLength" = 64}},"peer_modes" = {"type" = "array","maxItems" = 16,"items" = {"type" = "string","maxLength" = 64}}},"required" = ["interface","driver","scope","structured","source"],"additionalProperties" = false}
