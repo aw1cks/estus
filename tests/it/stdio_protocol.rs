@@ -185,7 +185,7 @@ async fn lifecycle_discovery_and_eof_keep_stdout_protocol_only() -> Result<()> {
             ("inspect_journal", json!({"limit": 500, "until": 4102444800_u64, "priority": 3}), json!({"limit": 501})),
             ("observe_network_device", json!({"interface": "eth0"}), json!({"interface": ""})),
             ("observe_systemd_units", json!({"view": "loaded", "unit_type": "service", "state": "failed", "unit_pattern": "*"}), json!({"view": "loaded", "unit_type": "service", "state": "broken", "unit_pattern": "*"})),
-            ("observe_packages", json!({"limit": 100}), json!({"limit": 101})),
+            ("observe_packages", json!({"limit": 256}), json!({"limit": 257})),
             ("observe_nic_stats", json!({"interface": "eth0"}), json!({"interface": ""})),
             ("inspect_processes", json!({}), json!({"limit": 9})),
             ("observe_network", json!({"aspect": "links"}), json!({"aspect": "stats"})),

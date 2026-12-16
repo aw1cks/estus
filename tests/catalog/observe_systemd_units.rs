@@ -1,6 +1,68 @@
-use crate::catalog;
+use crate::{catalog, payload};
 use anyhow::{Context, Result, ensure};
-use serde_json::json;
+use serde_json::{Value, json};
+
+/// Loaded-service rows shaped like host-01's `systemctl list-units` (~145 bytes each).
+fn services(count: usize) -> Vec<Value> {
+    (0..count)
+        .map(|i| json!({"unit": format!("estus-daemon-{i:03}.service"), "load": "loaded", "active": "active", "sub": "running", "description": format!("Estus fixture daemon number {i} for the pagination contract")}))
+        .collect()
+}
+
+#[test]
+fn unit_pages_fill_16_kib_and_chain_by_next_offset() -> Result<()> {
+    let head = json!({"scope":"system","unit_pattern":"*","view":"loaded","unit_type":"service","state":"all"});
+    // host-01 lists 143 services in 21,085 bytes: two 16 KiB pages instead of six 4 KiB ones.
+    let rows = services(143);
+    let (mut seen, mut sizes, mut offset) = (Vec::new(), Vec::new(), 0_u64);
+    loop {
+        let result = payload::call(
+            "observe_systemd_units",
+            "page_inventory",
+            json!([head, rows, offset]),
+        )?;
+        let page = result
+            .get("ok")
+            .with_context(|| format!("page_inventory: {result}"))?;
+        sizes.push(serde_json::to_vec(page)?.len());
+        ensure!(sizes.last().unwrap() <= &16384, "page exceeds 16 KiB");
+        ensure!(page["offset"] == offset && page["source_count"] == 143);
+        seen.extend(page["units"].as_array().context("units")?.iter().cloned());
+        match page.get("next_offset") {
+            Some(next) => {
+                ensure!(page["truncated"] == true);
+                let next = next.as_u64().context("next_offset")?;
+                ensure!(next == seen.len() as u64, "next_offset not contiguous");
+                offset = next;
+            }
+            None => {
+                ensure!(
+                    page["truncated"] == false,
+                    "last page must not be truncated"
+                );
+                break;
+            }
+        }
+    }
+    ensure!(seen == rows, "pages lost, repeated or reordered units");
+    ensure!(
+        sizes.len() == 2 && sizes[0] > 15 * 1024,
+        "first page not filled: {sizes:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn unit_page_refuses_an_entry_larger_than_the_bound() -> Result<()> {
+    let head = json!({"scope":"system","unit_pattern":"unit-*","view":"loaded","unit_type":"service","state":"all"});
+    let result = payload::call(
+        "observe_systemd_units",
+        "page_inventory",
+        json!([head, [{"unit": "x".repeat(17000)}], 0]),
+    )?;
+    ensure!(result == json!({"error": "ValueError"}), "{result}");
+    Ok(())
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires ESTUS_TEST_CATALOG_VM and pinned Runner runtime"]

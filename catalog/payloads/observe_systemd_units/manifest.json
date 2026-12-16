@@ -3,7 +3,7 @@
   "protocol": 1,
   "adapter_version": 1,
   "change_policy": "read_only",
-  "source_sha256": "13d4d5af782278fda2eff4c059db47ec42c6072dabaecf8c2be0eeaca74b361f",
+  "source_sha256": "1b56119eebde4b2df096e6fbc5acb8d1a9663d6ce1d3c0aadbbab1a83fba55bc",
   "max_source_bytes": 1048576,
   "argv": [
     {

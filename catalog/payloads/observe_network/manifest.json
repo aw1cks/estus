@@ -3,7 +3,7 @@
   "protocol": 1,
   "adapter_version": 1,
   "change_policy": "read_only",
-  "source_sha256": "4e92d19e8f790ca574eeeb60c45b366d755b95ea15cd3c6d98b95621c920f88a",
+  "source_sha256": "db6ff075aa358e815280930479808c628b3a348523d7df113c02a1d43b73cb83",
   "max_source_bytes": 1048576,
   "argv": [
     {
@@ -27,6 +27,10 @@
         },
         "limit": {
           "name": "limit",
+          "default": null
+        },
+        "offset": {
+          "name": "offset",
           "default": null
         }
       }
@@ -161,6 +165,9 @@
         },
         "limit": {
           "type": "integer"
+        },
+        "offset": {
+          "type": "integer"
         }
       },
       "required": [
@@ -275,6 +282,10 @@
           "properties": {}
         },
         "limit": {
+          "aliases": {},
+          "properties": {}
+        },
+        "offset": {
           "aliases": {},
           "properties": {}
         }
