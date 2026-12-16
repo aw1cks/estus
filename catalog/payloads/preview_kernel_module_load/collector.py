@@ -1,89 +1,82 @@
+import re
 import estus_runtime
+
+APPROVED = ('dummy', 'estus_catalog')
+EMIT_MAXIMUM = 4096
+MODULE_FILE = re.compile(r'^(.+)\.ko(\.(xz|zst|gz|bz2))?$')
+RECORD = re.compile(r'^([A-Za-z_][A-Za-z0-9_]*)(=|:[ \t]*)')
+
+
+def parse_proc_modules(text):
+    """Loaded module names from /proc/modules (optional 7th taint column, `-` or `a,b,` dependents)."""
+    rows = text.splitlines()
+    if len(rows) > 1024:
+        raise ValueError('module list exceeds bound')
+    names = []
+    for line in rows:
+        p = line.split()
+        if len(p) < 5 or not re.fullmatch(r'[A-Za-z0-9_]+', p[0]):
+            raise ValueError('malformed loaded module record')
+        names.append(estus_runtime.check_text(p[0], 64))
+    return names
+
+
+def parse_plan(text, name):
+    """Split `modprobe --dry-run --verbose` output into plan lines and the target's
+    effective insmod options, in the order modprobe will pass them.
+
+    Module paths may be compressed (`.ko.xz`, `.ko.zst`) and distro files such as
+    /usr/lib/modprobe.d/systemd.conf prepend options, so the same key can repeat
+    (`numdummies=0 numdummies=1`); the kernel applies them left to right."""
+    lines = text.splitlines()
+    if len(lines) > 128:
+        raise ValueError('load plan exceeds bound')
+    wanted = name.replace('-', '_')
+    plan, options = [], []
+    for line in lines:
+        plan.append(estus_runtime.check_text(line, 4096))
+        tokens = line.split()
+        if len(tokens) >= 2 and tokens[0] == 'insmod':
+            found = MODULE_FILE.match(tokens[1].rsplit('/', 1)[-1])
+            if found and found.group(1).replace('-', '_') == wanted:
+                options = [estus_runtime.check_text(t, 256) for t in tokens[2:]]
+                if len(options) > 64:
+                    raise ValueError('module options exceed bound')
+    return {'plan': plan, 'effective_options': options}
+
+
+def validate_metadata(raw):
+    """The module must be known to modinfo; records follow the mixed `key=value` / `key:` styles."""
+    records = raw.split('\x00')
+    if len(records) > 1024:
+        raise ValueError('module metadata exceeds record bound')
+    for row in records:
+        if row.strip() and not RECORD.match(row):
+            raise ValueError('malformed module metadata')
+
+
 def main():
-    import datetime, json, os, platform, re
+    import datetime, os, platform
+
     if platform.system() != 'Linux':
         raise ValueError('requires Linux')
-    a = estus_runtime.request()[0]
-    def read(path, maximum=4096, optional=False):
-        try:
-            with open(path, 'rb') as f:
-                b = f.read(maximum + 1)
-        except (FileNotFoundError, PermissionError):
-            if optional:
-                return None
-            raise
-        if len(b) > maximum:
-            raise ValueError('source read exceeds bound')
-        return b
-
-    def run(argv):
-        return estus_runtime.run_bounded(
-            argv, timeout=12, max_bytes=262144, accepted=None,
-            env={'SYSTEMD_COLORS': '0', 'SYSTEMD_PAGER': 'cat'})
+    name = estus_runtime.request()[0]['name']
+    if name not in APPROVED:
+        raise ValueError('module name not approved')
+    env = {'SYSTEMD_COLORS': '0', 'SYSTEMD_PAGER': 'cat'}
 
     def checked(argv):
-        return run(argv)['stdout']
+        return estus_runtime.run_bounded(argv, timeout=12, max_bytes=262144, accepted=None, env=env)['stdout']
 
-    result = {'boot_id':estus_runtime.boot_id(), 'source':'Linux procfs/sysfs; installed target utilities', 'unavailable':[]}
-    def modules():
-        rows = read('/proc/modules', 262144).decode('ascii').splitlines()
-        if len(rows) > 512:
-            raise ValueError('module list exceeds bound')
-        values = []
-        for line in rows:
-            p = line.split()
-            if len(p) < 6 or not re.fullmatch(r'[A-Za-z0-9_]+', p[0]):
-                raise ValueError('malformed loaded module record')
-            size, refs = int(p[1]), int(p[2])
-            if not 0 <= size <= 9007199254740991 or not 0 <= refs <= 9007199254740991:
-                raise ValueError('module integer outside range')
-            holders = p[3].strip(',').split(',') if p[3] != '-' else []
-            if len(holders) > 128:
-                raise ValueError('holders exceed bound')
-            values.append({'name':estus_runtime.check_text(p[0],64), 'size_bytes':size, 'references':refs,
-                'holders':[estus_runtime.check_text(h,64) for h in holders], 'state':estus_runtime.check_text(p[4],32)})
-        return values
-
-    def approved():
-        name = a['name']
-        if name not in ('dummy', 'estus_catalog'):
-            raise ValueError('module name not approved')
-        return name
-
-    def metadata(name):
-        raw = checked([os.environ['ESTUS_EXEC_MODINFO'], '-0', name])
-        values = {}
-        records = raw.split('\x00')
-        if len(records) > 512:
-            raise ValueError('module metadata exceeds record bound')
-        for row in records:
-            if not row.strip():
-                continue
-            # kmod NUL records use key=value; older versions used key: value.
-            separator = '=' if re.match(r'^[A-Za-z_][A-Za-z0-9_]*=', row) else ':'
-            k, sep, v = row.partition(separator)
-            if not sep:
-                raise ValueError('malformed module metadata')
-            k, v = k.strip(), estus_runtime.check_text(v.strip(),4096)
-            if k in ('filename','name','license','description','depends','softdep','vermagic','signer','sig_key','sig_hashalgo','parm','parmtype'):
-                values.setdefault(k, []).append(v)
-        # Signature is metadata only; kernel policy, keys, hooks and current state still decide loadability.
-        return values
-
-    name = approved()
-    metadata(name)
-    plan = checked([os.environ['ESTUS_EXEC_MODPROBE'],'--show-depends','--dry-run','--verbose',name]).splitlines()
-    if len(plan) > 128:
-        raise ValueError('load plan exceeds bound')
-    result.update({'name':name,'plan':[estus_runtime.check_text(v,4096) for v in plan], 'permission_granted':False,
-        'loaded':any(v['name'] == name for v in modules()), 'hooks_may_execute_on_load':True,
-        'scope':'installed dependencies and effective modprobe configuration; preview can race; not a trust or loadability proof'})
-
-    result['observed_at'] = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='microseconds').replace('+00:00','Z')
-    encoded = json.dumps(result,separators=(',',':'),allow_nan=False)
-    if len(encoded.encode('utf-8')) > 4096:
-        raise ValueError('result exceeds bound')
-    print(encoded)
+    validate_metadata(checked([os.environ['ESTUS_EXEC_MODINFO'], '-0', name]))
+    parsed = parse_plan(checked([os.environ['ESTUS_EXEC_MODPROBE'], '--show-depends', '--dry-run', '--verbose', name]), name)
+    loaded = name in parse_proc_modules(estus_runtime.read_bytes('/proc/modules', 262144).decode('ascii'))
+    result = {'boot_id': estus_runtime.boot_id(), 'source': 'Linux procfs/sysfs; installed target utilities', 'unavailable': [],
+              'name': name, 'plan': parsed['plan'], 'effective_options': parsed['effective_options'],
+              'permission_granted': False, 'loaded': loaded, 'hooks_may_execute_on_load': True,
+              'scope': 'installed dependencies and effective modprobe configuration; preview can race; not a trust or loadability proof'}
+    result['observed_at'] = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='microseconds').replace('+00:00', 'Z')
+    estus_runtime.emit(result, EMIT_MAXIMUM)
 
 
 if __name__ == "__main__":

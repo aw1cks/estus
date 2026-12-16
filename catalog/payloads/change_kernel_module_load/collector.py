@@ -1,4 +1,16 @@
 import estus_runtime
+def dummy_links(text):
+    """Interface names from `ip --json link show type dummy`.
+
+    iproute2 on EL9 answers `[{},{},...]` (one empty object per non-matching link)
+    when no dummy exists, so only objects that name an interface count."""
+    import json
+    links = json.loads(text)
+    if not isinstance(links, list) or len(links) > 1024:
+        raise ValueError('dummy link observation exceeds bound')
+    return [v['ifname'] for v in links if isinstance(v, dict) and isinstance(v.get('ifname'), str) and v['ifname']]
+
+
 def main():
     import datetime, json, os, platform, re
     if platform.system() != 'Linux':
@@ -94,10 +106,7 @@ def main():
     if name == 'dummy' and 'numdummies' in parameters:
         # numdummies is load-only (permission 0), so sysfs cannot read it back.
         # Its positive postcondition is the actual count of dummy link devices.
-        links = json.loads(checked([os.environ['ESTUS_EXEC_IP'],'--json','link','show','type','dummy']))
-        if not isinstance(links, list) or len(links) > 128:
-            raise ValueError('dummy link observation exceeds bound')
-        verified = verified and len(links) == parameters['numdummies']
+        verified = verified and len(dummy_links(checked([os.environ['ESTUS_EXEC_IP'],'--json','link','show','type','dummy']))) == parameters['numdummies']
     result.update({'name':name,'outcome':'uncertain' if mutation['timed_out'] else ('verified' if verified and mutation['returncode'] == 0 else 'failed'),
         'command_returncode':mutation['returncode'],'postcondition_verified':verified,
         'loaded_before':name in before,'loaded_after':name in after,'added_modules':sorted(after-before),'removed_modules':sorted(before-after),

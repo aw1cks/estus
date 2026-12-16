@@ -1,4 +1,5 @@
 use crate::catalog;
+use crate::payload;
 use anyhow::{Context, Result, ensure};
 use serde_json::json;
 
@@ -30,4 +31,29 @@ async fn change_kernel_module_load() -> Result<()> {
     let cleanup = guest.stop().await;
     result?;
     cleanup
+}
+
+#[test]
+fn dummy_link_listing_ignores_empty_objects_from_iproute2() -> Result<()> {
+    let empty = payload::call(
+        "change_kernel_module_load",
+        "dummy_links",
+        json!(["[{},{},{},{},{},{}]"]),
+    )?;
+    ensure!(
+        empty == json!({"ok":[]}),
+        "empty objects counted as links: {empty}"
+    );
+    let one = payload::call(
+        "change_kernel_module_load",
+        "dummy_links",
+        json!([
+            r#"[{},{"ifindex":7,"ifname":"dummy0","flags":["BROADCAST","NOARP"],"operstate":"DOWN"}]"#
+        ]),
+    )?;
+    ensure!(
+        one == json!({"ok":["dummy0"]}),
+        "real dummy link lost: {one}"
+    );
+    Ok(())
 }

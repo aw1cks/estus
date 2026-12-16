@@ -1,6 +1,6 @@
 [tools.change_kernel_module_load]
 description = "Load one approved installed module with typed parameters and report module-set and taint deltas. modprobe hooks still run; a bare preview does not authorize this."
-revision = "1_native1"
+revision = "2_native1"
 authority = "automation:catalog"
 effects = ["read", "runtime_write", "availability"]
 preview = { lowering = "kernel_module" }

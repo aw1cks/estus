@@ -1,4 +1,5 @@
 use crate::catalog;
+use crate::payload;
 use anyhow::{Result, ensure};
 use serde_json::json;
 
@@ -41,4 +42,39 @@ async fn change_kernel_module_parameter() -> Result<()> {
     let cleanup = guest.stop().await;
     result?;
     cleanup
+}
+
+#[test]
+fn readback_normalizes_kernel_boolean_and_integer_forms() -> Result<()> {
+    for (text, expected) in [
+        ("Y\n", json!(1)),
+        ("y", json!(1)),
+        ("N\n", json!(0)),
+        ("n", json!(0)),
+        ("1", json!(1)),
+        ("0\n", json!(0)),
+        ("9\n", json!(9)),
+        ("-1\n", json!(-1)),
+        ("(null)", json!(null)),
+        ("", json!(null)),
+    ] {
+        let result = payload::call(
+            "change_kernel_module_parameter",
+            "parse_readback",
+            json!([text]),
+        )?;
+        ensure!(result == json!({"ok":expected}), "{text:?}: {result}");
+    }
+    Ok(())
+}
+
+#[test]
+fn absent_parameter_file_is_reported_without_creating_it() -> Result<()> {
+    let result = payload::call(
+        "change_kernel_module_parameter",
+        "parameter_state",
+        json!(["/sys/module/estus_no_such_module/parameters/value"]),
+    )?;
+    ensure!(result == json!({"ok":[false,false,null]}), "{result}");
+    Ok(())
 }
