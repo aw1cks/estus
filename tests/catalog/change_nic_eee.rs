@@ -232,26 +232,84 @@ fn eee_state_maps_decoded_netlink_replies() -> Result<()> {
 }
 
 #[test]
-fn eee_disable_is_verified_by_enabled_alone() -> Result<()> {
+fn eee_request_sends_only_what_the_call_changes() -> Result<()> {
+    let on =
+        json!({"enabled": true, "active": false, "tx_lpi_enabled": true, "tx_lpi_timer_us": 0});
+    // igb after a disable: Tx LPI reported off, kernel timer still 0.
+    let off = json!({"enabled": false, "active": false, "tx_lpi_enabled": false});
+    for (enabled, timer, state, current, expected) in [
+        (false, 0, &on, json!(0), json!({"enabled": 0})),
+        (false, 100, &on, json!(0), json!({"enabled": 0})),
+        (true, 0, &off, json!(0), json!({"enabled": 1})),
+        (true, 0, &on, json!(0), json!({"enabled": 1})),
+        (
+            true,
+            100,
+            &on,
+            json!(0),
+            json!({"enabled": 1, "tx-lpi-enabled": 1, "tx-lpi-timer": 100}),
+        ),
+        (
+            true,
+            0,
+            &off,
+            json!(null),
+            json!({"enabled": 1, "tx-lpi-enabled": 1, "tx-lpi-timer": 0}),
+        ),
+    ] {
+        let actual = payload::call(
+            "change_nic_eee",
+            "eee_request",
+            json!([enabled, timer, state, current]),
+        )?;
+        ensure!(
+            actual == json!({"ok": expected}),
+            "EEE request for {enabled} {timer} {state} {current}: {actual}"
+        );
+    }
+    // Enabled with Tx LPI off needs the attributes even at the current timer.
+    let lpi_off = json!({"enabled": true, "active": false, "tx_lpi_enabled": false});
+    let actual = payload::call(
+        "change_nic_eee",
+        "eee_request",
+        json!([true, 0, lpi_off, 0]),
+    )?;
+    ensure!(
+        actual == json!({"ok": {"enabled": 1, "tx-lpi-enabled": 1, "tx-lpi-timer": 0}}),
+        "Tx LPI left off: {actual}"
+    );
+    Ok(())
+}
+
+#[test]
+fn eee_matches_verifies_exactly_what_was_requested() -> Result<()> {
     let off =
         json!({"enabled": false, "active": false, "tx_lpi_enabled": true, "tx_lpi_timer_us": 5});
     let on =
         json!({"enabled": true, "active": false, "tx_lpi_enabled": true, "tx_lpi_timer_us": 237});
-    for (state, enabled, timer, expected) in [
-        (&off, false, 0, true),
-        (&on, false, 0, false),
-        (&on, true, 237, true),
-        (&on, true, 100, false),
-        (&off, true, 237, false),
+    let on_no_lpi = json!({"enabled": true, "active": false, "tx_lpi_enabled": false});
+    let disable = json!({"enabled": 0});
+    let enable = json!({"enabled": 1});
+    let enable_timer = json!({"enabled": 1, "tx-lpi-enabled": 1, "tx-lpi-timer": 237});
+    for (state, request, expected) in [
+        (&off, &disable, true),
+        (&on, &disable, false),
+        (&on, &enable, true),
+        (&on_no_lpi, &enable, true),
+        (&off, &enable, false),
+        (&on, &enable_timer, true),
+        (&on_no_lpi, &enable_timer, false),
+        (&off, &enable_timer, false),
+        (
+            &on,
+            &json!({"enabled": 1, "tx-lpi-enabled": 1, "tx-lpi-timer": 100}),
+            false,
+        ),
     ] {
-        let actual = payload::call(
-            "change_nic_eee",
-            "eee_matches",
-            json!([state, enabled, timer]),
-        )?;
+        let actual = payload::call("change_nic_eee", "eee_matches", json!([state, request]))?;
         ensure!(
             actual == json!({"ok": expected}),
-            "EEE match for {state} {enabled} {timer}: {actual}"
+            "EEE match for {state} {request}: {actual}"
         );
     }
     Ok(())

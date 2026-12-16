@@ -107,6 +107,46 @@ fn fec_state_maps_decoded_netlink_replies() -> Result<()> {
 }
 
 #[test]
+fn fec_auto_reverts_with_every_encoding_off_and_is_verified_by_the_auto_flag() -> Result<()> {
+    // host-01 mlx5_core 100G after the revert: modes [], auto 1, active absent while retraining.
+    let retraining = json!({"modes": [], "auto": 1});
+    let state = payload::call("change_nic_fec", "fec_state", json!([retraining]))?;
+    ensure!(
+        state == json!({"ok": {"configured": ["auto"], "active": "none"}}),
+        "auto readback mapping: {state}"
+    );
+    // ice lists the encodings it picks from next to auto.
+    let ice = json!({"configured": ["auto", "rs", "baser"], "active": "off"});
+    for (state, mode, expected) in [
+        (
+            json!({"configured": ["auto"], "active": "none"}),
+            "auto",
+            true,
+        ),
+        (ice, "auto", true),
+        (json!({"configured": ["rs"], "active": "rs"}), "auto", false),
+        (
+            json!({"configured": ["none"], "active": "none"}),
+            "auto",
+            false,
+        ),
+        (json!({"configured": ["rs"], "active": "rs"}), "rs", true),
+        (
+            json!({"configured": ["auto", "rs"], "active": "rs"}),
+            "rs",
+            false,
+        ),
+    ] {
+        let actual = payload::call("change_nic_fec", "fec_matches", json!([state, mode]))?;
+        ensure!(
+            actual == json!({"ok": expected}),
+            "FEC match for {state} {mode}: {actual}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn fec_state_refuses_incomplete_or_ambiguous_replies() -> Result<()> {
     for reply in [
         json!({"auto": 0, "active": 50}),

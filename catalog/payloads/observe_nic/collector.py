@@ -52,7 +52,9 @@ def link_values(replies):
     state = replies.get('linkstate') or {}
     values = {}
     speed = modes.get('speed')
-    if type(speed) is int and speed != UNKNOWN_SPEED:
+    # ethtool prints `Unknown!` for 0 and for SPEED_UNKNOWN: some drivers (out-of-tree sfc)
+    # report 0 rather than 0xFFFFFFFF while the link is down.
+    if type(speed) is int and speed not in (0, UNKNOWN_SPEED):
         values['speed'] = speed
     if type(modes.get('duplex')) is int and modes['duplex'] in DUPLEX:
         values['duplex'] = DUPLEX[modes['duplex']]

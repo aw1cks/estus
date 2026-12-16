@@ -1,6 +1,6 @@
 [tools.change_nic_eee]
-description = "Enable EEE with a fixed Tx LPI timer or disable it, and read the configuration back; disabled EEE reports no timer or advertised modes. On a live copper link a change can renegotiate and briefly drop the link. Uses the kernel's ethtool netlink interface and refuses unchanged (unsupported_platform) when the kernel or driver has none."
-revision = "3_native1"
+description = "Enable EEE with a fixed Tx LPI timer or disable it, and read the configuration back; disabled EEE reports no timer or advertised modes. Only the attributes that change are sent: disabling sends the enabled flag alone, and enabling sends Tx LPI and the timer only when the requested timer differs from the current one (drivers such as igb reject any Tx LPI attribute). On a live copper link a change can renegotiate and briefly drop the link. Uses the kernel's ethtool netlink interface and refuses unchanged (unsupported_platform) when the kernel or driver has none."
+revision = "4_native1"
 authority = "automation:catalog"
 effects = ["read","runtime_write","availability"]
 execution = { kind = "native_payload", source = "/etc/estus/payloads/change_nic_eee/collector.py", no_log = false }

@@ -84,3 +84,36 @@ fn tx_frames_reads_netlink_coalesce_and_plans_the_reviewed_values() -> Result<()
     }
     Ok(())
 }
+
+#[test]
+fn adaptive_tx_coalescing_is_refused_before_any_mutation() -> Result<()> {
+    let call = |function: &str, args: serde_json::Value| {
+        payload::call("change_nic_coalesce", function, args)
+    };
+    // fixtures/host-01/mlx5_core-eth01_mlx/coalesce.json: DIM keeps tx-max-frames.
+    let mlx5 = json!({"rx-usecs":8,"rx-max-frames":128,"tx-usecs":8,"tx-max-frames":128,
+        "use-adaptive-rx":1,"use-adaptive-tx":1,"use-cqe-mode-tx":0,"use-cqe-mode-rx":1});
+    assert_eq!(
+        call("require_static_tx", json!([mlx5.clone()]))?,
+        json!({"error":"ValueError"})
+    );
+    let mut off = mlx5;
+    off["use-adaptive-tx"] = json!(0);
+    assert_eq!(call("require_static_tx", json!([off]))?, json!({"ok":null}));
+    // fixtures/host-06/igb-eth06ig/coalesce.json: no tx-max-frames, so the collector
+    // refuses unsupported_platform instead of sending the rejected attribute.
+    let igb = json!({"rx-usecs":3,"tx-usecs":0});
+    assert_eq!(call("tx_frames", json!([igb.clone()]))?, json!({"ok":null}));
+    assert_eq!(call("require_static_tx", json!([igb]))?, json!({"ok":null}));
+    for bad in [json!(2), json!("1"), json!(true)] {
+        assert_eq!(
+            call(
+                "require_static_tx",
+                json!([{"tx-max-frames":1,"use-adaptive-tx":bad.clone()}])
+            )?,
+            json!({"error":"ValueError"}),
+            "{bad}"
+        );
+    }
+    Ok(())
+}

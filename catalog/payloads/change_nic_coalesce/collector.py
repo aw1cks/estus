@@ -42,6 +42,21 @@ def tx_frames(reply):
     return value
 
 
+def require_static_tx(reply):
+    # With adaptive TX coalescing (DIM) on, mlx5_core accepts tx-max-frames with success
+    # yet keeps the DIM-chosen value. The mode is never toggled implicitly: refuse
+    # until the operator has turned it off.
+    if not isinstance(reply, dict):
+        raise ValueError('coalesce reply malformed')
+    adaptive = reply.get('use-adaptive-tx')
+    if adaptive is None:
+        return
+    if type(adaptive) is not int or adaptive not in (0, 1):
+        raise ValueError('invalid adaptive TX coalescing flag')
+    if adaptive:
+        raise ValueError('adaptive TX coalescing (use-adaptive-tx) is on and would override tx-frames; turn it off before setting a static value')
+
+
 def plan_tx_frames(value):
     # Returns the ethtool netlink coalesce-set attributes.
     if type(value) is not int or value not in (0, 1):
@@ -65,8 +80,8 @@ def change(eth):
         raise ValueError('privileged operator runtime tuning policy required')
     attrs = plan_tx_frames(p['tx_frames'])
 
-    def observe():
-        value = tx_frames(eth.get('coalesce', dev))
+    def observe(reply):
+        value = tx_frames(reply)
         if value is None:
             refuse('unsupported_platform')
         return {'tx_frames': value}
@@ -75,12 +90,14 @@ def change(eth):
         flags = int(f.read(32).strip(), 16)
     if flags & 1:
         raise ValueError('reviewed Virtio TX NAPI coalescing requires interface down')
-    before = observe()
+    reply = eth.get('coalesce', dev)
+    before = observe(reply)
+    require_static_tx(reply)
     if not eth.supports('coalesce-set'):
         refuse('unsupported_platform')
     estus_runtime.mutation_started()
     eth.set('coalesce', dev, attrs)
-    after = observe()
+    after = observe(eth.get('coalesce', dev))
     if after != {'tx_frames': p['tx_frames']}:
         raise ValueError('NIC mutation readback mismatch; partial effects possible, no automatic recovery')
     estus_runtime.receipt({'interface': dev, 'before': before, 'after': after, 'changed': before != after, 'verified': True, 'structured': True, 'persistence': 'runtime_only'})

@@ -152,6 +152,41 @@ class Collectors(unittest.TestCase):
         self.assertIsInstance(value["values"]["supports_test"], bool)
 
 
+class LinkSpeed(unittest.TestCase):
+    """Pure mapping from real linkmodes replies (host-02 sfc 6.4 reports speed 0 with link down)."""
+
+    @classmethod
+    def setUpClass(cls):
+        previous = sys.modules.get("estus_runtime")
+        sys.modules["estus_runtime"] = types.ModuleType("estus_runtime")
+        try:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("collector_observe_nic", PAYLOADS / "observe_nic" / "collector.py")
+            cls.module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(cls.module)
+        finally:
+            if previous is None:
+                del sys.modules["estus_runtime"]
+            else:
+                sys.modules["estus_runtime"] = previous
+
+    def values(self, speed):
+        replies = {"linkmodes": {"autoneg": 1, "speed": speed, "duplex": 255, "rate-matching": 0}, "linkstate": {"link": 0}}
+        return self.module.map_values("link", replies)
+
+    def test_zero_and_unknown_speed_are_unavailable(self):
+        for speed in (0, 0xFFFFFFFF):
+            values, unavailable = self.values(speed)
+            self.assertNotIn("speed", values)
+            self.assertIn("speed", unavailable)
+            self.assertEqual(values["auto_negotiation"], True)
+
+    def test_real_speed_is_reported(self):
+        values, unavailable = self.values(10000)
+        self.assertEqual(values["speed"], 10000)
+        self.assertNotIn("speed", unavailable)
+
+
 class FakeRssEth:
     """The estus_ethtool surface observe_nic_rss uses, netlink and legacy ioctl paths."""
 
