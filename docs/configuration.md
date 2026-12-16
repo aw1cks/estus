@@ -251,6 +251,13 @@ Dedicate it to Estus: it restores up to 256 owned regular records of at most
 4 KiB each and refuses unexpected entries. It ignores temporary `.tmp-*`
 entries left by interrupted writes.
 
+Inspect and clear records offline, without a running server:
+`estus --config ./estus.toml quarantine list [--json]` and
+`estus --config ./estus.toml quarantine clear <host>`. Both exit `2` when
+`state_dir` is unset. A running server keeps its in-memory gate until it
+restarts or the tool clears it. An offline clear is audited as
+`target_quarantine` with phase `cleared_offline`.
+
 ## Audit sinks: `[audit]`
 
 Audit records always go to stderr. `file` appends them to a file and

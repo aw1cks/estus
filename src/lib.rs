@@ -17,6 +17,7 @@ mod native_payload;
 mod output;
 mod process;
 mod progress;
+mod quarantine_cli;
 mod reply;
 mod server;
 mod ssh;
@@ -244,6 +245,7 @@ pub fn run_cli() -> ExitCode {
     drop(matches);
     let mut auth_args = None;
     let mut config_args = None;
+    let mut quarantine_args = None;
     let command = match cli.command.take() {
         Some(config::CliCommand::Catalog(args)) => {
             return standalone_catalog(args, cli, explicit_config, explicit_ssh);
@@ -256,14 +258,26 @@ pub fn run_cli() -> ExitCode {
             config_args = Some(args);
             None
         }
+        Some(config::CliCommand::Quarantine(args)) => {
+            quarantine_args = Some(args);
+            None
+        }
         Some(config::CliCommand::Doctor(args)) => Some(Diagnostic::Doctor(args)),
         Some(config::CliCommand::Bundle(args)) => Some(Diagnostic::Bundle(args)),
         None => None,
     };
-    let diagnostic = command.is_some() || auth_args.is_some() || config_args.is_some();
-    let path_checks = config_args
-        .as_ref()
-        .map_or(config::PathChecks::Enforce, config::ConfigArgs::path_checks);
+    let diagnostic = command.is_some()
+        || auth_args.is_some()
+        || config_args.is_some()
+        || quarantine_args.is_some();
+    let path_checks = if quarantine_args.is_some() {
+        // Recovery must work where the SSH executable is unavailable; it never runs one.
+        config::PathChecks::Skip
+    } else {
+        config_args
+            .as_ref()
+            .map_or(config::PathChecks::Enforce, config::ConfigArgs::path_checks)
+    };
     let config = match config::Config::load(cli, path_checks) {
         Ok(config) => config,
         Err(error) => {
@@ -280,6 +294,9 @@ pub fn run_cli() -> ExitCode {
     }
     if let Some(args) = config_args {
         return config_check::run(&config, args);
+    }
+    if let Some(args) = quarantine_args {
+        return quarantine_cli::run(&config, args);
     }
     match tokio::runtime::Builder::new_multi_thread()
         .enable_all()

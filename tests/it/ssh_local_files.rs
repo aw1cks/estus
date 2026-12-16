@@ -1966,7 +1966,7 @@ async fn ssh_named_bindings() -> Result<()> {
             result = {{kind="command"}}
             limits = {{timeout_secs=5,max_output_bytes=128}}
         "#})?;
-        let client = Client::start(&config).await?;
+        let client = Client::start_external(&config).await?;
         let cases = async {
             let listed = timeout(Duration::from_secs(5), client.service.list_tools(None)).await??;
             let mut names: Vec<_> = listed.tools.iter().map(|tool| tool.name.as_ref()).collect();

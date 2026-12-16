@@ -116,6 +116,17 @@ python = "/usr/bin/python3"
         Client::start(command).await
     }
 
+    /// A client whose server trusts the caller's own approval, so it may clear a
+    /// quarantine without an elicitation-capable client.
+    async fn external_client(&self) -> Result<Client> {
+        let mut command = estus();
+        command
+            .arg("--config")
+            .arg(self.config())
+            .arg("--confirm-mode=external");
+        Client::start(command).await
+    }
+
     /// `estus doctor` for one target: its success and the target's report.
     async fn doctor(&self, target: &str) -> Result<(bool, Value)> {
         let output = estus()
@@ -444,7 +455,7 @@ async fn remote_exit_255_quarantines_until_cleared_across_restarts() -> Result<(
     assert!(remote_state_unknown(&reply), "{reply}");
     client.stop().await?;
 
-    let client = fixture.client().await?;
+    let client = fixture.external_client().await?;
     let blocked = client
         .call("exec_command", json!({"host": "wsl", "command": "true"}))
         .await?;

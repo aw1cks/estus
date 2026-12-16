@@ -1,5 +1,6 @@
 //! User confirmation for calls a profile's `require_confirmation_above` or
-//! `require_confirmation_for_probes` covers.
+//! `require_confirmation_for_probes` covers, and for every
+//! `change_target_quarantine_clear`, which needs it whatever the profiles say.
 //!
 //! In the default `--confirm-mode=elicit` the client asks the user: with a
 //! server-to-client `elicitation/create` on protocols that allow it, or with
@@ -118,10 +119,13 @@ impl Outcome {
         }
     }
 
-    const fn error(self) -> Option<ToolError> {
+    const fn error(self, quarantine_clear: bool) -> Option<ToolError> {
         let message = match self {
             Self::Accepted => return None,
             Self::Declined => "The user did not confirm this call",
+            Self::Unavailable if quarantine_clear => {
+                "Clearing a target quarantine needs the user's confirmation, which the client does not support. A human can restart estus to clear an in-memory quarantine, or run `estus quarantine clear <host>` for a persisted record"
+            }
             Self::Unavailable => {
                 "This call needs user confirmation, which the client does not support"
             }
@@ -332,6 +336,8 @@ struct CallKind {
     probe: bool,
     /// `exec_sudo`, whose `user` argument names the account it runs as.
     sudo: bool,
+    /// The builtin the call names, `None` for a named binding.
+    builtin: Option<ToolId>,
 }
 
 /// The prompt as concise Markdown: what runs, where, under which policy, and
@@ -342,6 +348,7 @@ fn message(
     host: &str,
     effective: &EffectivePolicy,
     source: &str,
+    notes: &[String],
     arguments: Option<&JsonObject>,
 ) -> String {
     let mut lines = vec![format!(
@@ -371,6 +378,7 @@ fn message(
         "- Requires confirmation: {}",
         escape_controls(source, false)
     ));
+    lines.extend(notes.iter().cloned());
     let empty = JsonObject::new();
     let arguments = arguments.unwrap_or(&empty);
     if kind.sudo {
@@ -430,6 +438,7 @@ impl Estus {
                 tier: risk_tier_for_builtin(id),
                 probe: false,
                 sudo: id == ToolId::Sudo,
+                builtin: Some(id),
             }),
             ToolKey::Binding(id) => {
                 let binding = self.state.config.bindings().get(id)?;
@@ -437,13 +446,15 @@ impl Estus {
                     tier: risk_tier_for_binding(binding),
                     probe: binding_is_probe(binding),
                     sudo: false,
+                    builtin: None,
                 })
             }
         }
     }
 
-    /// Ask the user to confirm a call when the host's profiles require it.
-    /// `Ok(None)` lets the call proceed; `Ok(Some(_))` answers it here.
+    /// Ask the user to confirm a call when the host's profiles require it, or
+    /// when it clears a target quarantine. `Ok(None)` lets the call proceed;
+    /// `Ok(Some(_))` answers it here.
     pub(super) async fn confirm_call(
         &self,
         call: &CallToolRequestParams,
@@ -462,7 +473,9 @@ impl Estus {
         };
         let tier = kind.tier;
         let effective = self.state.config.evaluate_host_policy(host);
-        let Some(source) = effective.confirmation_source(tier, kind.probe) else {
+        let Some(source) =
+            crate::auth::confirmation_source(&effective, kind.builtin, tier, kind.probe)
+        else {
             return Ok(None);
         };
         // Fail closed before prompting on invalid argument shapes or static policy
@@ -561,12 +574,19 @@ impl Estus {
             audit("external");
             return Ok(None);
         }
+        let quarantine_clear = kind.builtin == Some(ToolId::ClearTargetQuarantine);
+        let notes = if quarantine_clear {
+            self.quarantine_notes(host)
+        } else {
+            Vec::new()
+        };
         let message = message(
             &call.name,
             kind,
             host,
             &effective,
             source,
+            &notes,
             call.arguments.as_ref(),
         );
         let supports_form = context
@@ -637,12 +657,32 @@ impl Estus {
             }
         };
         audit(outcome.as_str());
-        let Some(error) = outcome.error() else {
+        let Some(error) = outcome.error(quarantine_clear) else {
             return Ok(None);
         };
         ReplyBudget::new(&context.id)?
             .result(ToolReply::<Value>::failure(error))
             .map(|result| Some(result.into()))
+    }
+
+    /// The recorded quarantine on `host`, in prompt lines, so the user sees
+    /// what they lift.
+    fn quarantine_notes(&self, host: &str) -> Vec<String> {
+        match self.state.admission.quarantine_info(host) {
+            Some(status) => {
+                let mut notes = vec![format!(
+                    "- Quarantine: cause {}, authority {}, executor {}",
+                    code_span(status.cause),
+                    code_span(&status.authority),
+                    code_span(status.executor),
+                )];
+                if status.persistence_degraded {
+                    notes.push("- The record could not be persisted".to_owned());
+                }
+                notes
+            }
+            None => vec!["- No quarantine is recorded on this host in this server".to_owned()],
+        }
     }
 }
 
@@ -655,6 +695,7 @@ mod tests {
             tier,
             probe: false,
             sudo,
+            builtin: None,
         }
     }
 
@@ -686,6 +727,7 @@ mod tests {
             "db-01",
             &policy(),
             "group \"prod\" -> profile \"prod-confirm\"",
+            &[],
             arguments.as_object(),
         );
         assert!(
@@ -725,6 +767,7 @@ mod tests {
             "web-01",
             &EffectivePolicy::unconstrained(),
             "default_profile -> profile \"prod-confirm\"",
+            &[],
             arguments.as_object(),
         );
         assert!(text.contains("- `path`: `/etc/motd`"));
@@ -743,6 +786,7 @@ mod tests {
             "web-01",
             &EffectivePolicy::unconstrained(),
             "source",
+            &[],
             renamed.as_object(),
         );
         assert!(text.contains("- Move: `/a` → `/b`"));
@@ -754,6 +798,7 @@ mod tests {
             "web-01",
             &EffectivePolicy::unconstrained(),
             "source",
+            &[],
             catalog.as_object(),
         );
         assert!(text.contains("- `inputs.unit`: `kubelet.service`"));
@@ -795,6 +840,7 @@ mod tests {
             "db-01",
             &EffectivePolicy::unconstrained(),
             "source",
+            &[],
             arguments.as_object(),
         );
         // Inline Move line stays on a single line with escaped newline and bidi override.
@@ -820,5 +866,41 @@ mod tests {
             "`a\\u{034f}\\u{115f}\\u{3164}\\u{fe0f}\\u{e0100}b`"
         );
         assert!(text.contains("\\x1b[31mhi\\x1b[0m\\u{202e}rm -rf /"));
+    }
+
+    #[test]
+    fn quarantine_clear_prompt_shows_the_recorded_quarantine_and_unavailable_says_how_to_recover() {
+        let arguments = json!({
+            "host": "db-01",
+            "acknowledge_remote_state_reconciled": true,
+        });
+        let notes = vec!["- Quarantine: cause `worker_lost`".to_owned()];
+        let text = message(
+            "change_target_quarantine_clear",
+            CallKind {
+                tier: RiskTier::Change,
+                probe: false,
+                sudo: false,
+                builtin: Some(ToolId::ClearTargetQuarantine),
+            },
+            "db-01",
+            &EffectivePolicy::unconstrained(),
+            crate::auth::QUARANTINE_CLEAR_CONFIRMATION,
+            &notes,
+            arguments.as_object(),
+        );
+        assert!(text.contains("- Quarantine: cause `worker_lost`"), "{text}");
+        assert!(text.contains("- Requires confirmation: clearing a target quarantine always"));
+
+        let clear = Outcome::Unavailable
+            .error(true)
+            .expect("unavailable is an error");
+        assert!(clear.message.contains("estus quarantine clear <host>"));
+        assert!(clear.message.contains("restart"));
+        let other = Outcome::Unavailable
+            .error(false)
+            .expect("unavailable is an error");
+        assert!(!other.message.contains("quarantine"));
+        assert!(Outcome::Accepted.error(true).is_none());
     }
 }

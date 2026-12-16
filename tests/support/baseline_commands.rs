@@ -457,7 +457,7 @@ async fn ssh_packaged_command_timeout_and_cancellation() -> Result<()> {
     let fixture = isolated::Fixture::start(isolated::ImageKind::Native).await?;
     let scenario = async {
         let markers = fixture.credential_markers()?;
-        let client = Client::start(&fixture.config).await?;
+        let client = Client::start_external(&fixture.config).await?;
         let commands = async {
             let warm = client.call("exec_command", json!({"host":"plain","command":"printf '%s' \"$SSH_CONNECTION\""})).await?;
             ensure!(warm["error"].is_null() && warm["data"]["exit_code"] == 0);
@@ -805,7 +805,7 @@ async fn ssh_packaged_channel_loss_preserves_healthy_master() -> Result<()> {
     let fixture = isolated::Fixture::start_with_sshd_config("ChannelTimeout session=1s\n").await?;
     let scenario = async {
         let markers = fixture.credential_markers()?;
-        let client = Client::start(&fixture.config).await?;
+        let client = Client::start_external(&fixture.config).await?;
         let channels = async {
             let warm = client
                 .call(

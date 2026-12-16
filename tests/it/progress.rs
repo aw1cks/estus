@@ -210,7 +210,7 @@ fn native_stream(release: &Path, ready: &Path, chunks: usize) -> Result<String> 
 async fn progress_native_correlation_clipping_suppression_and_terminal_outcomes() -> Result<()> {
     let mut fixture = Fixture::start().await?;
     let work = async {
-        let mut server = WireServer::start(&fixture.config)?;
+        let mut server = WireServer::start_external(&fixture.config)?;
         let releases: Vec<_> = (0..5).map(|n| fixture.root.path().join(format!("release-{n}"))).collect();
         let done = fixture.root.path().join("interrupted-done");
         let interrupted_release = fixture.root.path().join("interrupted-release");

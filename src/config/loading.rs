@@ -67,6 +67,8 @@ pub(crate) enum CliCommand {
     Catalog(crate::catalog::cli::CatalogArgs),
     /// Validate the configuration offline, without connecting to any host.
     Config(ConfigArgs),
+    /// List or remove persisted target quarantine records offline.
+    Quarantine(crate::quarantine_cli::QuarantineArgs),
 }
 
 #[derive(Args)]

@@ -10,7 +10,7 @@ if you need to keep them.
 | --- | --- |
 | `start`, `finish`, `reject` | A tool call is accepted, ends, or is refused before it runs. Carries `tool`, `host`, `request_id`, `identity_role`, `duration_ms`, `error_code` and related fields. A failed SSH connection also carries `connect_reason`, one of the fixed reasons in [Tool results](tools/results.md#ssh_connect_failed-reasons); never ssh's own text. |
 | `confirmation` | A call that needs confirmation was confirmed or denied. |
-| `target_quarantine`, `cleanup_quarantine` | A target or the local cleanup queue was quarantined or cleared. |
+| `target_quarantine`, `cleanup_quarantine` | A target or the local cleanup queue was quarantined or cleared. `cleared_offline` marks a clear made by `estus quarantine clear` while no server ran. |
 | `ssh_master` | Estus started an SSH ControlMaster. See [Matching sshd logins](#matching-sshd-logins). |
 | `master_start`, `master_finish`, `master_error` | ControlMaster lifecycle, with the local control socket path. |
 | `config_warning`, `error`, `diagnostic_loss` | Startup warnings and failures, and dropped records. |

@@ -426,6 +426,55 @@ impl Persistence {
     }
 }
 
+/// A quarantine record on disk, for the `estus quarantine` command.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct StoredQuarantine {
+    pub(crate) host: String,
+    pub(crate) authority: String,
+    pub(crate) executor: &'static str,
+    pub(crate) cause: &'static str,
+}
+
+/// Every record in the state directory at `path`, by host. The directory and
+/// each record are validated exactly as server startup validates them.
+pub(crate) fn stored_quarantines(path: &Path) -> Result<Vec<StoredQuarantine>, ConfigError> {
+    let (_, restored) = Persistence::open(path)?;
+    Ok(restored
+        .into_iter()
+        .map(|(host, state)| StoredQuarantine {
+            host,
+            authority: state.authority,
+            executor: state.executor,
+            cause: state.cause.as_str(),
+        })
+        .collect())
+}
+
+/// Removes the record for `host` from the state directory at `path` and returns
+/// it; `None` when there was none. A running server keeps its in-memory gate
+/// regardless.
+pub(crate) fn clear_stored_quarantine(
+    path: &Path,
+    host: &str,
+) -> Result<Option<StoredQuarantine>, ConfigError> {
+    let (persistence, mut restored) = Persistence::open(path)?;
+    let Some(state) = restored.remove(host) else {
+        return Ok(None);
+    };
+    persistence.remove(host).map_err(|_| {
+        ConfigError::new(
+            "quarantine.state_dir",
+            "cannot remove quarantine state record",
+        )
+    })?;
+    Ok(Some(StoredQuarantine {
+        host: host.to_owned(),
+        authority: state.authority,
+        executor: state.executor,
+        cause: state.cause.as_str(),
+    }))
+}
+
 struct TargetGate {
     rw: Arc<RwLock<()>>,
     reads: Arc<Semaphore>,

@@ -143,6 +143,16 @@ and previews keep working so you (or the agent) can look at the real state.
 A change is never retried or replayed, and a closed channel is never taken as
 proof of rollback. Once you've checked the host yourself, clear the gate with
 `change_target_quarantine_clear` and `acknowledge_remote_state_reconciled = true`.
+Estus **always asks the user to confirm** this call, regardless of profile
+thresholds: through MCP elicitation by default, or through your client's own
+approval step with `--confirm-mode=external`. A client that can't elicit is
+denied, so the agent can't clear its own gate.
+
+A human can also recover without the agent: restart Estus (clears in-memory
+quarantine), or run `estus --config ./estus.toml quarantine list` and
+`estus --config ./estus.toml quarantine clear <host>` to inspect and remove
+persisted records offline. A running server keeps its in-memory gate until it
+restarts or the tool clears it.
 Set `[quarantine] state_dir` if the quarantine should survive a restart.
 
 ## Authority

@@ -42,7 +42,7 @@ estus --config ./estus.toml auth can-i inspect_file web-1
 
 ## A write timed out or lost its reply
 
-Check `error.remote_state_unknown` when a reply exists. If it is `true`, or if you lost the reply, inspect the actual target before you issue another mutation. Follow the [quarantine procedure](concepts.md#when-a-change-goes-wrong-uncertainty-and-quarantine). `doctor` cannot clear a running session's quarantine.
+Check `error.remote_state_unknown` when a reply exists. If it is `true`, or if you lost the reply, inspect the actual target before you issue another mutation. Follow the [quarantine procedure](concepts.md#when-a-change-goes-wrong-uncertainty-and-quarantine). `doctor` cannot clear a running session's quarantine. If the client can't elicit and the clear was denied, restart Estus or run `estus --config ./estus.toml quarantine clear <host>` (persisted records only).
 
 ## Error codes
 
@@ -77,7 +77,7 @@ Look at where the error appeared. [Tool results](tools/results.md#tell-a-protoco
 | `spawn_failed` | A local controller child could not start. | Check the local executable, permissions, and runtime. |
 | `ssh_connect_failed` | OpenSSH did not establish a connection. | Read `connect_reason`: `host_key_verification_failed` or `host_key_changed` (fix `known_hosts` after verifying the key), `authentication_failed` (check user, key and agent), `connection_refused`, `connection_timed_out`, `network_unreachable` (check address, port, firewall, routing), `name_resolution_failed` (check the alias or host name), `proxy_failed` (check the jump host or `ProxyCommand`). `unknown` or no reason: follow the SSH diagnostic steps above. [Reasons](tools/results.md#ssh_connect_failed-reasons) |
 | `ssh_spawn_failed` | The local SSH process or its workspace could not start. | Check the configured SSH executable, local process limits, and writable runtime directory. |
-| `target_quarantined` | An earlier operation left the target's state uncertain. | Inspect and reconcile the target independently before clearing the gate. |
+| `target_quarantined` | An earlier operation left the target's state uncertain. | Inspect and reconcile the target independently, then clear the gate with `change_target_quarantine_clear` (user confirms) or `estus quarantine clear <host>`. |
 | `timeout` | A request or one of its stages exceeded its deadline. | Identify the slow stage; narrow the request or adjust the deadline within policy. Check for uncertainty first. |
 | `unsupported` | The operation needs a feature the backend does not offer, or the requested variant is unsupported. | Check the tool's prerequisites. For SFTP rename or replace, check the server's POSIX rename extension. |
 
