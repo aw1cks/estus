@@ -657,11 +657,7 @@ async fn installed_wheel_channels() -> Result<()> {
         selection_metadata(
             &laboratory,
             &canonical,
-            &[
-                "observe_nic_eee",
-                "change_nic_eee",
-                "observe_nic_fec",
-            ],
+            &["observe_nic_eee", "change_nic_eee", "observe_nic_fec"],
         )?;
         for signal in [None, Some(Signal::SIGINT), Some(Signal::SIGTERM)] {
             let mut command = launch(false);
