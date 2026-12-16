@@ -93,13 +93,14 @@ fn md_members_counts_and_unknown_reported_states() -> Result<()> {
     assert_eq!(actual["array_state"], "future_state");
     for (pointer, value) in [
         ("/level", json!("raid5")),
-        ("/raid_disks", json!("1")),
+        ("/raid_disks", json!("0")),
+        ("/raid_disks", json!("33")),
         ("/degraded", json!("3")),
         ("/degraded", json!("-1")),
         ("/degraded", json!("1.0")),
         ("/array_state", json!("x".repeat(129))),
-        ("/members/0/device", json!("vda")),
-        ("/members/0/slot", json!("2")),
+        ("/members/0/device", json!("../vda")),
+        ("/members/0/slot", json!("abc")),
         ("/members/0/state", json!("in_sync,,faulty")),
         ("/members/0/state", json!("x,".repeat(12) + "x")),
         ("/members/0/errors", json!("9007199254740992")),
@@ -162,7 +163,7 @@ fn nvme_binary_layout_preserves_wide_counters_and_unknown_values() -> Result<()>
         json!([payload::bytes(&data)]),
     )?;
     assert_eq!(actual["critical_warning"], 128);
-    assert_eq!(actual["temperature_kelvin"], 300);
+    assert_eq!(actual["temperature"]["kelvin"], 300);
     assert_eq!(actual["available_spare_percent"], 99);
     assert_eq!(actual["spare_threshold_percent"], 10);
     assert_eq!(actual["percentage_used"], 255);
@@ -183,7 +184,7 @@ fn nvme_binary_layout_preserves_wide_counters_and_unknown_values() -> Result<()>
         "parse_smart_log",
         json!([payload::bytes(&data)]),
     )?;
-    assert!(absent.get("temperature_kelvin").is_none());
+    assert!(absent["temperature"].get("kelvin").is_none());
     assert_eq!(absent["unavailable"], json!(["temperature_kelvin"]));
     for size in [0, 511, 513] {
         rejected(

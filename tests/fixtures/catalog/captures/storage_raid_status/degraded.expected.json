@@ -1,7 +1,6 @@
 {
   "array_state": "clean",
   "degraded_members": 1,
-  "device": "/dev/md0",
   "level": "raid1",
   "members": [
     {

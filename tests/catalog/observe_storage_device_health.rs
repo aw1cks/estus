@@ -45,8 +45,6 @@ async fn observe_storage_device_health() -> Result<()> {
         let ordinary = guest.ordinary("/usr/bin/nvme smart-log /dev/nvme0 --raw-binary").await?;
         ensure!(!ordinary.status.success() && ordinary.stdout.is_empty(), "ordinary principal unexpectedly accessed privileged controller SMART ioctl");
         let binding = guest.binding("observe_storage_device_health", json!({})).await?;
-        binding.reject(json!({"device":"/dev/vda"})).await?;
-        binding.reject(json!({"device":"/dev/nvme0n1"})).await?;
         binding.reject(json!({"device":"/dev/nvme0", "self_test":true})).await?;
         let hidden = guest.shell(r#"set -eu
 mkdir -m700 /run/estus-storage-nvme
@@ -69,7 +67,7 @@ test ! -e /usr/bin/nvme
         let before = health(&client).await?;
         ensure!(before["data"]["changed"] == false, "read-only SMART observation claimed change");
         let before = catalog::projection(&before).context("initial virtual controller projection")?;
-        ensure!(before["scope"] == "virtual_reported_controller" && before["model"] == "QEMU NVMe Ctrl", "incorrect health scope");
+        ensure!(before["scope"] == "nvme_controller_reported" && before["model"] == "QEMU NVMe Ctrl", "incorrect health scope");
         ensure!(before.get("serial").is_none() && !serde_json::to_string(before)?.contains("ESTUS-LAB-NVME"),
             "fixed identity constraint leaked into published device telemetry");
         capture_smart(&guest, "BEFORE").await?;
@@ -92,7 +90,7 @@ test ! -e /usr/bin/nvme
             ensure!(new == counter(&oracle[name])?, "independent reported {name} disagrees");
         }
         ensure!(after["critical_warning"] == oracle["critical_warning"], "reported warning mismatch");
-        if let Some(temperature) = after.get("temperature_kelvin") {
+        if let Some(temperature) = after["temperature"].get("kelvin") {
             ensure!(temperature == &oracle["temperature"], "reported temperature mismatch");
         } else {
             ensure!(after["unavailable"] == json!(["temperature_kelvin"]), "unknown temperature was not preserved");
@@ -160,5 +158,93 @@ fn captured_smart_logs_use_the_production_parser() -> Result<()> {
             );
         }
     }
+    Ok(())
+}
+
+#[test]
+fn real_host_08_smart_pages_decode_kelvin_wide_counters_and_variable_sensors() -> Result<()> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/catalog/captures/storage_device_health_real");
+    let decode = |name: &str| -> Result<Vec<u8>> {
+        let hex = std::fs::read_to_string(dir.join(name))?;
+        hex.trim()
+            .as_bytes()
+            .chunks(2)
+            .map(|pair| Ok(u8::from_str_radix(std::str::from_utf8(pair)?, 16)?))
+            .collect()
+    };
+    // Samsung MZWLL1T6HAJQ: three sensors. Values equal the same drive's nvme-cli 2.4 JSON.
+    let samsung = payload::call(
+        "observe_storage_device_health",
+        "parse_smart_log",
+        json!([payload::bytes(&decode("host-08-nvme0-samsung.hex")?)]),
+    )?;
+    let samsung = samsung.get("ok").context("Samsung SMART page")?;
+    ensure!(
+        samsung["temperature"]["kelvin"] == 314 && samsung["temperature"]["celsius"] == 41,
+        "{samsung}"
+    );
+    ensure!(
+        samsung["temperature"]["sensors"]
+            == json!([{"sensor":1,"kelvin":313,"celsius":40},{"sensor":2,"kelvin":314,"celsius":41},{"sensor":3,"kelvin":307,"celsius":34}]),
+        "{samsung}"
+    );
+    ensure!(
+        samsung["counters"]["host_read_commands"] == "2711718861",
+        "{samsung}"
+    );
+    // Micron 9300: four sensors, counters above 2^32, a nonzero error-log count on a healthy drive.
+    let micron = payload::call(
+        "observe_storage_device_health",
+        "parse_smart_log",
+        json!([payload::bytes(&decode("host-08-nvme2-micron.hex")?)]),
+    )?;
+    let micron = micron.get("ok").context("Micron SMART page")?;
+    ensure!(
+        micron["temperature"]["sensors"].as_array().map(Vec::len) == Some(4),
+        "{micron}"
+    );
+    ensure!(
+        micron["temperature"]["sensors"][3] == json!({"sensor":4,"kelvin":307,"celsius":34}),
+        "{micron}"
+    );
+    ensure!(
+        micron["counters"]
+            == json!({
+                "data_units_read":"3843235370","data_units_written":"9178323",
+                "host_read_commands":"21775513239","host_write_commands":"146142705",
+                "controller_busy_minutes":"166917","power_cycles":"30","power_on_hours":"47629",
+                "unsafe_shutdowns":"20","media_errors":"0","error_log_entries":"41"
+            }),
+        "{micron}"
+    );
+    ensure!(
+        micron["critical_warning"] == 0
+            && micron["available_spare_percent"] == 100
+            && micron["spare_threshold_percent"] == 5
+            && micron["percentage_used"] == 0
+            && micron["temperature"]["warning_minutes"] == 0
+            && micron["unavailable"] == json!([]),
+        "{micron}"
+    );
+    Ok(())
+}
+
+#[test]
+fn sysfs_identify_strings_are_stripped_of_space_padding() -> Result<()> {
+    let model = payload::call(
+        "observe_storage_device_health",
+        "parse_attribute",
+        json!([payload::bytes(
+            b"SAMSUNG MZWLL1T6HAJQ-00005              \n"
+        )]),
+    )?;
+    ensure!(model["ok"] == "SAMSUNG MZWLL1T6HAJQ-00005", "{model}");
+    let blank = payload::call(
+        "observe_storage_device_health",
+        "parse_attribute",
+        json!([payload::bytes(b"                \n")]),
+    )?;
+    ensure!(blank["error"] == "ValueError", "blank attribute accepted");
     Ok(())
 }

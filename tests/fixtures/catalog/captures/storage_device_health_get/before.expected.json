@@ -15,6 +15,12 @@
   "critical_warning": 0,
   "percentage_used": 0,
   "spare_threshold_percent": 0,
-  "temperature_kelvin": 323,
+  "temperature": {
+    "celsius": 50,
+    "critical_minutes": 0,
+    "kelvin": 323,
+    "sensors": [],
+    "warning_minutes": 0
+  },
   "unavailable": []
 }
