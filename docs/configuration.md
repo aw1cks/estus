@@ -247,9 +247,9 @@ On Windows, Estus refuses a symlink, junction or other reparse point for the
 directory or any record, and keeps the directory open so it cannot be moved
 while Estus runs. It does not verify NTFS ACLs or owner SIDs; restrict
 directory permissions yourself.
-Dedicate it to Estus: it restores up to 256 owned regular records of at most
-4 KiB each and refuses unexpected entries. It ignores temporary `.tmp-*`
-entries left by interrupted writes.
+Dedicate it to Estus: it restores every owned regular record of at most 4 KiB
+and refuses unexpected entries. It ignores temporary `.tmp-*` entries left by
+interrupted writes.
 
 Inspect and clear records offline, without a running server:
 `estus --config ./estus.toml quarantine list [--json]` and
