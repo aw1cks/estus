@@ -166,6 +166,15 @@ pub fn server_command(config: &Path) -> Result<Command> {
     Ok(command)
 }
 
+/// Like [`server_command`], but a client plugin is assumed to have approved
+/// confirmation-gated calls (`change_target_quarantine_clear` always is), so the
+/// server proceeds instead of eliciting. The test client declares no elicitation.
+pub fn external_server_command(config: &Path) -> Result<Command> {
+    let mut command = server_command(config)?;
+    command.arg("--confirm-mode=external");
+    Ok(command)
+}
+
 pub struct Client {
     pub service: RunningService<RoleClient, ()>,
     pub log: Log,
@@ -175,6 +184,11 @@ pub struct Client {
 impl Client {
     pub async fn start(config: &Path) -> Result<Self> {
         Self::start_command(server_command(config)?).await
+    }
+
+    /// Start a server with `--confirm-mode=external` so the client may clear a quarantine.
+    pub async fn start_external(config: &Path) -> Result<Self> {
+        Self::start_command(external_server_command(config)?).await
     }
 
     /// Connect through an owned stdio ingress instead of launching a local server.
@@ -738,6 +752,11 @@ pub struct WireServer {
 impl WireServer {
     pub fn start(config: &Path) -> Result<Self> {
         Self::start_command(server_command(config)?)
+    }
+
+    /// Start a server with `--confirm-mode=external` so the client may clear a quarantine.
+    pub fn start_external(config: &Path) -> Result<Self> {
+        Self::start_command(external_server_command(config)?)
     }
 
     pub fn start_command(mut command: Command) -> Result<Self> {

@@ -444,3 +444,110 @@ async fn malformed_or_policy_denied_calls_are_refused_without_prompting() -> Res
     );
     Ok(())
 }
+
+fn clear_call(id: u64) -> Value {
+    json!({
+        "jsonrpc": "2.0", "id": id, "method": "tools/call",
+        "params": {"name": "change_target_quarantine_clear", "arguments": {
+            "host": "dev-01", "acknowledge_remote_state_reconciled": true
+        }}
+    })
+}
+/// A config whose profile sets no confirmation threshold: only the quarantine
+/// rule can ask.
+fn config_without_profiles() -> Result<String> {
+    Ok(config()?.replace("require_confirmation_above = 'inspect'\n", ""))
+}
+
+#[tokio::test]
+async fn quarantine_clear_is_always_confirmed_even_without_profiles() -> Result<()> {
+    let (mut server, _directory) = server_with_config(&config_without_profiles()?)?;
+    let scenario = async {
+        initialize_with(&mut server, json!({"elicitation": {"form": {}}})).await?;
+        server.send(clear_call(2)).await?;
+        let ask = next_correlated(&mut server).await?;
+        ensure!(ask["method"] == "elicitation/create", "{ask}");
+        let message = ask["params"]["message"].as_str().context("message")?;
+        ensure!(
+            message.contains("change_target_quarantine_clear"),
+            "{message}"
+        );
+        ensure!(
+            message.contains("always needs the user's confirmation"),
+            "{message}"
+        );
+        server
+            .send(json!({"jsonrpc": "2.0", "id": ask["id"], "result": {"action": "decline"}}))
+            .await?;
+        let declined = server.response(2).await?;
+        ensure!(error_code(&declined) == "policy_denied", "{declined}");
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    let finished = server.finish().await;
+    scenario?;
+    let (status, stderr) = finished?;
+    ensure!(status.success());
+    ensure!(confirmations(&stderr)? == ["declined"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn quarantine_clear_without_elicitation_is_denied_with_recovery_advice() -> Result<()> {
+    let (mut server, _directory) = server_with_config(&config_without_profiles()?)?;
+    let scenario = async {
+        initialize_with(&mut server, json!({})).await?;
+        server.send(clear_call(2)).await?;
+        let denied = server.response(2).await?;
+        ensure!(error_code(&denied) == "policy_denied", "{denied}");
+        let text = denied["result"]["structuredContent"]["error"]["message"]
+            .as_str()
+            .context("message")?;
+        ensure!(text.contains("estus quarantine clear"), "{text}");
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    let finished = server.finish().await;
+    scenario?;
+    let (status, stderr) = finished?;
+    ensure!(status.success());
+    ensure!(confirmations(&stderr)? == ["unavailable"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn quarantine_clear_in_external_mode_is_not_prompted_and_can_i_requires_confirmation()
+-> Result<()> {
+    let cfg = config_without_profiles()?;
+    let (mut server, directory) = server_with_args(&cfg, &["--confirm-mode=external"])?;
+    let scenario = async {
+        initialize_with(&mut server, json!({"elicitation": {"form": {}}})).await?;
+        server.send(clear_call(2)).await?;
+        let response = next_correlated(&mut server).await?;
+        ensure!(response["id"] == 2, "external mode prompted: {response}");
+        ensure!(error_code(&response) != "policy_denied", "{response}");
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    let finished = server.finish().await;
+    scenario?;
+    let (status, stderr) = finished?;
+    ensure!(status.success());
+    ensure!(confirmations(&stderr)? == ["external"]);
+
+    let can_i = auth_json(
+        &directory,
+        &[
+            "auth",
+            "can-i",
+            "--json",
+            "--",
+            "change_target_quarantine_clear",
+            "dev-01",
+        ],
+    )
+    .await?;
+    ensure!(can_i["allowed"] == true, "{can_i}");
+    ensure!(can_i["requires_confirmation"] == true, "{can_i}");
+    Ok(())
+}

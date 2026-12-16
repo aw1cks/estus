@@ -183,7 +183,7 @@ print(json.dumps({"ok": True}))
                 write_src = serde_json::to_string(&write_source.to_string_lossy())?,
             },
         )?;
-        let mut server = WireServer::start(&config)?;
+        let mut server = WireServer::start_external(&config)?;
         let cases = async {
             server.initialize().await?;
             let release_reads = marker_dir.join("release-reads");
@@ -413,16 +413,21 @@ print(json.dumps({"ok": True}))
             .await?;
             succeeded(&read_while_quarantined)?;
 
-            // Unknown or non-quarantined targets return no-change; false consent is rejected.
-            let no_consent = script_wire_call(
-                &mut server,
-                33,
-                "change_target_quarantine_clear",
-                json!({"host": "plain", "acknowledge_remote_state_reconciled": false}),
-            )
-            .await?;
-            failed(&no_consent, "invalid_argument")?;
-            ensure!(no_consent["error"]["remote_state_unknown"] == false);
+            // Confirmation-time checks run first: false consent fails the published
+            // schema (protocol error) and an unconfigured target is denied.
+            let no_consent = server
+                .request(
+                    33,
+                    "tools/call",
+                    json!({"name": "change_target_quarantine_clear", "arguments": {
+                        "host": "plain", "acknowledge_remote_state_reconciled": false
+                    }}),
+                )
+                .await?;
+            ensure!(
+                no_consent["error"]["data"]["code"] == "invalid_argument",
+                "false consent was not refused: {no_consent}"
+            );
             let unknown_clear = script_wire_call(
                 &mut server,
                 34,
@@ -430,9 +435,7 @@ print(json.dumps({"ok": True}))
                 json!({"host": "unknown", "acknowledge_remote_state_reconciled": true}),
             )
             .await?;
-            ensure!(
-                succeeded(&unknown_clear)? == &json!({"cleared": false, "was_quarantined": false})
-            );
+            failed(&unknown_clear, "policy_denied")?;
             let cleared = script_wire_call(
                 &mut server,
                 35,

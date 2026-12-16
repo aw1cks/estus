@@ -12,6 +12,27 @@ use crate::{
     },
 };
 
+/// Why `change_target_quarantine_clear` needs the user's confirmation. No
+/// profile threshold or absent profile lifts this: an agent never lifts its own
+/// quarantine, because that clears the guard that stops it repeating a write
+/// whose outcome nobody verified.
+pub(crate) const QUARANTINE_CLEAR_CONFIRMATION: &str =
+    "clearing a target quarantine always needs the user's confirmation";
+
+/// The reason a call needs the user's confirmation, or `None` when it may run
+/// unconfirmed. `tool` is the builtin the call names, if it names one.
+pub(crate) fn confirmation_source(
+    effective: &EffectivePolicy,
+    tool: Option<ToolId>,
+    tier: RiskTier,
+    probe: bool,
+) -> Option<&str> {
+    if tool == Some(ToolId::ClearTargetQuarantine) {
+        return Some(QUARANTINE_CLEAR_CONFIRMATION);
+    }
+    effective.confirmation_source(tier, probe)
+}
+
 #[derive(Serialize)]
 struct TierCounts {
     observe: usize,
@@ -201,6 +222,11 @@ fn build_explain(config: &Config, host: &str) -> ExplainReport {
     };
 
     if host_ok {
+        // A global control tool, so it is not in `permitted`, but the user
+        // still confirms it whatever the profiles say.
+        if config.tool_enabled(ToolId::ClearTargetQuarantine) {
+            requires_confirmation.push(ToolId::ClearTargetQuarantine.wire_name().to_owned());
+        }
         for tool_id in ToolId::ALL {
             if matches!(
                 tool_id,
@@ -396,6 +422,7 @@ fn build_can_i(config: &Config, tool_name: &str, host: &str) -> CanIReport {
                 reason: "unknown or unpublished tool".to_owned(),
             }
         };
+    let builtin = ToolId::ALL.into_iter().find(|t| t.wire_name() == tool_name);
     let probe = config
         .bindings()
         .entries()
@@ -404,7 +431,7 @@ fn build_can_i(config: &Config, tool_name: &str, host: &str) -> CanIReport {
     let confirmation_source = decision
         .tier
         .filter(|_| decision.allowed)
-        .and_then(|tier| effective.confirmation_source(tier, probe))
+        .and_then(|tier| confirmation_source(&effective, builtin, tier, probe))
         .map(str::to_owned);
     CanIReport {
         allowed: decision.allowed,
@@ -1036,6 +1063,29 @@ mod tests {
         assert_eq!(
             format_can_i_allowed(true, "requires a matching preview", Some("group \"prod\"")),
             "yes  (requires a matching preview; the user must confirm: group \"prod\")"
+        );
+    }
+}
+
+#[cfg(test)]
+mod confirmation_tests {
+    use super::*;
+
+    #[test]
+    fn quarantine_clear_needs_confirmation_without_any_profile() {
+        let effective = EffectivePolicy::unconstrained();
+        assert_eq!(
+            confirmation_source(
+                &effective,
+                Some(ToolId::ClearTargetQuarantine),
+                RiskTier::Change,
+                false
+            ),
+            Some(QUARANTINE_CLEAR_CONFIRMATION)
+        );
+        assert_eq!(
+            confirmation_source(&effective, Some(ToolId::Exec), RiskTier::Exec, false),
+            None
         );
     }
 }

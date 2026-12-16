@@ -251,7 +251,7 @@ async fn isolated_write_fault(fault: WriteFault) -> Result<()> {
     };
     let client = match async {
         fixture.configure_write_relay(relay.port)?;
-        Client::start(&fixture.config).await
+        Client::start_external(&fixture.config).await
     }
     .await
     {

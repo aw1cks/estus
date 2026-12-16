@@ -10,7 +10,7 @@ use crate::{
     ssh::Pool,
 };
 
-mod admission;
+pub(crate) mod admission;
 mod command_execution;
 pub(crate) mod confirmation;
 mod file_execution;

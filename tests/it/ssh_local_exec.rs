@@ -989,7 +989,7 @@ async fn global_operation_limit(fixture: &mut Fixture, client: &Client) -> Resul
 async fn ssh_local() -> Result<()> {
     let mut fixture = Fixture::start().await?;
     let scenario = async {
-        let client = Client::start(&fixture.config).await?;
+        let client = Client::start_external(&fixture.config).await?;
         let commands = async {
             command_cases(&mut fixture, &client)
                 .await
@@ -1124,7 +1124,7 @@ async fn ssh_channel_timeout() -> Result<()> {
     "})
     .await?;
     let scenario = async {
-        let client = Client::start(&fixture.config).await?;
+        let client = Client::start_external(&fixture.config).await?;
         let commands = async {
             ensure!(succeeded(&exec(&client, "printf PRIMED").await?)?["stdout"] == "PRIMED");
             let owned = masters(&client.log)?;

@@ -94,6 +94,8 @@ These tools use the ordinary SSH identity. Paths are nonempty, NUL-free UTF-8 st
 
 **`change_target_quarantine_clear` · `change`** — Requires `host` and `acknowledge_remote_state_reconciled: true`; no optional arguments. Call it only after [independent reconciliation](../concepts.md#when-a-change-goes-wrong-uncertainty-and-quarantine). It makes no SSH connection. `cleared: false` and `was_quarantined: false` mean there was no gate to remove. It first waits, within the operation timeout, for operations already running on the target to finish. If one of them leaves a new uncertain outcome, your acknowledgement does not cover it: the call fails with `target_quarantined` and the gate stays closed until you reconcile again and repeat the call. If Estus cannot remove the durable record, it reports an error instead of clearing the gate.
 
+Estus always asks the user to confirm this call, whatever the profile thresholds. With the default `--confirm-mode=elicit` it uses MCP form elicitation; a client without form elicitation is denied (`policy_denied`), and a human must [recover another way](../concepts.md#when-a-change-goes-wrong-uncertainty-and-quarantine). With `--confirm-mode=external` Estus proceeds, assuming a client plugin already asked, and audits the confirmation outcome `external`. The prompt shows the recorded cause, authority and executor.
+
 ```json
 {"host":"web-1","acknowledge_remote_state_reconciled":true}
 ```
