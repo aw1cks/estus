@@ -80,6 +80,7 @@ def main():
     before = {v['name'] for v in modules()}
     taint_before = taint()
     argv = [os.environ['ESTUS_EXEC_MODPROBE'], '--remove', '--verbose', name]
+    estus_runtime.mutation_started()
     mutation = run(argv)
     after = {v['name'] for v in modules()}
     verified = (name in after) == False

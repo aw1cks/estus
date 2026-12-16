@@ -41,6 +41,7 @@ def main():
             if type(value) is not int or not minimum <= value <= maximum:
                 raise ValueError('runtime limit outside approved range')
             settings.append(prop + '=' + str(value) + suffix)
+    estus_runtime.mutation_started()
     run(['set-property', '--runtime', '--', unit] + settings)
     result.update(requested_limits=limits, persistent=False)
     result.update(unit=unit, properties=show(unit, ['Id', 'LoadState', 'ActiveState', 'SubState', 'UnitFileState', 'MainPID', 'Result', 'MemoryMax', 'TasksMax', 'CPUQuotaPerSecUSec']))

@@ -465,6 +465,11 @@ pub(crate) struct ResolvedAutomation<'a> {
     pub(crate) dynamic_python: bool,
 }
 
+/// Hard ceiling for `limits.max_timeout_secs`: the remote payload runtime
+/// validates every deadline against the same bound (`MAX_TIMEOUT` in
+/// `native_payload/bootstrap.py`).
+pub(crate) const MAX_TIMEOUT_SECS_CEILING: u64 = 86_400;
+
 #[derive(Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Limits {

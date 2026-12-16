@@ -112,6 +112,7 @@ def main():
     changed = not matches(before)
     if changed:
         # One attempt only: failures may have partial effects. Never replay or roll back.
+        estus_runtime.mutation_started()
         run(['--set-eee', dev, 'eee', 'on' if enabled else 'off',
              'tx-lpi', 'on', 'tx-timer', str(timer)])
         after = observe()

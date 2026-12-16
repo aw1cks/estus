@@ -25,6 +25,7 @@ def main():
     dev=interface()
     net=str(ipaddress.ip_network(p['destination']))
     if (not estus_runtime.allowed(dev, policy['interfaces'])) or (not estus_runtime.allowed(net, policy['routes'])): raise ValueError('route mutation outside policy')
+    estus_runtime.mutation_started()
     run([os.environ['ESTUS_EXEC_IP'],'route','del',net,'dev',dev,'table','254'])
     found=any(r.get('dst')==net and r.get('dev')==dev for r in ip(['route','show','table','254','exact',net]))
     if found!=False: raise ValueError('route readback mismatch')

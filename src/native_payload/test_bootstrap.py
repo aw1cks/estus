@@ -656,6 +656,105 @@ class Execution(unittest.TestCase):
         ev_fail = json.loads(res_fail.stdout)
         self.assertEqual(ev_fail.get('error_reason'), 'dependency_unavailable')
 
+class PortableExecution(unittest.TestCase):
+    """Runs on any POSIX host: no boot identity or journal is involved."""
+
+    def execute(self, source, timeout=5):
+        spec = {'schema': 1, 'operation': 'execute', 'id': 'owned-call', 'requirements': REQ,
+                'sha256': hashlib.sha256(source).hexdigest(), 'request': [],
+                'timeout': timeout, 'output_limit': 4096}
+        result = invoke(frame(spec, source))
+        return result.returncode, json.loads(result.stdout)
+
+class TimeoutBound(PortableExecution):
+    def test_deadline_follows_the_controller_up_to_the_hard_cap(self):
+        bootstrap = load_bootstrap()
+        for timeout in (601, 3600, bootstrap.MAX_TIMEOUT):
+            with self.subTest(timeout=timeout):
+                exit_code, evidence = self.execute(b'print(1)\n', timeout=timeout)
+                self.assertEqual(exit_code, 0)
+                self.assertEqual(evidence['phase'], 'complete')
+        for timeout in (0, -1, bootstrap.MAX_TIMEOUT + 1):
+            with self.subTest(timeout=timeout):
+                exit_code, evidence = self.execute(b'raise SystemExit("must not run")', timeout=timeout)
+                self.assertEqual(exit_code, 70)
+                self.assertEqual(evidence['phase'], 'rejected')
+
+    def test_run_bounded_accepts_long_deadlines_up_to_the_same_cap(self):
+        bootstrap = load_bootstrap()
+        source = (
+            b'import estus_runtime, sys\n'
+            b'def code(timeout):\n'
+            b'    try:\n'
+            b'        estus_runtime.run_bounded([sys.executable, "-c", "pass"], timeout=timeout)\n'
+            b'    except ValueError as error:\n'
+            b'        return str(error)\n'
+            b'    return "ok"\n'
+            b'print(code(601), code(' + str(bootstrap.MAX_TIMEOUT).encode() + b'),'
+            b' code(' + str(bootstrap.MAX_TIMEOUT + 1).encode() + b'))\n'
+        )
+        exit_code, evidence = self.execute(source)
+        self.assertEqual(exit_code, 0, evidence)
+        self.assertEqual(evidence['stdout'], 'ok ok invalid timeout\n')
+
+class MutationMark(PortableExecution):
+    def test_mark_reaches_the_evidence_when_the_collector_fails_afterwards(self):
+        exit_code, evidence = self.execute(
+            b'import estus_runtime, sys\n'
+            b'estus_runtime.mutation_started()\n'
+            b'estus_runtime.mutation_started()\n'
+            b'sys.exit(3)\n'
+        )
+        self.assertEqual(exit_code, 1)
+        self.assertEqual(evidence['phase'], 'complete')
+        self.assertEqual(evidence['rc'], 3)
+        self.assertIs(evidence['mutation_started'], True)
+
+    def test_failure_before_the_mark_carries_no_mark(self):
+        exit_code, evidence = self.execute(
+            b'import estus_runtime, sys\n'
+            b'sys.exit(3)\n'
+            b'estus_runtime.mutation_started()\n'
+        )
+        self.assertEqual(exit_code, 1)
+        self.assertEqual(evidence['rc'], 3)
+        self.assertNotIn('mutation_started', evidence)
+
+    def test_collector_stdout_cannot_forge_the_mark(self):
+        exit_code, evidence = self.execute(
+            b'import json, sys\n'
+            b'print(json.dumps({"mutation_started": True}))\n'
+            b'sys.exit(3)\n'
+        )
+        self.assertEqual(exit_code, 1)
+        self.assertNotIn('mutation_started', evidence)
+
+    def test_mark_survives_a_deadline_kill(self):
+        exit_code, evidence = self.execute(
+            b'import estus_runtime, subprocess, sys, time\n'
+            b'estus_runtime.mutation_started()\n'
+            b'subprocess.Popen([sys.executable, "-c", "import os, time; time.sleep(30)"])\n'
+            b'time.sleep(30)\n',
+            timeout=0.5,
+        )
+        self.assertEqual(exit_code, 124)
+        self.assertEqual(evidence['phase'], 'timeout')
+        self.assertIs(evidence['mutation_started'], True)
+
+    def test_successful_unmarked_run_has_no_mark(self):
+        exit_code, evidence = self.execute(b'print(1)\n')
+        self.assertEqual(exit_code, 0)
+        self.assertNotIn('mutation_started', evidence)
+
+    def test_runtime_without_a_mark_channel_accepts_the_call(self):
+        # Collector unit tests build the runtime directly, with no bootstrap pipe.
+        import types
+        bootstrap = load_bootstrap()
+        namespace = {'types': types}
+        exec(compile(bootstrap.COLLECTOR_RUNTIME, 'r', 'exec'), namespace)
+        runtime = namespace['_make_runtime']([])
+        self.assertIsNone(runtime.mutation_started())
+
 class PackagePrestate(unittest.TestCase):
     def test_apk_database_changes_invalidate_prestate(self):
         import importlib.util

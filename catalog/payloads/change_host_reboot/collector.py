@@ -24,6 +24,7 @@ def main():
 
     result = {'boot_id':estus_runtime.boot_id(), 'source':'Linux procfs/sysfs; installed target utilities', 'unavailable':[]}
 
+    estus_runtime.mutation_started()
     mutation = run([os.environ['ESTUS_EXEC_SYSTEMD_RUN'],'--unit=estus-catalog-reboot','--on-active=5s','--timer-property=AccuracySec=1s',os.environ['ESTUS_EXEC_SYSTEMCTL'],'reboot'])
     result.update({'outcome':'uncertain' if mutation['timed_out'] else ('scheduled' if mutation['returncode'] == 0 else 'rejected'),
         'command_returncode':mutation['returncode'],'reboot_confirmed':False,

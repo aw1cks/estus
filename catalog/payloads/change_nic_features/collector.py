@@ -37,6 +37,7 @@ def main():
         if '[fixed]' in v: raise ValueError('GRO feature is fixed')
         return {'enabled':switch(v)}
     before=observe()
+    estus_runtime.mutation_started()
     run(['-K',dev,'gro','on' if p['enabled'] else 'off'])
     after=observe()
     expected={'enabled':p['enabled']}

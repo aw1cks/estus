@@ -37,6 +37,7 @@ def main():
         v=selected('-a',['Autonegotiate','RX','TX'])
         return {'autoneg':switch(v['Autonegotiate']),'rx':switch(v['RX']),'tx':switch(v['TX'])}
     before=observe()
+    estus_runtime.mutation_started()
     run(['-A',dev,'autoneg','off','rx','on' if p['rx'] else 'off','tx','on' if p['tx'] else 'off'])
     after=observe()
     expected={'autoneg':False,'rx':p['rx'],'tx':p['tx']}

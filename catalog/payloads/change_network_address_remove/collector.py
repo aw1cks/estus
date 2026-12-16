@@ -25,6 +25,7 @@ def main():
     dev=interface()
     address=str(ipaddress.ip_interface(p['address']))
     if (not estus_runtime.allowed(dev, policy['interfaces'])) or (not estus_runtime.allowed(address, policy['addresses'])): raise ValueError('address mutation outside policy')
+    estus_runtime.mutation_started()
     run([os.environ['ESTUS_EXEC_IP'],'address','del',address,'dev',dev])
     a=ipaddress.ip_interface(address)
     found=any(x.get('local')==str(a.ip) and x.get('prefixlen')==a.network.prefixlen for r in ip(['address','show','dev',dev]) for x in r.get('addr_info',[]))

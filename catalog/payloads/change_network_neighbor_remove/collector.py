@@ -28,6 +28,7 @@ def main():
 
     dev=interface(); dest=destination()
     if (not estus_runtime.allowed(dev, policy['interfaces'])) or (not estus_runtime.allowed(dest, policy['neighbors'])): raise ValueError('neighbor mutation outside policy')
+    estus_runtime.mutation_started()
     run([os.environ['ESTUS_EXEC_IP'],'neighbor','del',dest,'dev',dev])
     if any(r.get('dst')==dest for r in ip(['neighbor','show','dev',dev])): raise ValueError('neighbor readback mismatch')
     estus_runtime.receipt({'interface':dev,'operation':'network_neighbor_remove','verified':True,'persistence':'runtime_only'})

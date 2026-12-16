@@ -16,8 +16,12 @@ import time
 
 MAX_JSON = 262144
 MAX_SOURCE = 4194304
+# Hard bound on any deadline the target accepts. The controller enforces the
+# configured `[limits].max_timeout_secs` (itself capped at this value) and sends
+# the real remaining budget; the target only refuses implausible values.
+MAX_TIMEOUT = 86400
 
-COLLECTOR_RUNTIME = r"""
+COLLECTOR_RUNTIME = "MAX_TIMEOUT = " + str(MAX_TIMEOUT) + "\n" + r"""
 def _exact(stream, count):
     data = stream.read(count)
     if len(data) != count:
@@ -29,7 +33,7 @@ class BoundExceeded(ValueError):
     # the target's data, not the caller's input.
     pass
 
-def _make_runtime(request_values):
+def _make_runtime(request_values, mark_fd=None):
     mod = types.ModuleType('estus_runtime')
 
     def request():
@@ -86,6 +90,20 @@ def _make_runtime(request_values):
             raise BoundExceeded('projection bound exceeded')
         print(raw)
 
+    mutation = {'started': False}
+
+    def mutation_started():
+        # A change collector calls this immediately before its first command that
+        # can alter the host (checks and before-state reads come first). The mark
+        # travels over a dedicated pipe to the bootstrap, so it survives any
+        # later failure, kill or timeout; if it cannot be recorded the collector
+        # fails here, before anything changed. After the mark a failure is an
+        # uncertain outcome for the controller, not a known one.
+        if not mutation['started']:
+            if mark_fd is not None:
+                os.write(mark_fd, b'1')
+            mutation['started'] = True
+
     def receipt(value, maximum=4096):
         # A change collector's last step: the change already happened, so an
         # oversized receipt is shortened, never turned into a failure. The
@@ -140,7 +158,7 @@ def _make_runtime(request_values):
         # value (`bootctl set-oneshot ""` clears the override).
         if not argv[0] or any(not isinstance(value, str) or '\x00' in value for value in argv):
             raise ValueError('invalid argv entry')
-        if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or not 0 < timeout <= 600:
+        if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or not 0 < timeout <= MAX_TIMEOUT:
             raise ValueError('invalid timeout')
         if not isinstance(max_bytes, int) or isinstance(max_bytes, bool) or not 0 < max_bytes <= 16777216:
             raise ValueError('invalid output bound')
@@ -219,6 +237,7 @@ def _make_runtime(request_values):
     mod.boot_id = boot_id
     mod.emit = emit
     mod.receipt = receipt
+    mod.mutation_started = mutation_started
     mod.CommandFailed = CommandFailed
     mod.run_bounded = run_bounded
     mod.run_or_exit = run_or_exit
@@ -229,7 +248,8 @@ COLLECTOR_HARNESS = (
     "FRAME_MAGIC = b'ESTUSCL1'\n"
     "MAX_REQUEST = 65536\n"
     + COLLECTOR_RUNTIME
-    + r"""_header = _exact(sys.stdin.buffer, 16)
+    + r"""_mark_fd = int(sys.argv[1]) if len(sys.argv) > 1 else None
+_header = _exact(sys.stdin.buffer, 16)
 if _header[:8] != FRAME_MAGIC:
     raise ValueError('collector frame')
 _source_len, _request_len = struct.unpack('!II', _header[8:])
@@ -243,7 +263,7 @@ sys.stdin.close()
 _request = json.loads(_request_raw.decode('utf-8', 'strict')) if _request_raw else []
 if not isinstance(_request, list) or len(_request) > 64:
     raise ValueError('invalid collector request')
-sys.modules['estus_runtime'] = _make_runtime(_request)
+sys.modules['estus_runtime'] = _make_runtime(_request, _mark_fd)
 sys.argv = ['-']
 exec(compile(_source, '<estus_collector>', 'exec'), {'__name__': '__main__'})
 """
@@ -481,9 +501,10 @@ def run():
             return response, 70
         timeout = spec['timeout']
         limit = spec['output_limit']
-        if not 0 < timeout <= 600 or not 0 < limit <= 16777216:
+        if not 0 < timeout <= MAX_TIMEOUT or not 0 < limit <= 16777216:
             raise ValueError('bounds')
         deadline = time.monotonic() + timeout
+        mark_read = mark_write = None
         if spec['operation'] == 'execute':
             if hashlib.sha256(source).hexdigest() != spec['sha256']:
                 raise ValueError('source drift')
@@ -500,7 +521,10 @@ def run():
                 raise ValueError('request')
             child_env = build_child_env(selected_execs, utf8_locale=False, call_id=call_id)
             stdin_bytes = collector_frame(source, request)
-            cmd = [sys.executable, '-I', '-c', COLLECTOR_HARNESS]
+            # The collector reports "I am about to change the host" over this pipe;
+            # it is the only channel it can use that its own stdout cannot forge.
+            mark_read, mark_write = os.pipe()
+            cmd = [sys.executable, '-I', '-c', COLLECTOR_HARNESS, str(mark_write)]
         else:
             wlen = spec['wrapper_len']
             if not isinstance(wlen, int) or wlen <= 0 or wlen > len(source):
@@ -526,7 +550,11 @@ def run():
             journal_note(call_id, tool)
         child = subprocess.Popen(cmd, stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=child_env,
-                                 start_new_session=True)
+                                 start_new_session=True,
+                                 pass_fds=() if mark_write is None else (mark_write,))
+        if mark_write is not None:
+            os.close(mark_write)
+            os.set_blocking(mark_read, False)
         response['phase'] = 'started'
         sel = selectors.DefaultSelector()
         for pipe, name in [(child.stdin, 'stdin'), (child.stdout, 'stdout'), (child.stderr, 'stderr')]:
@@ -591,6 +619,14 @@ def run():
                 pass
             if child.poll() is None:
                 child.wait()
+            if mark_read is not None:
+                # The child is reaped, so a mark it wrote is already in the pipe.
+                try:
+                    if os.read(mark_read, 1):
+                        response['mutation_started'] = True
+                except OSError:
+                    pass
+                os.close(mark_read)
     except (TimeoutError, subprocess.TimeoutExpired):
         response['phase'] = 'timeout'
         return response, 124

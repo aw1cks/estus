@@ -47,6 +47,7 @@ def main():
         return keys[0]
     before=observe()
     expected=presets[p['preset']]
+    estus_runtime.mutation_started()
     run(['-X',dev,'hkey',':'.join(format(n,'02x') for n in expected)])
     after=observe()
     if after!=expected: raise ValueError('RSS key readback mismatch; partial effects possible, no automatic recovery')

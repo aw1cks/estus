@@ -326,7 +326,7 @@ impl Engine {
                     "call_id": call_id, "tool": tool,
                     "requirements": requirements,
                     "sha256": plan.manifest.source_sha256, "request": request,
-                    "timeout": remaining.min(600.0), "output_limit": output_limit,
+                    "timeout": remaining, "output_limit": output_limit,
                 });
                 let input = frame(&spec, &plan.source).map_err(Failure::into_tool)?;
                 let out = match channel(ChannelRequest {
@@ -518,7 +518,7 @@ impl Engine {
                     "module_fqn": bundled.module_fqn,
                     "serialization_profile": bundled.serialization_profile,
                     "params": { "ANSIBLE_MODULE_ARGS": module_args },
-                    "timeout": remaining.min(600.0),
+                    "timeout": remaining,
                     "output_limit": output_limit,
                 });
                 let input = frame_bounded(&spec, &combined, MAX_BUNDLE_FRAME)
@@ -826,6 +826,12 @@ fn complete_reply(
     } else {
         None
     };
+    // A change collector that failed after it began changing the host leaves an
+    // uncertain outcome, however it failed: the protocol's own mark, not the
+    // collector's stdout, says so. A failure before the mark stays a known one.
+    let mutation_uncertain = rc != 0
+        && !matches!(change_policy, crate::native_payload::ChangePolicy::ReadOnly)
+        && value.get("mutation_started").and_then(Value::as_bool) == Some(true);
     let mut error = (rc != 0).then(|| match failure_reason {
         Some(reason) => ToolError::payload_failed_with_reason(reason, false),
         None => ToolError::new(
@@ -834,7 +840,15 @@ fn complete_reply(
             false,
         ),
     });
-    let changed = if no_log {
+    if mutation_uncertain && let Some(error) = error.as_mut() {
+        error.remote_state_unknown = true;
+        error.message = format!(
+            "{}; the change had started, so remote state is unknown",
+            error.message
+        )
+        .into();
+    }
+    let changed = if no_log || mutation_uncertain {
         None
     } else {
         change_policy.evidence(rc, domain.as_ref())
@@ -1568,6 +1582,77 @@ mod tests {
             assert_eq!(error.code(), ErrorCode::InvalidResult);
         }
     }
+    #[test]
+    fn failure_after_the_mutation_mark_is_uncertain_and_before_it_is_known() {
+        use crate::native_payload::ChangePolicy;
+        let evidence = |mark: Option<bool>, rc: i32| {
+            let mut value = json!({
+                "schema": 1, "id": "owned", "phase": "complete", "rc": rc, "overflow": false,
+                "output_status": "complete",
+                "stdout": "{\"estus_error\":{\"code\":\"verification_failed\"}}",
+            });
+            if let Some(mark) = mark {
+                value["mutation_started"] = json!(mark);
+            }
+            value
+        };
+        let reply = |policy: &ChangePolicy, value: &Value, rc: i32, no_log: bool| {
+            complete_reply(
+                "host-a",
+                no_log,
+                policy,
+                None,
+                rc,
+                value,
+                OutputStatus::Complete,
+                std::time::Instant::now(),
+            )
+        };
+        for policy in [
+            ChangePolicy::MutationSuccess,
+            ChangePolicy::ReportedChanged,
+            ChangePolicy::MutationAttempted,
+            ChangePolicy::BootSelection,
+            ChangePolicy::RebootScheduled,
+            ChangePolicy::KernelModules,
+        ] {
+            for no_log in [false, true] {
+                let marked = reply(&policy, &evidence(Some(true), 3), 3, no_log);
+                let error = marked.error().unwrap();
+                assert!(error.remote_state_unknown, "{policy:?}");
+                assert_eq!(error.code(), ErrorCode::PayloadFailed);
+                assert!(error.message.contains("remote state is unknown"));
+                let data = marked.data().unwrap();
+                assert_eq!(data.changed, None);
+                assert_eq!(data.runner_rc, Some(3));
+
+                for unmarked in [evidence(None, 3), evidence(Some(false), 3)] {
+                    let known = reply(&policy, &unmarked, 3, no_log);
+                    let error = known.error().unwrap();
+                    assert!(!error.remote_state_unknown, "{policy:?}");
+                    assert!(!error.message.contains("remote state is unknown"));
+                }
+                // A mark on a run that succeeded changes nothing.
+                assert!(
+                    reply(&policy, &evidence(Some(true), 0), 0, no_log)
+                        .error()
+                        .is_none()
+                );
+            }
+        }
+        // Read-only collectors never mutate: their mark, if any, is ignored.
+        let read_only = reply(&ChangePolicy::ReadOnly, &evidence(Some(true), 3), 3, false);
+        assert!(!read_only.error().unwrap().remote_state_unknown);
+    }
+
+    #[test]
+    fn remote_deadline_ceiling_matches_the_configured_ceiling() {
+        assert!(BOOTSTRAP.contains(&format!(
+            "MAX_TIMEOUT = {}\n",
+            crate::config::MAX_TIMEOUT_SECS_CEILING
+        )));
+    }
+
     #[test]
     fn overflow_and_invalid_utf8_preserve_completion_without_remote_state_unknown() {
         let plan = crate::contracts::projection::compile(json!({

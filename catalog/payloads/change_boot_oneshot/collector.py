@@ -85,6 +85,7 @@ def main():
     v,e = selected_entry()
     ident = v['entry_id']
     before = efi('LoaderEntryOneShot')
+    estus_runtime.mutation_started()
     mutation = run([os.environ['ESTUS_EXEC_BOOTCTL'],'set-oneshot','--',ident])
     after = efi('LoaderEntryOneShot')
     verified = after == ident

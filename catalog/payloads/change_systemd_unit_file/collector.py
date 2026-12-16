@@ -57,6 +57,7 @@ def main():
     if operation not in OPERATIONS or not estus_runtime.allowed(operation, request.get('allowed_operations')):
         raise ValueError('operation is outside operator policy')
 
+    estus_runtime.mutation_started()
     systemctl(scope, [operation, '--no-reload', '--', unit])
     file_state = systemctl(scope, ['is-enabled', '--', unit], (0, 1)).strip()
     if file_state not in UNIT_FILE_STATES:
