@@ -257,7 +257,7 @@ pub(crate) async fn run(
             Termination::Timeout,
             Some(ToolError::new(
                 ErrorCode::Timeout,
-                "Command deadline exceeded; remote execution may continue",
+                "Command deadline exceeded; it may still be running, so the target is quarantined for writes and further commands. Read-only tools still work: check it with inspect_processes, then clear the quarantine",
                 true,
             )),
             true,
@@ -267,7 +267,7 @@ pub(crate) async fn run(
             Termination::Cancelled,
             Some(ToolError::new(
                 ErrorCode::Cancelled,
-                "Command cancelled; remote execution may continue",
+                "Command cancelled; it may still be running, so the target is quarantined for writes and further commands. Read-only tools still work: check it with inspect_processes, then clear the quarantine",
                 true,
             )),
             true,
