@@ -48,6 +48,7 @@ struct ExplainReport {
     mode: &'static str,
     yolo: bool,
     configured: bool,
+    open_destinations: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     target_source_file: Option<String>,
     ssh_host: Option<String>,
@@ -273,6 +274,7 @@ fn build_explain(config: &Config, host: &str) -> ExplainReport {
         },
         yolo: config.is_yolo(),
         configured,
+        open_destinations: config.open_destinations(),
         target_source_file,
         ssh_host,
         resolved_ssh_hostname: effective.resolved_ssh_hostname.clone(),
@@ -317,15 +319,15 @@ pub(crate) fn static_policy_denial(
     use crate::reply::{ErrorCode, ToolError};
     let (host_ok, _) = check_host_reachable(config, host, effective);
     if !host_ok {
-        let (code, message) =
-            if !config.has_configured_targets() && destination(host, "host").is_err() {
-                (
-                    ErrorCode::InvalidArgument,
-                    "Host must be a safe nonempty SSH destination",
-                )
-            } else {
-                (ErrorCode::PolicyDenied, "Operation is not authorized")
-            };
+        let (code, message) = if config.allows_dynamic_hosts() && destination(host, "host").is_err()
+        {
+            (
+                ErrorCode::InvalidArgument,
+                "Host must be a safe nonempty SSH destination",
+            )
+        } else {
+            (ErrorCode::PolicyDenied, "Operation is not authorized")
+        };
         return Some(ToolError::new(code, message, false));
     }
     let decision =
@@ -454,8 +456,8 @@ fn check_host_reachable(
     host: &str,
     effective: &EffectivePolicy,
 ) -> (bool, Option<String>) {
-    if config.has_configured_targets() {
-        if config.target_ssh_host(host).is_none() {
+    if config.target_ssh_host(host).is_none() {
+        if !config.allows_dynamic_hosts() {
             return (
                 false,
                 Some(format!(
@@ -463,11 +465,12 @@ fn check_host_reachable(
                 )),
             );
         }
-    } else if destination(host, "host").is_err() {
-        return (
-            false,
-            Some("host must be a safe non-empty SSH destination".to_owned()),
-        );
+        if destination(host, "host").is_err() {
+            return (
+                false,
+                Some("host must be a safe non-empty SSH destination".to_owned()),
+            );
+        }
     }
     if effective.active && !effective.allowed {
         let detail = effective
@@ -737,6 +740,25 @@ fn decide_binding(
             ),
         };
     }
+    if binding.has_dynamic_targets()
+        && binding.automation_authority().is_none()
+        && let Some((id, _)) = config
+            .bindings()
+            .entries()
+            .find(|(_, candidate)| candidate.name == binding.name)
+        && let Err(error) = config.resolve_binding(host, id)
+        && error.code() != crate::reply::ErrorCode::PreviewRequired
+    {
+        return ToolDecision {
+            allowed: false,
+            tier: Some(tier),
+            requires_preview: false,
+            reason: format!(
+                "no host, sudo route or profile authorizes this tool on \"{host}\"{}",
+                format_match_hint(effective)
+            ),
+        };
+    }
 
     if let Some(AutomationAuthority::Named(auth_name)) = binding.automation_authority() {
         let has_named = config.has_named_automation_authority(auth_name, host);
@@ -911,6 +933,12 @@ fn print_explain_text(report: &ExplainReport) {
     let mut target_meta = vec![format!("{} mode", report.mode)];
     if report.yolo {
         target_meta.push("--yolo".to_owned());
+    }
+    if report.open_destinations {
+        target_meta.push(format!(
+            "open_destinations: true, configured target: {}",
+            report.configured
+        ));
     }
     if let Some(source) = &report.target_source_file {
         target_meta.push(format!("from {source}"));

@@ -423,8 +423,18 @@ impl Config {
         self.mode
     }
 
+    /// Whether a host outside `[targets]` may be named as a raw SSH destination:
+    /// no `[targets]` at all, or `open_destinations = true` (workstation only).
     pub(crate) fn allows_dynamic_hosts(&self) -> bool {
-        self.targets.is_none()
+        self.targets.is_none() || self.open_destinations
+    }
+
+    pub(crate) fn open_destinations(&self) -> bool {
+        self.open_destinations
+    }
+
+    pub(super) fn configured_target(&self, host: &str) -> Option<&Target> {
+        self.targets.as_ref().and_then(|targets| targets.get(host))
     }
 
     pub(crate) fn is_yolo(&self) -> bool {
@@ -500,7 +510,11 @@ impl Config {
             .targets
             .as_ref()
             .is_some_and(|targets| targets.contains_key(host));
-        !configured && self.policy.needs_ssh_hostname_resolution(host)
+        !configured
+            && (self.policy.needs_ssh_hostname_resolution(host)
+                || (self.open_destinations
+                    && self.targets.is_some()
+                    && profiles::is_valid_ssh_destination(host)))
     }
 
     pub(crate) async fn warm_host_policy_cache(&self, host: &str) {
@@ -525,7 +539,52 @@ impl Config {
 
     pub(crate) fn evaluate_host_policy(&self, host: &str) -> profiles::EffectivePolicy {
         let target = self.targets.as_ref().and_then(|targets| targets.get(host));
+        if target.is_none()
+            && let Some(denied) = self.unnamed_destination_denial(host)
+        {
+            return denied;
+        }
         self.policy.evaluate(host, target)
+    }
+
+    /// Under `open_destinations`, an unnamed destination must not reach a
+    /// configured target's host by its raw `ssh_host`, or by an alias that
+    /// `ssh -G` resolves to it: that would bypass the target's own rules. The
+    /// check needs the canonical hostname, so an unresolved one fails closed.
+    fn unnamed_destination_denial(&self, host: &str) -> Option<profiles::EffectivePolicy> {
+        let targets = self.targets.as_ref().filter(|_| self.open_destinations)?;
+        if !profiles::is_valid_ssh_destination(host) {
+            return None;
+        }
+        let resolved = match self.policy.cached_ssh_hostname(host) {
+            Some(profiles::HostnameResolution::Resolved(resolved)) => resolved,
+            Some(profiles::HostnameResolution::Unresolved) | None => {
+                return Some(profiles::denied_policy(
+                    host,
+                    "ssh -G canonical hostname not resolved for this call (fail-closed)",
+                ));
+            }
+        };
+        let names = [Some(host), resolved.as_deref()];
+        let collides = targets.values().any(|target| {
+            let elevated = target.sudo.workstation_route().elevated_destination();
+            [Some(target.ssh_host.as_str()), elevated]
+                .into_iter()
+                .flatten()
+                .map(profiles::strip_ssh_user)
+                .any(|reserved| {
+                    names
+                        .iter()
+                        .flatten()
+                        .any(|name| profiles::strip_ssh_user(name).eq_ignore_ascii_case(reserved))
+                })
+        });
+        collides.then(|| {
+            profiles::denied_policy(
+                host,
+                "destination is a configured target's ssh_host; use the target name",
+            )
+        })
     }
 
     #[cfg(test)]
@@ -575,9 +634,10 @@ impl Config {
             })?;
             // A configured destination policy is an allowlist, not a default:
             // an unlisted host is denied rather than used as a raw destination.
-            let target = match &self.targets {
-                Some(targets) => Some(targets.get(host).ok_or_else(denied)?),
-                None => None,
+            let target = match self.configured_target(host) {
+                Some(target) => Some(target),
+                None if self.allows_dynamic_hosts() => None,
+                None => return Err(denied()),
             };
             if let Some(target) = target
                 && !target.permits_binding(binding)
@@ -765,7 +825,9 @@ impl Config {
                             binding.automation_authority(),
                             Some(AutomationAuthority::Named(_))
                         ))
-                    && (binding.automation_authority().is_none()
+                    && ((binding.automation_authority().is_none()
+                        && (!binding.has_dynamic_targets()
+                            || self.dynamic_native_enabled(binding)))
                         || (binding.has_dynamic_targets()
                             && self.mode == Mode::Workstation
                             && self.dynamic_workstation_enabled(binding))
@@ -783,13 +845,17 @@ impl Config {
     /// exposes none, and an open destination policy without a sudo-granting
     /// profile (e.g. `lab` or `--yolo`) never exposes privileged bindings.
     fn dynamic_workstation_enabled(&self, binding: &crate::bindings::CompiledBinding) -> bool {
-        let Some(targets) = &self.targets else {
-            return match binding.automation_authority() {
-                Some(AutomationAuthority::Ordinary) => true,
-                Some(AutomationAuthority::Named(_)) => self.policy.has_open_sudo_route(),
-                None => false,
-            };
+        let open = match binding.automation_authority() {
+            Some(AutomationAuthority::Ordinary) => true,
+            Some(AutomationAuthority::Named(_)) => self.policy.has_open_sudo_route(),
+            None => false,
         };
+        let Some(targets) = &self.targets else {
+            return open;
+        };
+        if self.open_destinations && open {
+            return true;
+        }
         let authority = binding.automation_authority();
         targets.iter().any(|(host_name, target)| {
             let effective = self.evaluate_host_policy(host_name);
@@ -837,36 +903,33 @@ impl Config {
             )
         };
         let binding = self.bindings.get(id).ok_or_else(denied)?;
-        if binding.is_controller()
-            || !self.binding_enabled(id)
-            || !binding.targets.iter().any(|name| name == host)
-        {
+        if binding.is_controller() || !self.binding_enabled(id) {
             return Err(denied());
         }
-        let target = self
-            .targets
-            .as_ref()
-            .and_then(|targets| targets.get(host))
-            .ok_or_else(denied)?;
-        let effective = self.evaluate_host_policy(host);
-        if !target.permits_binding(binding)
-            || !effective.permits_binding_name(
-                &binding.name,
-                risk_tier_for_binding(binding),
-                binding.sudo().is_some(),
-            )
-        {
-            return Err(denied());
-        }
-        let resolved = match binding.sudo() {
-            Some((user, program)) => target.sudo.resolve(host, &target.ssh_host, user, program),
-            None => self.resolve_ordinary(host),
-        }?;
-        if matches!(
-            risk_tier_for_binding(binding),
-            RiskTier::Change | RiskTier::Exec
-        ) && self.requires_preview(host)
-        {
+        let tier = risk_tier_for_binding(binding);
+        let resolved = if binding.has_dynamic_targets() {
+            self.resolve_dynamic_native(host, binding, tier)?
+        } else {
+            if !binding.targets.iter().any(|name| name == host) {
+                return Err(denied());
+            }
+            let target = self
+                .targets
+                .as_ref()
+                .and_then(|targets| targets.get(host))
+                .ok_or_else(denied)?;
+            let effective = self.evaluate_host_policy(host);
+            if !target.permits_binding(binding)
+                || !effective.permits_binding_name(&binding.name, tier, binding.sudo().is_some())
+            {
+                return Err(denied());
+            }
+            match binding.sudo() {
+                Some((user, program)) => target.sudo.resolve(host, &target.ssh_host, user, program),
+                None => self.resolve_ordinary(host),
+            }?
+        };
+        if matches!(tier, RiskTier::Change | RiskTier::Exec) && self.requires_preview(host) {
             return Err(ToolError::new(
                 ErrorCode::PreviewRequired,
                 "Operation has no qualified preview path under require_preview policy",
@@ -874,6 +937,90 @@ impl Config {
             ));
         }
         Ok(resolved)
+    }
+
+    /// A native binding without `targets` (workstation only). A configured
+    /// target keeps its own rules and sudo route; any other host needs an open
+    /// destination policy and is then governed by profiles and groups alone,
+    /// with sudo only through a same-account profile grant.
+    fn resolve_dynamic_native<'a>(
+        &'a self,
+        host: &'a str,
+        binding: &'a crate::bindings::CompiledBinding,
+        tier: RiskTier,
+    ) -> Result<ResolvedTarget<'a>, ToolError> {
+        let denied = || {
+            ToolError::new(
+                ErrorCode::PolicyDenied,
+                "Operation is not authorized",
+                false,
+            )
+        };
+        if self.mode != Mode::Workstation {
+            return Err(denied());
+        }
+        let target = self.configured_target(host);
+        if target.is_none() {
+            if !self.allows_dynamic_hosts() {
+                return Err(denied());
+            }
+            destination(host, "host").map_err(|_| {
+                ToolError::new(
+                    ErrorCode::InvalidArgument,
+                    "Host must be a safe nonempty SSH destination",
+                    false,
+                )
+            })?;
+        }
+        let effective = self.evaluate_host_policy(host);
+        if !effective.permits_binding_name(&binding.name, tier, binding.sudo().is_some())
+            || target.is_some_and(|target| !target.permits_binding(binding))
+        {
+            return Err(denied());
+        }
+        match (binding.sudo(), target) {
+            (None, _) => self.resolve_ordinary(host),
+            (Some((user, program)), Some(target)) => {
+                target.sudo.resolve(host, &target.ssh_host, user, program)
+            }
+            (Some((user, program)), None) => {
+                if !self.capabilities.sudo || !effective.permits_open_sudo() {
+                    return Err(denied());
+                }
+                effective
+                    .sudo
+                    .resolve_same_account(host, host, user, program)
+            }
+        }
+    }
+
+    /// Exposure rule for a native binding without `targets`: workstation only;
+    /// an ordinary one needs some reachable host; a sudo one also needs the
+    /// global `sudo` capability and a grant its fixed user and program could
+    /// ride on, from a profile (unlisted hosts) or a configured target's route.
+    fn dynamic_native_enabled(&self, binding: &crate::bindings::CompiledBinding) -> bool {
+        if self.mode != Mode::Workstation {
+            return false;
+        }
+        match binding.sudo() {
+            None => {
+                self.allows_dynamic_hosts()
+                    || self
+                        .targets
+                        .as_ref()
+                        .is_some_and(|targets| !targets.is_empty())
+            }
+            Some((user, program)) => {
+                self.capabilities.sudo
+                    && ((self.allows_dynamic_hosts()
+                        && self.policy.could_grant_same_account_sudo(user, program))
+                        || self
+                            .targets
+                            .iter()
+                            .flat_map(|targets| targets.values())
+                            .any(|target| target.sudo.permits(user, program)))
+            }
+        }
     }
 
     pub(crate) fn tool_enabled(&self, tool: ToolId) -> bool {
@@ -972,9 +1119,12 @@ impl Config {
         &'a self,
         host: &'a str,
     ) -> Result<ResolvedTarget<'a>, ToolError> {
-        let destination = match &self.targets {
-            Some(targets) => targets.get(host).map(|target| target.ssh_host.as_str()),
-            None if self.mode == Mode::Workstation && destination(host, "host").is_ok() => {
+        let destination = match self.configured_target(host) {
+            Some(target) => Some(target.ssh_host.as_str()),
+            None if self.mode == Mode::Workstation
+                && self.allows_dynamic_hosts()
+                && destination(host, "host").is_ok() =>
+            {
                 Some(host)
             }
             None => None,
@@ -994,18 +1144,9 @@ impl Config {
     }
 
     fn resolve_ordinary<'a>(&'a self, host: &'a str) -> Result<ResolvedTarget<'a>, ToolError> {
-        let destination = match &self.targets {
-            Some(targets) => targets
-                .get(host)
-                .map(|target| target.ssh_host.as_str())
-                .ok_or_else(|| {
-                    ToolError::new(
-                        ErrorCode::PolicyDenied,
-                        "Host is not a configured logical target",
-                        false,
-                    )
-                })?,
-            None => {
+        let destination = match self.configured_target(host) {
+            Some(target) => target.ssh_host.as_str(),
+            None if self.allows_dynamic_hosts() => {
                 destination(host, "host").map_err(|_| {
                     ToolError::new(
                         ErrorCode::InvalidArgument,
@@ -1014,6 +1155,13 @@ impl Config {
                     )
                 })?;
                 host
+            }
+            None => {
+                return Err(ToolError::new(
+                    ErrorCode::PolicyDenied,
+                    "Host is not a configured logical target",
+                    false,
+                ));
             }
         };
         Ok(ResolvedTarget {
@@ -1043,9 +1191,8 @@ impl Config {
         if !effective.permits_builtin(ToolId::Sudo) {
             return Err(denied());
         }
-        let resolved = match &self.targets {
-            Some(targets) => {
-                let target = targets.get(host).ok_or_else(denied)?;
+        let resolved = match self.configured_target(host) {
+            Some(target) => {
                 if !target.permits(ToolId::Sudo.wire_name())
                     || !target.permits_tier(risk_tier_for_builtin(ToolId::Sudo))
                 {
@@ -1059,7 +1206,7 @@ impl Config {
                     target.sudo.resolve(host, &target.ssh_host, user, program)?
                 }
             }
-            None => {
+            None if self.allows_dynamic_hosts() => {
                 destination(host, "host").map_err(|_| {
                     ToolError::new(
                         ErrorCode::InvalidArgument,
@@ -1074,6 +1221,7 @@ impl Config {
                     .sudo
                     .resolve_same_account(host, host, user, program)?
             }
+            None => return Err(denied()),
         };
         if self.requires_preview(host) {
             return Err(ToolError::new(
@@ -1102,6 +1250,9 @@ impl Config {
         if self.yolo {
             warnings.push("yolo_mode_active");
         }
+        if self.open_destinations {
+            warnings.push("open_destinations_enabled");
+        }
         let has_mutating_binding = self.bindings.entries().any(|(id, binding)| {
             self.binding_enabled(id)
                 && matches!(
@@ -1119,9 +1270,12 @@ impl Config {
         let preview_blocks_exec = self.capabilities.exec
             && match &self.targets {
                 None => self.require_preview,
-                Some(targets) => targets.iter().any(|(name, target)| {
-                    self.requires_preview(name) && target.permits_tier(RiskTier::Exec)
-                }),
+                Some(targets) => {
+                    (self.open_destinations && self.require_preview)
+                        || targets.iter().any(|(name, target)| {
+                            self.requires_preview(name) && target.permits_tier(RiskTier::Exec)
+                        })
+                }
             };
         if preview_blocks_exec {
             warnings.push("require_preview_blocks_exec");
@@ -2706,5 +2860,258 @@ input_schema = {{ type = "object", additionalProperties = false, required = [], 
         let plain = config.automation_target(ordinary, "db").unwrap();
         assert_eq!(plain.target.destination, "db-ordinary");
         assert!(plain.r#become.is_none());
+    }
+
+    /// Native `observe_id` (ordinary, observe), `change_poke` (ordinary,
+    /// change) and `root_touch` (sudo root, exec), none with `targets`.
+    fn native_text(head: &str, tables: &str) -> String {
+        let tool = |name: &str, authority: &str, effect: &str, program: &str| {
+            format!(
+                r#"
+[tools.{name}]
+description = "Fixed native tool"
+revision = "1"
+authority = {authority}
+effects = ["{effect}"]
+execution = {{ kind = "native_argv", program = "{program}", argv = ["/tmp/x"] }}
+input_schema = {{ type = "object", additionalProperties = false, required = [], properties = {{}} }}
+result = {{ kind = "command" }}
+"#
+            )
+        };
+        format!(
+            r#"
+mode = "workstation"
+capabilities = {{ named = true, file_read = true, file_write = true, exec = true, sudo = true }}
+{head}
+[selection]
+allow = ["observe_id", "change_poke", "root_touch"]
+{tables}
+{}{}{}"#,
+            tool("observe_id", "\"ordinary\"", "read", "/usr/bin/id"),
+            tool(
+                "change_poke",
+                "\"ordinary\"",
+                "runtime_write",
+                "/usr/bin/touch"
+            ),
+            tool(
+                "root_touch",
+                "{ sudo = \"root\" }",
+                "runtime_write",
+                "/usr/bin/touch"
+            ),
+        )
+    }
+
+    fn native_ids(config: &Config) -> (BindingId, BindingId, BindingId) {
+        let find = |name: &str| {
+            config
+                .bindings
+                .entries()
+                .find(|(_, binding)| binding.name == name)
+                .map(|(id, _)| id)
+                .unwrap_or_else(|| panic!("{name} missing"))
+        };
+        (find("observe_id"), find("change_poke"), find("root_touch"))
+    }
+
+    const SUDOER: &str = "[profiles.sudoer]\nmax_tier = \"exec\"\nrequire_preview = false\ncapabilities = \"all\"\nsudo = { mode = \"same-account\", users = [\"root\"] }\n";
+
+    #[test]
+    fn native_argv_without_targets_is_open_in_workstation_mode() {
+        let config = load_text(&native_text("", ""), &[]).unwrap();
+        let (observe, change, root) = native_ids(&config);
+        let binding = config.bindings.get(observe).unwrap();
+        assert!(binding.has_dynamic_targets());
+        assert_eq!(
+            binding.input_schema["properties"]["host"],
+            serde_json::json!({"type":"string","minLength":1,"maxLength":256})
+        );
+        assert!(config.binding_enabled(observe) && config.binding_enabled(change));
+        // No profile can grant sudo, so the elevated tool is not published.
+        assert!(!config.binding_enabled(root));
+        let resolved = config.resolve_binding("anyhost", observe).unwrap();
+        assert_eq!(resolved.destination, "anyhost");
+        assert_eq!(
+            config
+                .resolve_binding("-oProxyCommand=x", observe)
+                .err()
+                .unwrap()
+                .code(),
+            ErrorCode::InvalidArgument
+        );
+        assert_eq!(
+            config
+                .resolve_binding("anyhost", root)
+                .err()
+                .unwrap()
+                .code(),
+            ErrorCode::PolicyDenied
+        );
+    }
+
+    #[test]
+    fn native_argv_without_targets_is_rejected_in_headless_mode() {
+        let text = native_text("", "[targets.one]\nssh_host = \"one\"\n")
+            .replace("mode = \"workstation\"\n", "")
+            .replace(
+                "capabilities = { named = true, file_read = true, file_write = true, exec = true, sudo = true }",
+                "capabilities = { named = true }",
+            );
+        assert!(load_text(&text, &[]).is_err());
+    }
+
+    #[test]
+    fn open_destinations_is_workstation_only() {
+        let error = load_text(
+            "open_destinations = true\n[targets.one]\nssh_host = \"one\"\n",
+            &[],
+        )
+        .err()
+        .unwrap();
+        assert_eq!(error.field, "open_destinations");
+    }
+
+    #[test]
+    fn native_argv_open_hosts_obey_profile_tier_and_preview() {
+        let tables = "[profiles.ro]\nmax_tier = \"inspect\"\ncapabilities = \"all\"\n";
+        let config = load_text(&native_text("default_profile = \"ro\"", tables), &[]).unwrap();
+        let (observe, change, _) = native_ids(&config);
+        assert!(config.resolve_binding("h", observe).is_ok());
+        assert_eq!(
+            config.resolve_binding("h", change).err().unwrap().code(),
+            ErrorCode::PolicyDenied
+        );
+        let config = load_text(&native_text("require_preview = true", ""), &[]).unwrap();
+        let (observe, change, _) = native_ids(&config);
+        assert!(config.resolve_binding("h", observe).is_ok());
+        assert_eq!(
+            config.resolve_binding("h", change).err().unwrap().code(),
+            ErrorCode::PreviewRequired
+        );
+    }
+
+    #[test]
+    fn native_argv_sudo_needs_capability_and_same_account_profile_grant() {
+        let granted = load_text(&native_text("default_profile = \"sudoer\"", SUDOER), &[]).unwrap();
+        let (_, _, root) = native_ids(&granted);
+        assert!(granted.binding_enabled(root));
+        let resolved = granted.resolve_binding("anyhost", root).unwrap();
+        assert_eq!(resolved.destination, "anyhost");
+        assert_eq!(resolved.role, IdentityRole::Ordinary);
+
+        let no_cap = native_text("default_profile = \"sudoer\"", SUDOER)
+            .replace("exec = true, sudo = true", "exec = true, sudo = false");
+        let no_cap = load_text(&no_cap, &[]).unwrap();
+        let (_, _, root) = native_ids(&no_cap);
+        assert!(!no_cap.binding_enabled(root));
+        assert!(no_cap.resolve_binding("anyhost", root).is_err());
+
+        let other_user = SUDOER.replace("[\"root\"]", "[\"app\"]");
+        let other = load_text(
+            &native_text("default_profile = \"sudoer\"", &other_user),
+            &[],
+        )
+        .unwrap();
+        let (_, _, root) = native_ids(&other);
+        assert!(!other.binding_enabled(root));
+        assert!(other.resolve_binding("anyhost", root).is_err());
+    }
+
+    #[test]
+    fn open_destinations_keeps_target_rules_and_gives_unlisted_hosts_profile_policy_only() {
+        let tables = format!(
+            "{SUDOER}[targets.db]\nssh_host = \"db-ordinary\"\n[targets.db.sudo]\nmode = \"separate-identity\"\nssh_host = \"db-admin\"\n"
+        );
+        let text = native_text("default_profile = \"sudoer\"", &tables);
+        let open = load_text(
+            &text.replace(
+                "default_profile",
+                "open_destinations = true\ndefault_profile",
+            ),
+            &[],
+        )
+        .unwrap();
+        assert!(
+            open.startup_warnings()
+                .contains(&"open_destinations_enabled")
+        );
+        assert!(open.allows_dynamic_hosts());
+        let (observe, _, root) = native_ids(&open);
+        // A configured target keeps its own ssh_host and sudo route.
+        assert_eq!(
+            open.resolve_binding("db", observe).unwrap().destination,
+            "db-ordinary"
+        );
+        let elevated = open.resolve_binding("db", root).unwrap();
+        assert_eq!(elevated.destination, "db-admin");
+        assert_eq!(elevated.role, IdentityRole::Elevated);
+        assert_eq!(
+            open.resolve("db", ToolId::Exec).unwrap().destination,
+            "db-ordinary"
+        );
+        assert_eq!(
+            open.resolve_sudo("db", "root", "/usr/bin/id")
+                .unwrap()
+                .destination,
+            "db-admin"
+        );
+        // An unnamed destination needs its ssh -G result first (fail closed).
+        assert_eq!(
+            open.resolve("other", ToolId::Exec).err().unwrap().code(),
+            ErrorCode::PolicyDenied
+        );
+        open.assume_unaliased(&["other", "db-ordinary", "DB-ADMIN"]);
+        // A configured target's own ssh_host can't be reached around its rules.
+        for bypass in ["db-ordinary", "DB-ADMIN"] {
+            assert_eq!(
+                open.resolve(bypass, ToolId::Exec).err().unwrap().code(),
+                ErrorCode::PolicyDenied,
+                "{bypass}"
+            );
+        }
+        // Any other safe destination takes the profile's same-account grant.
+        assert_eq!(
+            open.resolve("other", ToolId::Exec).unwrap().destination,
+            "other"
+        );
+        assert_eq!(
+            open.resolve_binding("other", observe).unwrap().destination,
+            "other"
+        );
+        let unlisted = open.resolve_sudo("other", "root", "/usr/bin/id").unwrap();
+        assert_eq!(
+            (unlisted.destination, unlisted.role),
+            ("other", IdentityRole::Ordinary)
+        );
+        assert_eq!(
+            open.resolve_binding("other", root).unwrap().role,
+            IdentityRole::Ordinary
+        );
+        assert_eq!(
+            open.resolve("-oProxyCommand=x", ToolId::Exec)
+                .err()
+                .unwrap()
+                .code(),
+            ErrorCode::InvalidArgument
+        );
+
+        // Without the key the `[targets]` table stays an allowlist.
+        let closed = load_text(&text, &[]).unwrap();
+        assert!(!closed.allows_dynamic_hosts());
+        let (observe, _, root) = native_ids(&closed);
+        for error in [
+            closed.resolve("other", ToolId::Exec).err().unwrap(),
+            closed
+                .resolve_sudo("other", "root", "/usr/bin/id")
+                .err()
+                .unwrap(),
+            closed.resolve_binding("other", observe).err().unwrap(),
+            closed.resolve_binding("other", root).err().unwrap(),
+        ] {
+            assert_eq!(error.code(), ErrorCode::PolicyDenied);
+        }
+        assert!(closed.resolve_binding("db", root).is_ok());
     }
 }

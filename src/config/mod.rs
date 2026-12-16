@@ -411,6 +411,9 @@ pub(crate) struct Config {
     /// Builtin wire names the global selection published.
     builtins: BTreeSet<String>,
     require_preview: bool,
+    /// Workstation only: hosts outside `[targets]` are accepted as raw SSH
+    /// destinations and governed by profiles and groups alone.
+    open_destinations: bool,
     bindings: Bindings,
     automation: Automation,
     policy: profiles::PolicyEngine,

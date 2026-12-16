@@ -195,7 +195,7 @@ have their own [environment precedence](#environment-variables).
 | Mode | How to select it | Destination and capability defaults |
 | --- | --- | --- |
 | Headless | Default, with or without a file; `mode = "headless"` states it explicitly | Closed target list, empty if you declare none. See the [capability defaults](policy.md#capabilities). |
-| Workstation | `mode = "workstation"` in a file, or `--workstation` without a file | Open destinations unless you declare `[targets]` or `targets_dir`. Unspecified capabilities default to on; elevated calls still need a sudo route. |
+| Workstation | `mode = "workstation"` in a file, or `--workstation` without a file | Open destinations unless you declare `[targets]` or `targets_dir`; `open_destinations = true` (file only) keeps them open alongside `[targets]`. Unspecified capabilities default to on; elevated calls still need a sudo route. |
 | `--yolo` | Flag only; rejects a file selected by `--config` or `ESTUS_CONFIG` | Open destinations, all capabilities, same-account root sudo and the non-lab catalog. For throwaway hosts only. |
 
 `--workstation` may restate `mode = "workstation"` in a file but cannot upgrade

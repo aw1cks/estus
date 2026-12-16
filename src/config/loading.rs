@@ -320,6 +320,7 @@ struct Document {
     capabilities: Option<RawCapabilities>,
     disclose_sudo_policy: bool,
     require_preview: bool,
+    open_destinations: bool,
     default_profile: Option<String>,
     ip_literal_profile: Option<String>,
     profiles_dir: Option<PathBuf>,
@@ -347,6 +348,7 @@ impl Default for Document {
             capabilities: None,
             disclose_sudo_policy: false,
             require_preview: false,
+            open_destinations: false,
             default_profile: None,
             ip_literal_profile: None,
             profiles_dir: None,
@@ -837,6 +839,12 @@ impl Config {
         if document.targets.is_none() && document.mode != Mode::Workstation {
             document.targets = Some(BTreeMap::new());
         }
+        if document.open_destinations && document.mode != Mode::Workstation {
+            return Err(invalid(
+                "open_destinations",
+                "is valid only in workstation mode",
+            ));
+        }
         let selection =
             resolve_selection(&mut document, capabilities, yolo, include_lab, &base, &env)?;
         let policy = selection.policy;
@@ -1033,6 +1041,7 @@ impl Config {
             targets: document.targets,
             builtins: document.selection.builtins,
             require_preview: document.require_preview,
+            open_destinations: document.open_destinations,
             bindings,
             automation: document.automation,
             policy,

@@ -139,7 +139,7 @@ impl Estus {
         let mode = arguments
             .get("host")
             .and_then(serde_json::Value::as_str)
-            .filter(|host| binding.targets.iter().any(|allowed| allowed == host))
+            .filter(|host| binding.permits_host(host))
             .map(|host| self.state.config.sudo_mode(host));
         match binding.parse_activated_call(&activated, &arguments) {
             Ok(ActivatedCall::Remote(request)) => {
