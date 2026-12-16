@@ -3,7 +3,7 @@
   "protocol": 1,
   "adapter_version": 1,
   "change_policy": "reported_changed",
-  "source_sha256": "0aea9e5706df666a3fc037c3452a8c1e5b99014ea3cb13d63897865e2651fd83",
+  "source_sha256": "206f9a946281b327f3ff6ebf3e6c88ef11bd620d701581c1e4d36d33eeb1b045",
   "max_source_bytes": 1048576,
   "libraries": [
     "estus_ethtool"

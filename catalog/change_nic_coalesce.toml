@@ -1,6 +1,6 @@
 [tools.change_nic_coalesce]
-description = "Set one interface's TX coalesced frames at runtime through ethtool netlink and read it back. Disruptive to latency and throughput, not persistent."
-revision = "2_native1"
+description = "Set one interface's TX coalesced frames at runtime through ethtool netlink and read it back. Refuses unchanged (policy_violation) while adaptive TX coalescing (use-adaptive-tx) is on, because the driver then keeps its own value (mlx5_core accepts the set and silently ignores it); it never turns adaptive mode off implicitly. Refuses unchanged (unsupported_platform) when the driver reports no tx-frames. Disruptive to latency and throughput, not persistent."
+revision = "3_native1"
 authority = "automation:catalog"
 effects = ["read","runtime_write","availability"]
 execution = { kind = "native_payload", source = "/etc/estus/payloads/change_nic_coalesce/collector.py", no_log = false }

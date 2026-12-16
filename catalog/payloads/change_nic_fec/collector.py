@@ -61,9 +61,21 @@ def fec_state(reply):
 
 
 def fec_request(eth, mode):
-    # Select exactly `mode`: clear the other encodings and automatic selection.
+    # `auto` hands selection back to the driver: every encoding bit off, auto on (the
+    # inverse of any explicit mode). Otherwise select exactly `mode`: clear the other
+    # encodings and automatic selection.
+    if mode == 'auto':
+        return {'modes': eth.bitset(off=sorted(FEC_BITS.values())), 'auto': 1}
     others = [bit for token, bit in sorted(FEC_BITS.items(), key=lambda item: item[1]) if token != mode]
     return {'modes': eth.bitset(on=[FEC_BITS[mode]], off=others), 'auto': 0}
+
+
+def fec_matches(state, mode):
+    # `auto` is verified by the automatic-selection flag alone (a driver may still
+    # list the encodings it chooses among); an explicit mode must be the only one.
+    if mode == 'auto':
+        return 'auto' in state['configured']
+    return state['configured'] == [mode]
 
 
 def failure_code(error):
@@ -85,15 +97,16 @@ def change(eth, dev, mode):
     # Netlink read, set, readback. Nothing is asked of the driver before the first
     # read succeeds, so an unavailable or unsupported family refuses unchanged.
     before = fec_state(eth.get('fec', dev))
-    changed = before['configured'] != [mode]
+    changed = not fec_matches(before, mode)
     if not changed:
         return before, before, False
     estus_runtime.mutation_started()
     eth.set('fec', dev, fec_request(eth, mode))
     after = fec_state(eth.get('fec', dev))
     # Only the configured encoding is verified: the set returns in milliseconds while
-    # 100G retraining takes seconds, during which active reads none and carrier 0.
-    if after['configured'] != [mode]:
+    # 100G retraining takes seconds (~9.5 s on mlx5), during which the link drops and
+    # `active` is absent from the reply (reported as none), not a failure.
+    if not fec_matches(after, mode):
         raise ValueError('FEC mutation readback mismatch; partial effects possible, no automatic recovery')
     return before, after, True
 
@@ -114,7 +127,7 @@ def main():
         raise ValueError('closed FEC input required')
     dev = p['interface']
     mode = p['mode']
-    if not isinstance(dev, str) or dev != policy['interface'] or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,14}', dev) or mode not in ('off', 'rs') or mode not in policy['modes']:
+    if not isinstance(dev, str) or dev != policy['interface'] or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,14}', dev) or mode not in ('off', 'rs', 'auto') or mode not in policy['modes']:
         raise ValueError('FEC request outside operator policy')
     base = '/sys/class/net/' + dev
     with open(base + '/address') as source:

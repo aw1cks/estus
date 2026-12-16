@@ -112,6 +112,28 @@ class Fec(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.fec.change(eth, "fec0", "rs")
 
+    def test_auto_reverts_with_every_encoding_off_and_verifies_the_auto_flag(self):
+        # host-01 mlx5_core 100G: explicit rs, then back to auto; active vanishes while retraining.
+        eth = FakeEth([
+            {"modes": Bits(["RS"]), "auto": 0},
+            {"modes": Bits([]), "auto": 1},
+        ])
+        before, after, changed = self.fec.change(eth, "fec0", "auto")
+        self.assertEqual((before["configured"], after["configured"], after["active"], changed), (["rs"], ["auto"], "none", True))
+        self.assertEqual(eth.sets, [("fec", "fec0", {"modes": {"on": [], "off": [49, 50, 51, 74]}, "auto": 1})])
+        self.assertEqual(Marks.started, 1)
+
+    def test_auto_already_selected_is_not_mutated_even_when_modes_are_listed(self):
+        # ice lists the encodings it chooses among alongside auto.
+        eth = FakeEth([{"modes": Bits(["RS", "BASER"]), "auto": 1, "active": 49}])
+        self.assertFalse(self.fec.change(eth, "fec0", "auto")[2])
+        self.assertEqual((eth.sets, Marks.started), ([], 0))
+
+    def test_auto_readback_without_auto_flag_fails(self):
+        eth = FakeEth([{"modes": Bits(["RS"]), "auto": 0}, {"modes": Bits(["RS"]), "auto": 0}])
+        with self.assertRaises(ValueError):
+            self.fec.change(eth, "fec0", "auto")
+
 
 class Eee(unittest.TestCase):
     def setUp(self):
@@ -131,6 +153,28 @@ class Eee(unittest.TestCase):
         eth = FakeEth([off, on])
         self.eee.change(eth, "model0", True, 237)
         self.assertEqual(eth.sets[0][2], {"enabled": 1, "tx-lpi-enabled": 1, "tx-lpi-timer": 237})
+
+    def test_enable_with_the_current_timer_sends_enabled_alone(self):
+        # host-06 igb: EEE disabled, Tx LPI timer 0; any tx-lpi attribute is EINVAL.
+        off = {"enabled": 0, "tx-lpi-enabled": 0, "tx-lpi-timer": 0}
+        on = {"enabled": 1, "tx-lpi-enabled": 1, "tx-lpi-timer": 0}
+        eth = FakeEth([off, on])
+        _, after, changed = self.eee.change(eth, "model0", True, 0)
+        self.assertEqual((changed, after["enabled"]), (True, True))
+        self.assertEqual(eth.sets, [("eee", "model0", {"enabled": 1})])
+
+    def test_enable_with_a_different_timer_adds_lpi_attributes_and_verifies_timer(self):
+        on = {"enabled": 1, "tx-lpi-enabled": 1, "tx-lpi-timer": 0}
+        eth = FakeEth([on, dict(on, **{"tx-lpi-timer": 100})])
+        self.eee.change(eth, "model0", True, 100)
+        self.assertEqual(eth.sets[0][2], {"enabled": 1, "tx-lpi-enabled": 1, "tx-lpi-timer": 100})
+        with self.assertRaises(ValueError):
+            self.eee.change(FakeEth([on, on]), "model0", True, 100)
+
+    def test_enable_matching_state_and_timer_is_not_mutated(self):
+        eth = FakeEth([{"enabled": 1, "tx-lpi-enabled": 1, "tx-lpi-timer": 0}])
+        self.assertFalse(self.eee.change(eth, "model0", True, 0)[2])
+        self.assertEqual((eth.sets, Marks.started), ([], 0))
 
     def test_unsupported_reads_refuse_unchanged(self):
         eth = FakeEth([Unavailable("no eee")])

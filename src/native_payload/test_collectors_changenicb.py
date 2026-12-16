@@ -140,6 +140,35 @@ class FakeEth:
         self.key = hkey
 
 
+class CoalesceAdaptive(unittest.TestCase):
+    """Real coalesce replies: host-01 mlx5_core (DIM on) and host-06 igb (no tx-max-frames)."""
+
+    MLX5 = {"rx-usecs": 8, "rx-max-frames": 128, "tx-usecs": 8, "tx-max-frames": 128,
+            "use-adaptive-rx": 1, "use-adaptive-tx": 1, "use-cqe-mode-tx": 0, "use-cqe-mode-rx": 1}
+    IGB = {"rx-usecs": 3, "tx-usecs": 0}
+
+    def setUp(self):
+        self.module = load("change_nic_coalesce")
+
+    def test_adaptive_tx_on_is_refused(self):
+        with self.assertRaises(ValueError) as caught:
+            self.module.require_static_tx(self.MLX5)
+        self.assertIn("adaptive TX", str(caught.exception))
+
+    def test_adaptive_tx_off_or_unreported_is_allowed(self):
+        self.assertIsNone(self.module.require_static_tx(dict(self.MLX5, **{"use-adaptive-tx": 0})))
+        self.assertIsNone(self.module.require_static_tx({"tx-max-frames": 8}))
+
+    def test_malformed_adaptive_flag_is_refused(self):
+        for bad in (2, "1", True, -1):
+            with self.assertRaises(ValueError):
+                self.module.require_static_tx({"tx-max-frames": 1, "use-adaptive-tx": bad})
+
+    def test_driver_without_tx_max_frames_reports_none_so_it_is_refused_unsupported(self):
+        self.assertIsNone(self.module.tx_frames(self.IGB))
+        self.assertEqual(self.module.tx_frames(self.MLX5), 128)
+
+
 class RssFlow(unittest.TestCase):
     def run_main(self, eth, preset="rotated"):
         module = load("change_nic_rss")

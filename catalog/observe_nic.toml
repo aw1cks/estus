@@ -1,6 +1,6 @@
 [tools.observe_nic]
 description = "Read one interface's link settings, ring sizes, channel counts or coalescing parameters from the kernel's ethtool netlink interface. Values are typed numbers, booleans and names; fields the driver does not report are listed as unavailable. A kernel without ethtool netlink returns the raw `ethtool` output unparsed in `text` with `structured` false."
-revision = "2_native1"
+revision = "3_native1"
 authority = "automation"
 effects = ["read"]
 execution = { kind = "native_payload", source = "/etc/estus/payloads/observe_nic/collector.py", no_log = false }

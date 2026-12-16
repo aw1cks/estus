@@ -68,31 +68,51 @@ def eee_state(reply):
     return result
 
 
-def eee_request(enabled, timer):
-    if enabled:
-        return {'enabled': 1, 'tx-lpi-enabled': 1, 'tx-lpi-timer': timer}
-    return {'enabled': 0}
+def current_timer(reply):
+    # The kernel's Tx LPI timer whether or not Tx LPI is on (eee_state hides it then).
+    value = reply.get('tx-lpi-timer')
+    return value if type(value) is int else None
 
 
-def eee_matches(state, enabled, timer):
-    # Disabled EEE is verified by `enabled` alone: no timer or mode is required.
+def eee_request(enabled, timer, state, current):
+    # Only the attributes this call changes: some drivers (igb) reject any tx-lpi
+    # attribute with EINVAL, even one that restates the current value. Disabling
+    # touches `enabled` alone. Enabling adds Tx LPI on and the timer only when the
+    # requested timer differs from the current one, or when EEE is already on with
+    # Tx LPI off (nothing else would turn it on).
     if not enabled:
-        return state['enabled'] is False
-    return state['enabled'] is True and state['tx_lpi_enabled'] is True and state.get('tx_lpi_timer_us') == timer
+        return {'enabled': 0}
+    request = {'enabled': 1}
+    if timer != current or (state['enabled'] and not state['tx_lpi_enabled']):
+        request['tx-lpi-enabled'] = 1
+        request['tx-lpi-timer'] = timer
+    return request
+
+
+def eee_matches(state, request):
+    # What the request asked for: the enabled state always, Tx LPI and the timer only
+    # when the request carried them. Disabled EEE needs no timer or mode.
+    if state['enabled'] is not bool(request['enabled']):
+        return False
+    if 'tx-lpi-timer' in request:
+        return state['tx_lpi_enabled'] is True and state.get('tx_lpi_timer_us') == request['tx-lpi-timer']
+    return True
 
 
 def change(eth, dev, enabled, timer):
     # Netlink read, set, readback. Nothing is asked of the driver before the first
     # read succeeds, so an unavailable or unsupported family refuses unchanged.
-    before = eee_state(eth.get('eee', dev))
-    changed = not eee_matches(before, enabled, timer)
+    reply = eth.get('eee', dev)
+    before = eee_state(reply)
+    request = eee_request(enabled, timer, before, current_timer(reply))
+    changed = not eee_matches(before, request)
     if not changed:
         return before, before, False
     # One attempt only: failures may have partial effects. Never replay or roll back.
     estus_runtime.mutation_started()
-    eth.set('eee', dev, eee_request(enabled, timer))
+    eth.set('eee', dev, request)
     after = eee_state(eth.get('eee', dev))
-    if not eee_matches(after, enabled, timer):
+    if not eee_matches(after, request):
         raise ValueError('EEE mutation readback mismatch; partial effects possible, no automatic recovery')
     return before, after, True
 

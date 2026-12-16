@@ -104,6 +104,35 @@ fn unknown_speed_and_duplex_are_not_reported() -> Result<()> {
 }
 
 #[test]
+fn zero_speed_from_out_of_tree_sfc_is_unavailable() -> Result<()> {
+    // fixtures/host-02/sfc-eth02_sf1/linkmodes.json: link down, speed 0, duplex 255.
+    let replies = json!({
+        "linkmodes": {"autoneg": 1, "speed": 0, "duplex": 255, "rate-matching": 0},
+        "linkstate": {"link": 0}
+    });
+    let result = call("map_values", json!(["link", replies]))?;
+    ensure!(
+        result[0] == json!({"auto_negotiation": true, "link_detected": false}),
+        "speed 0 must not be reported: {result}"
+    );
+    ensure!(
+        result[1]
+            .as_array()
+            .is_some_and(|missing| missing.contains(&json!("speed"))),
+        "speed must be unavailable: {result}"
+    );
+    let result = call(
+        "map_values",
+        json!(["link", {"linkmodes": {"speed": 10000, "duplex": 1}}]),
+    )?;
+    ensure!(
+        result[0]["speed"] == json!(10000),
+        "real speed lost: {result}"
+    );
+    Ok(())
+}
+
+#[test]
 fn a_driver_without_the_operation_reports_everything_unavailable() -> Result<()> {
     let result = call("map_values", json!(["channels", {}]))?;
     ensure!(
