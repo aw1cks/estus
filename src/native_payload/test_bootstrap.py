@@ -1,5 +1,6 @@
 """Protocol acceptance tests; no SSH, target mutations, or catalog execution."""
 import hashlib
+import os
 import json
 import importlib.util
 import pathlib
@@ -25,6 +26,27 @@ def collector_frame(source, request=()):
     # The request is a JSON array of typed values; nothing is stringified here.
     raw = json.dumps(list(request), separators=(',', ':')).encode()
     return b'ESTUSCL1' + struct.pack('!II', len(source), len(raw)) + source + raw
+
+def wait_until_killed(pid, timeout=2.0):
+    """True once pid is gone or a zombie. A killed orphan stays a zombie until
+    init reaps it, and a container init may never do so."""
+    import time
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        try:
+            stat = pathlib.Path(f'/proc/{pid}/stat').read_text()
+            state = stat.rsplit(')', 1)[1].split()[0]
+        except OSError:
+            state = subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)],
+                                   stdout=subprocess.PIPE, text=True).stdout.strip()[:1]
+        if state == 'Z':
+            return True
+        time.sleep(0.01)
+    return False
 
 class Framing(unittest.TestCase):
     def test_rejects_ambiguous_or_incomplete_frame_before_source(self):
@@ -334,7 +356,7 @@ class Execution(unittest.TestCase):
             self.assertEqual(mod.check_requirements(req_310), {})
 
     def test_late_exiting_grandchild_is_supervised_then_killed_at_deadline(self):
-        import os, tempfile, time
+        import tempfile
         with tempfile.TemporaryDirectory() as tmp:
             marker = pathlib.Path(tmp) / 'done'
             # Grandchild closes inherited stdio and writes marker after 0.2s, while parent exits immediately with rc=1.
@@ -362,9 +384,7 @@ class Execution(unittest.TestCase):
             self.assertEqual(exit_code, 124)
             self.assertEqual(evidence['phase'], 'timeout')
             child_pid = int(pidfile.read_text())
-            time.sleep(0.05)
-            with self.assertRaises(ProcessLookupError):
-                os.kill(child_pid, 0)
+            self.assertTrue(wait_until_killed(child_pid), 'grandchild survived the deadline')
 
     def test_failed_collector_classifies_closed_reason_without_leaking_stderr(self):
         secret = 'SUPER_SECRET_TOKEN_VALUE_999'

@@ -1859,6 +1859,10 @@ mod tests {
     #[tokio::test]
     async fn quarantine_persistence_failure_marks_degraded_and_retries_on_write() {
         use std::os::unix::fs::PermissionsExt;
+        // Root ignores the 0500 mode below, so the write this test needs to fail succeeds.
+        if nix::unistd::geteuid().is_root() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let state_dir = dir.path().join("quarantine");
         std::fs::create_dir(&state_dir).unwrap();
