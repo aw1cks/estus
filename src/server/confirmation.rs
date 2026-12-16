@@ -30,7 +30,7 @@ use serde_json::{Value, json};
 
 use crate::{
     config::{
-        ConfirmMode, RiskTier, ToolId, ToolKey, binding_is_probe, profiles::EffectivePolicy,
+        RiskTier, ToolId, ToolKey, binding_is_probe, profiles::EffectivePolicy,
         risk_tier_for_binding, risk_tier_for_builtin,
     },
     reply::{ErrorCode, ToolError, ToolReply},
@@ -560,6 +560,7 @@ impl Estus {
                 .result(ToolReply::<Value>::failure(error))
                 .map(|result| Some(result.into()));
         }
+        let client = context.client_info().map(|info| info.name);
         let audit = |outcome: &str| {
             crate::audit::emit(&json!({
                 "event": "confirmation",
@@ -568,9 +569,15 @@ impl Estus {
                 "host": host,
                 "tier": tier,
                 "outcome": outcome,
+                "client": client.as_deref().map(|name| name.chars().take(128).collect::<String>()),
             }));
         };
-        if self.state.config.confirm_mode() == ConfirmMode::External {
+        if self
+            .state
+            .config
+            .confirm_mode()
+            .trusts_client(client.as_deref())
+        {
             audit("external");
             return Ok(None);
         }

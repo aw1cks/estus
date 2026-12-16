@@ -46,10 +46,18 @@ pub(crate) struct Cli {
     /// How calls that a profile marks for confirmation are confirmed: `elicit`
     /// asks the user through MCP elicitation and denies when it can't;
     /// `external` trusts a client plugin, such as the OMP extension, to have
-    /// asked before the call arrives. Deliberately flag-only: a configuration
+    /// asked before the call arrives; `external:<client name>` does that only
+    /// for a client whose MCP `clientInfo.name` is exactly that name, and
+    /// elicits for every other client. Deliberately flag-only: a configuration
     /// file shared by several clients, or an inherited environment variable,
     /// must never turn prompting off.
-    #[arg(long, global = true, value_enum, default_value_t)]
+    #[arg(
+        long,
+        global = true,
+        default_value = "elicit",
+        value_name = "elicit|external|external:<client name>",
+        value_parser = ConfirmMode::parse
+    )]
     pub(super) confirm_mode: ConfirmMode,
     #[command(subcommand)]
     pub(crate) command: Option<CliCommand>,
@@ -152,14 +160,61 @@ pub(crate) enum RuntimeKind {
 
 /// How Estus confirms a call that a profile's `require_confirmation_above`
 /// (or `require_confirmation_for_probes`) covers.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) enum ConfirmMode {
     /// Ask the user through MCP form elicitation; deny when that's impossible.
     #[default]
     Elicit,
     /// A client plugin confirmed before calling; Estus doesn't ask.
     External,
+    /// Like `External`, but only for the client whose `clientInfo.name` is this
+    /// name; every other client is asked through elicitation.
+    ExternalFor(String),
+}
+
+impl ConfirmMode {
+    const MAX_CLIENT_NAME: usize = 128;
+
+    fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "elicit" => Ok(Self::Elicit),
+            "external" => Ok(Self::External),
+            _ => match value.strip_prefix("external:") {
+                Some(name)
+                    if !name.is_empty()
+                        && name.len() <= Self::MAX_CLIENT_NAME
+                        && !name.chars().any(char::is_control) =>
+                {
+                    Ok(Self::ExternalFor(name.to_owned()))
+                }
+                Some(_) => Err(format!(
+                    "the client name after `external:` must be 1-{} characters without control characters",
+                    Self::MAX_CLIENT_NAME
+                )),
+                None => Err("expected `elicit`, `external` or `external:<client name>`".to_owned()),
+            },
+        }
+    }
+
+    /// Whether a client plugin is trusted to have asked already, for a call
+    /// from the client that reported `client` as its `clientInfo.name`.
+    pub(crate) fn trusts_client(&self, client: Option<&str>) -> bool {
+        match self {
+            Self::Elicit => false,
+            Self::External => true,
+            Self::ExternalFor(name) => client == Some(name.as_str()),
+        }
+    }
+}
+
+impl Serialize for ConfirmMode {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Elicit => serializer.serialize_str("elicit"),
+            Self::External => serializer.serialize_str("external"),
+            Self::ExternalFor(name) => serializer.serialize_str(&format!("external:{name}")),
+        }
+    }
 }
 
 #[derive(Args)]

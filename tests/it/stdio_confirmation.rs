@@ -391,6 +391,55 @@ async fn external_mode_skips_the_prompt_but_not_the_policy() -> Result<()> {
 }
 
 #[tokio::test]
+async fn external_mode_for_one_client_still_prompts_every_other_client() -> Result<()> {
+    // This file's client reports `clientInfo.name = "confirmation-acceptance"`.
+    for (mode, trusted) in [
+        ("--confirm-mode=external:confirmation-acceptance", true),
+        ("--confirm-mode=external:some-other-client", false),
+    ] {
+        let (mut server, _directory) = server_with_args(&config()?, &[mode])?;
+        let scenario = async {
+            initialize_with(&mut server, json!({"elicitation": {"form": {}}})).await?;
+            server.send(exec(2)).await?;
+            let first = next_correlated(&mut server).await?;
+            if trusted {
+                ensure!(first["id"] == 2, "{mode} prompted: {first}");
+            } else {
+                ensure!(
+                    first["method"] == "elicitation/create",
+                    "{mode} skipped the prompt: {first}"
+                );
+                server
+                    .send(json!({
+                        "jsonrpc": "2.0", "id": first["id"],
+                        "result": {"action": "decline"}
+                    }))
+                    .await?;
+                let response = server.response(2).await?;
+                ensure!(error_code(&response) == "policy_denied", "{response}");
+            }
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+        let finished = server.finish().await;
+        scenario?;
+        let (status, stderr) = finished?;
+        ensure!(status.success());
+        let expected: &[&str] = if trusted {
+            &["external"]
+        } else {
+            &["declined"]
+        };
+        ensure!(confirmations(&stderr)? == expected, "{mode}");
+    }
+    let rejected = stdio::command(&["--confirm-mode=external:", "config", "check"])
+        .output()
+        .await?;
+    ensure!(rejected.status.code() == Some(2));
+    Ok(())
+}
+
+#[tokio::test]
 async fn malformed_or_policy_denied_calls_are_refused_without_prompting() -> Result<()> {
     let cfg = format!(
         "{}[profiles.limited]\nextends = 'prod-change'\nrequire_confirmation_above = 'inspect'\n[[groups]]\nname = 'limited'\nmatch_hosts = ['locked-*']\n",
