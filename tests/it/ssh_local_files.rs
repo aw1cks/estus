@@ -2167,6 +2167,118 @@ async fn ssh_named_bindings() -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires loopback networking, Nix OpenSSH and a non-root local account"]
+async fn ssh_declared_preview_gates_native_change() -> Result<()> {
+    let fixture = Fixture::start().await?;
+    let scenario = async {
+        let truthy = binding_program("true")?;
+        let falsy = binding_program("false")?;
+        let config = fixture.root.path().join("declared-preview.toml");
+        let ssh_config = serde_json::to_string(&fixture.ssh_config.to_string_lossy())?;
+        let true_path = serde_json::to_string(&truthy.to_string_lossy())?;
+        let false_path = serde_json::to_string(&falsy.to_string_lossy())?;
+        fs::write(&config, formatdoc! {r#"
+            capabilities = {{ named = true }}
+            [selection]
+            allow = ["preview_ok", "change_ok", "preview_bad", "change_bad"]
+            [ssh]
+            config_file = {ssh_config}
+            [limits]
+            operation_timeout_secs = 10
+            max_timeout_secs = 15
+            max_output_bytes = 1024
+            [targets.plain]
+            ssh_host = "plain"
+            require_preview = true
+            [tools.preview_ok]
+            description = "Dry run that succeeds."
+            revision = "dry-ok-r1"
+            targets = ["plain"]
+            authority = "ordinary"
+            effects = ["read"]
+            execution = {{kind="native_argv",program={true_path},argv=["--",{{input="label"}}]}}
+            input_schema = {{type="object",additionalProperties=false,required=["label"],properties={{label={{type="string",maxLength=16}}}}}}
+            result = {{kind="command"}}
+            [tools.change_ok]
+            description = "Change paired with a dry run."
+            revision = "change-ok-r1"
+            targets = ["plain"]
+            authority = "ordinary"
+            effects = ["runtime_write"]
+            preview = {{ tool = "preview_ok" }}
+            execution = {{kind="native_argv",program={true_path},argv=["--",{{input="label"}}]}}
+            input_schema = {{type="object",additionalProperties=false,required=["label"],properties={{label={{type="string",maxLength=16}}}}}}
+            result = {{kind="command"}}
+            [tools.preview_bad]
+            description = "Dry run that fails."
+            revision = "dry-bad-r1"
+            targets = ["plain"]
+            authority = "ordinary"
+            effects = ["read"]
+            execution = {{kind="native_argv",program={false_path},argv=["--",{{input="label"}}]}}
+            input_schema = {{type="object",additionalProperties=false,required=["label"],properties={{label={{type="string",maxLength=16}}}}}}
+            result = {{kind="command"}}
+            [tools.change_bad]
+            description = "Change paired with a failing dry run."
+            revision = "change-bad-r1"
+            targets = ["plain"]
+            authority = "ordinary"
+            effects = ["runtime_write"]
+            preview = {{ tool = "preview_bad" }}
+            execution = {{kind="native_argv",program={true_path},argv=["--",{{input="label"}}]}}
+            input_schema = {{type="object",additionalProperties=false,required=["label"],properties={{label={{type="string",maxLength=16}}}}}}
+            result = {{kind="command"}}
+        "#})?;
+        let client = Client::start_external(&config).await?;
+        let cases = async {
+            let change = json!({"host":"plain","label":"one"});
+            // No preview yet.
+            failed(&client.call("change_ok", change.clone()).await?, "preview_required")?;
+            // A different argument set is not covered by the preview below.
+            let preview = client.call("preview_ok", change.clone()).await?;
+            ensure!(succeeded(&preview)?["exit_code"] == 0);
+            failed(
+                &client.call("change_ok", json!({"host":"plain","label":"two"})).await?,
+                "preview_required",
+            )?;
+            // The matching call consumes the preview once.
+            let applied = client.call("change_ok", change.clone()).await?;
+            ensure!(succeeded(&applied)?["exit_code"] == 0);
+            failed(&client.call("change_ok", change.clone()).await?, "preview_required")?;
+            // A dry run that exits non-zero authorizes nothing.
+            let dry = client.call("preview_bad", change.clone()).await?;
+            ensure!(dry["data"]["exit_code"] == 1, "unexpected dry run reply: {dry}");
+            failed(&client.call("change_bad", change).await?, "preview_required")?;
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+        let stopped = client.stop().await;
+        cases?;
+        let log = stopped?;
+        let records = log.final_records()?;
+        let starts = |tool: &str| -> Vec<&Value> {
+            records
+                .iter()
+                .filter(|record| record["tool"] == tool && record["event"] == "start")
+                .collect()
+        };
+        let applied = starts("change_ok");
+        ensure!(applied.len() == 1, "only the previewed call may start: {applied:?}");
+        ensure!(applied[0]["preview"] == "declared", "{:?}", applied[0]);
+        ensure!(
+            starts("preview_ok").iter().all(|record| record.get("preview").is_none()),
+            "a preview run must not claim a consumed preview"
+        );
+        ensure!(starts("change_bad").is_empty(), "a failed dry run authorized a change");
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    let cleanup = fixture.stop().await;
+    scenario?;
+    cleanup
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires loopback networking, Nix OpenSSH and a non-root local account"]
 async fn ssh_rename_moves_and_validation() -> Result<()> {
     let fixture = Fixture::start().await?;
     let scenario = async {

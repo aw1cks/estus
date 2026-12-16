@@ -82,6 +82,15 @@ impl CompiledBinding {
         {
             return Err(invalid("Invalid native payload definition"));
         }
+        if raw
+            .preview
+            .as_ref()
+            .is_some_and(|preview| preview.tool.is_some())
+        {
+            return Err(invalid(
+                "Preview tool pairing requires native_argv execution",
+            ));
+        }
         let lowering = raw
             .preview
             .map(|preview| {

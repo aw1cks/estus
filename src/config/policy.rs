@@ -930,7 +930,14 @@ impl Config {
                 None => self.resolve_ordinary(host),
             }?
         };
-        if matches!(tier, RiskTier::Change | RiskTier::Exec) && self.requires_preview(host) {
+        // A declared preview is consumed at dispatch, once the call is authorized.
+        if matches!(tier, RiskTier::Change | RiskTier::Exec)
+            && self.requires_preview(host)
+            && !matches!(
+                binding.preview(),
+                Some(crate::bindings::PreviewPairing::Declared { .. })
+            )
+        {
             return Err(ToolError::new(
                 ErrorCode::PreviewRequired,
                 "Operation has no qualified preview path under require_preview policy",

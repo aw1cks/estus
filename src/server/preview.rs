@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, VecDeque},
     sync::Mutex,
     time::{Duration, Instant},
@@ -31,9 +32,34 @@ pub(crate) fn is_qualified_module(module: &str) -> bool {
 pub(crate) struct PreviewKey {
     pub(crate) target: String,
     pub(crate) authority: crate::config::IdentityRole,
-    pub(crate) domain: &'static str,
+    pub(crate) domain: Cow<'static, str>,
     pub(crate) intent_digest: [u8; 32],
     pub(crate) pre_state_digest: [u8; 32],
+}
+
+/// Pre-state digest of a declared `native_argv` preview. No observation of the
+/// target exists for it, so every such key carries this one fixed value: it
+/// proves that the dry run succeeded for this intent, not that the target
+/// still matches what the dry run saw.
+pub(crate) const DECLARED_PRESTATE_DIGEST: [u8; 32] = [0; 32];
+
+impl PreviewKey {
+    /// Key of an operator-declared preview pairing, shared by the preview
+    /// tool's recording and the change tool's consumption.
+    pub(crate) fn declared(
+        target: &str,
+        authority: crate::config::IdentityRole,
+        change_tool: &str,
+        intent_digest: [u8; 32],
+    ) -> Self {
+        Self {
+            target: target.to_owned(),
+            authority,
+            domain: Cow::Owned(format!("native_argv:{change_tool}")),
+            intent_digest,
+            pre_state_digest: DECLARED_PRESTATE_DIGEST,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -464,7 +490,7 @@ mod tests {
         PreviewKey {
             target: "server".into(),
             authority: crate::config::IdentityRole::Automation,
-            domain: "estus.sysctl",
+            domain: "estus.sysctl".into(),
             intent_digest: [3; 32],
             pre_state_digest: [tag; 32],
         }
@@ -500,7 +526,7 @@ mod tests {
         assert!(!store.consume_at(&alt, t0));
 
         let mut alt = base.clone();
-        alt.domain = "estus.kernel_module";
+        alt.domain = "estus.kernel_module".into();
         assert!(!store.consume_at(&alt, t0));
 
         let mut alt = base.clone();

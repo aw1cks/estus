@@ -1670,7 +1670,7 @@ result = {{ kind = "capability_projection", fields = {{ unit = ["mcp_result", "u
     let (_, binding) = compiled.entries().next().unwrap();
     assert_eq!(
         binding.preview(),
-        Some(PreviewPairing::Payload(Lowering::Systemd))
+        Some(&PreviewPairing::Payload(Lowering::Systemd))
     );
     for (name, preview, effects) in [
         (
@@ -1831,4 +1831,123 @@ fn site_constraints_propagate_keys_interfaces_and_packages_to_schema_and_fixed_a
         json!(["htop", "strace"])
     );
     assert_eq!(pkg_fixed["approved_packages"], json!(["htop", "strace"]));
+}
+
+fn declared_pair(
+    change_extra: &str,
+    preview_extra: &str,
+    change_max: u32,
+) -> Result<Bindings, ConfigError> {
+    let tool = |effects: &str, extra: &str, max: u32| -> toml::Value {
+        toml::from_str(&format!(
+            r#"
+description = "Literal tool"
+revision = "review-1"
+targets = ["server"]
+authority = "ordinary"
+effects = {effects}
+execution = {{ kind = "native_argv", program = "/usr/bin/printf", argv = ["--", {{ input = "value" }}] }}
+input_schema = {{ type = "object", additionalProperties = false, required = ["value"], properties = {{ value = {{ type = "string", maxLength = {max} }} }} }}
+result = {{ kind = "command" }}
+{extra}
+"#
+        ))
+        .unwrap()
+    };
+    Bindings::compile(
+        BTreeMap::from([
+            (
+                "change_x".to_owned(),
+                tool(r#"["runtime_write"]"#, change_extra, change_max),
+            ),
+            (
+                "preview_x".to_owned(),
+                tool(r#"["read"]"#, preview_extra, 4096),
+            ),
+        ]),
+        &["change_x".into(), "preview_x".into()],
+        &Limits::default(),
+        |v| v == "server",
+        None,
+        true,
+    )
+}
+
+#[test]
+fn declared_preview_pairs_load_and_are_rejected_when_they_disagree() {
+    let declare = r#"preview = { tool = "preview_x" }"#;
+    let pair = declared_pair(declare, "", 4096).unwrap();
+    let change = pair
+        .entries()
+        .map(|(_, b)| b)
+        .find(|b| b.name == "change_x")
+        .unwrap();
+    assert_eq!(
+        change.preview(),
+        Some(&PreviewPairing::Declared {
+            tool: "preview_x".into()
+        })
+    );
+    let rejected = [
+        // The named tool does not exist.
+        declared_pair(r#"preview = { tool = "preview_missing" }"#, "", 4096),
+        // It names a tool that is not a preview tool.
+        declared_pair(r#"preview = { tool = "change_x" }"#, "", 4096),
+        // The named preview tool declares a pairing itself.
+        declared_pair(declare, declare, 4096),
+        // Different input domains.
+        declared_pair(declare, "", 100),
+        // Both lowering and tool, or neither.
+        declared_pair(
+            r#"preview = { tool = "preview_x", lowering = "systemd" }"#,
+            "",
+            4096,
+        ),
+        declared_pair(r#"preview = {}"#, "", 4096),
+        // A preview tool cannot itself declare a pairing.
+        declared_pair("", declare, 4096),
+    ];
+    for (index, result) in rejected.into_iter().enumerate() {
+        assert!(result.is_err(), "case {index} must be rejected");
+    }
+}
+
+#[test]
+fn declared_intent_digest_follows_tool_and_arguments_only() {
+    let pair = declared_pair(r#"preview = { tool = "preview_x" }"#, "", 4096).unwrap();
+    let by_name = |name: &str| {
+        pair.entries()
+            .map(|(_, b)| b)
+            .find(|b| b.name == name)
+            .unwrap()
+    };
+    let (change, preview) = (by_name("change_x"), by_name("preview_x"));
+    let request_for = |binding: &CompiledBinding, value: &str, timeout: Option<u64>| {
+        let mut arguments = json!({"host": "server", "value": value});
+        if let Some(timeout) = timeout {
+            arguments["timeout_secs"] = json!(timeout);
+        }
+        let BindingCall::Remote(request) = binding
+            .parse_request(arguments.as_object().unwrap().clone())
+            .unwrap()
+        else {
+            panic!("expected remote request")
+        };
+        request
+    };
+    let from_preview = preview
+        .declared_intent_digest("change_x", &request_for(preview, "a", None))
+        .unwrap();
+    let from_change = change
+        .declared_intent_digest("change_x", &request_for(change, "a", Some(5)))
+        .unwrap();
+    assert_eq!(from_preview, from_change);
+    let other_value = change
+        .declared_intent_digest("change_x", &request_for(change, "b", None))
+        .unwrap();
+    assert_ne!(from_change, other_value);
+    let other_tool = preview
+        .declared_intent_digest("change_y", &request_for(preview, "a", None))
+        .unwrap();
+    assert_ne!(from_preview, other_tool);
 }

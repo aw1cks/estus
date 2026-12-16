@@ -485,19 +485,25 @@ impl Lowering {
 
 /// How a binding takes part in `require_preview` gating, derived from its
 /// definition: an Ansible package module pairs through the package lowering,
-/// a native payload through the lowering its definition declares.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// a native payload through the lowering its definition declares, and a
+/// `native_argv` change tool through the preview tool it names.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum PreviewPairing {
     Package,
     Payload(Lowering),
+    /// Operator-declared dry run: a successful run of `tool` authorizes one
+    /// matching call of this tool. Nothing observes the target's state.
+    Declared {
+        tool: String,
+    },
 }
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 enum Domain {
     String { minimum: u64, maximum: u64 },
     Integer { minimum: i64, maximum: i64 },
     Boolean,
 }
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 struct Input {
     name: String,
     domain: Domain,
@@ -584,7 +590,7 @@ enum Slot {
         map: BTreeMap<String, String>,
     },
 }
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 enum Authority {
     Ordinary,
     Sudo(String),
@@ -827,7 +833,8 @@ impl Bindings {
                     workstation,
                 )
             })
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<Vec<_>, _>>()?;
+        validate_declared_previews(&entries)?;
         Ok(Self { entries })
     }
 
@@ -896,6 +903,64 @@ impl Bindings {
     pub(crate) fn get(&self, id: BindingId) -> Option<&CompiledBinding> {
         self.entries.get(id.0)
     }
+}
+
+/// Checks every `preview = { tool = ... }` declaration against the tool it
+/// names: that tool must be a `native_argv` preview tool that declares no
+/// pairing itself, with the same authority, the same host scope and the same
+/// inputs, so one call's arguments mean the same thing to both.
+fn validate_declared_previews(entries: &[CompiledBinding]) -> Result<(), ConfigError> {
+    for change in entries {
+        let Some(PreviewPairing::Declared { tool }) = &change.preview else {
+            continue;
+        };
+        let Some(preview) = entries.iter().find(|entry| &entry.name == tool) else {
+            return Err(invalid("Declared preview tool is not configured"));
+        };
+        let (
+            Execution::NativeArgv {
+                authority: change_authority,
+                ..
+            },
+            Execution::NativeArgv {
+                authority: preview_authority,
+                ..
+            },
+        ) = (&change.execution, &preview.execution)
+        else {
+            return Err(invalid("Declared preview tool must be a native_argv tool"));
+        };
+        if !preview.name.starts_with("preview_") {
+            return Err(invalid("Declared preview tool must be a preview tool"));
+        }
+        if change_authority != preview_authority {
+            return Err(invalid(
+                "Declared preview tool must have the same authority",
+            ));
+        }
+        let sorted = |values: &[String]| {
+            let mut values = values.to_vec();
+            values.sort();
+            values
+        };
+        if change.dynamic_targets != preview.dynamic_targets
+            || sorted(&change.targets) != sorted(&preview.targets)
+            || sorted(&change.groups) != sorted(&preview.groups)
+        {
+            return Err(invalid(
+                "Declared preview tool must have the same host scope",
+            ));
+        }
+        fn by_name(binding: &CompiledBinding) -> Vec<&Input> {
+            let mut inputs: Vec<&Input> = binding.inputs.iter().collect();
+            inputs.sort_by(|a, b| a.name.cmp(&b.name));
+            inputs
+        }
+        if by_name(change) != by_name(preview) {
+            return Err(invalid("Declared preview tool must have identical inputs"));
+        }
+    }
+    Ok(())
 }
 
 fn validate_risk_prefix_effects(name: &str, effects: &[Effect]) -> Result<(), ConfigError> {
@@ -1143,11 +1208,28 @@ impl CompiledBinding {
                 "Module overlay fields require ansible_module execution",
             ));
         }
-        if raw.preview.is_some() {
-            return Err(invalid(
-                "Preview declarations require native_payload execution",
-            ));
-        }
+        let declared = match raw.preview {
+            None => None,
+            Some(preview) => {
+                if !matches!(raw.execution, RawExecution::NativeArgv { .. }) {
+                    return Err(invalid(
+                        "Preview declarations require native_argv or native_payload execution",
+                    ));
+                }
+                if preview.lowering.is_some() {
+                    return Err(invalid(
+                        "Preview lowering requires native_payload execution",
+                    ));
+                }
+                let tool = preview
+                    .tool
+                    .ok_or_else(|| invalid("Preview declaration requires a tool"))?;
+                if !identifier(&tool) {
+                    return Err(invalid("Invalid declared preview tool identifier"));
+                }
+                Some(tool)
+            }
+        };
         if raw.description.is_empty() || raw.description.len() > 1024 || !identifier(&raw.revision)
         {
             return Err(invalid("Invalid description or revision"));
@@ -1512,8 +1594,17 @@ impl CompiledBinding {
             argv,
             timeout_secs,
             max_output_bytes,
-            preview: None,
+            preview: declared.map(|tool| PreviewPairing::Declared { tool }),
         };
+        if binding.preview.is_some() {
+            use crate::config::RiskTier;
+            let tier = crate::config::risk_tier_for_binding(&binding);
+            if !matches!(tier, RiskTier::Change | RiskTier::Exec)
+                || binding.name.starts_with("preview_")
+            {
+                return Err(invalid("Declared previews require a change or exec tool"));
+            }
+        }
         if !controller {
             let arguments = binding
                 .argv
@@ -1606,8 +1697,30 @@ impl CompiledBinding {
         }
     }
 
-    pub(crate) fn preview(&self) -> Option<PreviewPairing> {
-        self.preview
+    pub(crate) fn preview(&self) -> Option<&PreviewPairing> {
+        self.preview.as_ref()
+    }
+
+    /// Digest of what this tool would run when invoked as `change_tool` with
+    /// the validated inputs: every input by name (absent optional inputs as
+    /// null), never the host, timeout or output retention. The preview tool and
+    /// the change it authorizes compute it with the change tool's name, so
+    /// equal arguments agree and any difference refuses.
+    pub(crate) fn declared_intent_digest(
+        &self,
+        change_tool: &str,
+        request: &BindingRequest,
+    ) -> Option<[u8; 32]> {
+        let arguments: serde_json::Map<String, Value> = self
+            .inputs
+            .iter()
+            .zip(&request.values)
+            .map(|(input, value)| (input.name.clone(), value.clone()))
+            .collect();
+        crate::server::preview::canonical_json_sha256(
+            &json!({"tool": change_tool, "arguments": arguments}),
+        )
+        .ok()
     }
 
     pub(crate) fn automation_activated(&self) -> bool {

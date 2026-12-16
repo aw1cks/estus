@@ -602,3 +602,61 @@ fn auth_agrees_with_dispatch_for_native_tools_without_targets_and_open_destinati
     ensure!(ok, "configured target stays allowed");
     Ok(())
 }
+
+#[test]
+fn can_i_reports_a_declared_preview_as_unchecked_pairing() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let config = dir.path().join("declared.toml");
+    std::fs::write(
+        &config,
+        indoc::indoc! {r#"
+            capabilities = { named = true }
+            [selection]
+            allow = ["preview_poke", "change_poke", "change_other"]
+            [targets.db]
+            ssh_host = "db-ordinary"
+            require_preview = true
+            [tools.preview_poke]
+            description = "Dry run"
+            revision = "1"
+            targets = ["db"]
+            authority = "ordinary"
+            effects = ["read"]
+            execution = { kind = "native_argv", program = "/usr/bin/touch", argv = ["--", "/tmp/x"] }
+            input_schema = { type = "object", additionalProperties = false, required = [], properties = {} }
+            result = { kind = "command" }
+            [tools.change_poke]
+            description = "Declared pairing"
+            revision = "1"
+            targets = ["db"]
+            authority = "ordinary"
+            effects = ["runtime_write"]
+            preview = { tool = "preview_poke" }
+            execution = { kind = "native_argv", program = "/usr/bin/touch", argv = ["--", "/tmp/x"] }
+            input_schema = { type = "object", additionalProperties = false, required = [], properties = {} }
+            result = { kind = "command" }
+            [tools.change_other]
+            description = "No pairing"
+            revision = "1"
+            targets = ["db"]
+            authority = "ordinary"
+            effects = ["runtime_write"]
+            execution = { kind = "native_argv", program = "/usr/bin/touch", argv = ["--", "/tmp/y"] }
+            input_schema = { type = "object", additionalProperties = false, required = [], properties = {} }
+            result = { kind = "command" }
+        "#},
+    )?;
+    let (ok, report) = can_i(&config, &["can-i", "change_poke", "db"])?;
+    ensure!(ok, "a declared pairing must be allowed: {report}");
+    ensure!(
+        report.to_string().contains("\"requires_preview\":true"),
+        "{report}"
+    );
+    ensure!(
+        report.to_string().contains("declared by the operator"),
+        "{report}"
+    );
+    let (ok, report) = can_i(&config, &["can-i", "change_other", "db"])?;
+    ensure!(!ok, "an unpaired change must stay denied: {report}");
+    Ok(())
+}
