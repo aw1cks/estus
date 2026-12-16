@@ -697,43 +697,35 @@ impl PolicyEngine {
     /// Evaluate the strictest-wins lattice for one host.
     ///
     /// In open mode (`target.is_none()`) when `groups` has host matchers, reads
-    /// any OpenSSH config alias target `hostname` previously cached by
-    /// `warm_ssh_hostname` and matches groups against BOTH the caller string
-    /// and the canonical hostname so an alias can never bypass a stricter group
-    /// such as `prod`. Never spawns a subprocess on the calling thread; a
-    /// cached `Unresolved` failure fails closed.
+    /// the OpenSSH config alias target `hostname` cached by `warm_ssh_hostname`
+    /// and matches groups against BOTH the caller string and the canonical
+    /// hostname so an alias can never bypass a stricter group such as `prod`.
+    /// Never spawns a subprocess on the calling thread. A cached `Unresolved`
+    /// failure and a cache miss (never warmed, expired or evicted) both fail
+    /// closed: matching the alias alone could select a looser profile.
     pub(super) fn evaluate(&self, host: &str, target: Option<&Target>) -> EffectivePolicy {
         if !self.active {
             return EffectivePolicy::unconstrained();
         }
 
-        let has_host_groups = self.groups.iter().any(|g| !g.match_hosts.is_empty());
-        let resolved_ssh_hostname = if target.is_none() && has_host_groups {
+        let resolved_ssh_hostname = if target.is_none() && self.needs_ssh_hostname_resolution(host)
+        {
             match self.cached_ssh_hostname(host) {
-                Some(HostnameResolution::Unresolved) => {
-                    let mut policy = EffectivePolicy::unconstrained();
-                    policy.active = true;
-                    policy.allowed = false;
-                    policy.ssh_resolution_failed = true;
-                    policy.max_tier = RiskTier::Observe;
-                    policy.require_preview = true;
-                    policy.capabilities = Capabilities {
-                        named: false,
-                        file_read: false,
-                        file_write: false,
-                        exec: false,
-                        sudo: false,
-                    };
-                    policy.is_ip_literal = is_ip_destination(host);
-                    policy.denied_source = Some(
-                        "ssh -G canonical hostname resolution failed (fail-closed)".to_owned(),
-                    );
-                    return policy;
-                }
                 Some(HostnameResolution::Resolved(resolved)) => {
                     resolved.filter(|resolved| !resolved.eq_ignore_ascii_case(host))
                 }
-                None => None,
+                Some(HostnameResolution::Unresolved) => {
+                    return unresolved_policy(
+                        host,
+                        "ssh -G canonical hostname resolution failed (fail-closed)",
+                    );
+                }
+                None => {
+                    return unresolved_policy(
+                        host,
+                        "ssh -G canonical hostname not resolved for this call (fail-closed)",
+                    );
+                }
             }
         } else {
             None
@@ -889,6 +881,44 @@ impl PolicyEngine {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         cache.get(destination, Instant::now())
     }
+
+    /// Test stand-in for `warm_ssh_hostname`: record that `ssh -G` reported no
+    /// alias for each host, as a warmed call would.
+    #[cfg(test)]
+    pub(super) fn assume_unaliased(&self, hosts: &[&str]) {
+        let mut cache = self
+            .ssh_hostname_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for host in hosts {
+            cache.insert(
+                (*host).to_owned(),
+                HostnameResolution::Resolved(None),
+                Instant::now() + POSITIVE_CACHE_TTL,
+            );
+        }
+    }
+}
+
+/// The policy for an open-mode destination whose canonical hostname is unknown:
+/// denied, observe-only, no capabilities.
+fn unresolved_policy(host: &str, reason: &str) -> EffectivePolicy {
+    let mut policy = EffectivePolicy::unconstrained();
+    policy.active = true;
+    policy.allowed = false;
+    policy.ssh_resolution_failed = true;
+    policy.max_tier = RiskTier::Observe;
+    policy.require_preview = true;
+    policy.capabilities = Capabilities {
+        named: false,
+        file_read: false,
+        file_write: false,
+        exec: false,
+        sudo: false,
+    };
+    policy.is_ip_literal = is_ip_destination(host);
+    policy.denied_source = Some(reason.to_owned());
+    policy
 }
 
 fn reduce_lattice(
@@ -1559,6 +1589,12 @@ match_hosts = ["*.lab.internal", "lab-*"]
 "#;
         for text in [text_a, text_b] {
             let config = load_text(text, &[]).expect("load groups config");
+            config.assume_unaliased(&[
+                "eu-prd-db01",
+                "app01.dev.internal",
+                "lab-01",
+                "mystery-host",
+            ]);
             // Overlapping host matches BOTH dev ("eu-*") and prod ("*-prd-*"):
             // strictest-wins must always yield prod regardless of TOML order.
             let overlap = config.evaluate_host_policy("eu-prd-db01");
@@ -1605,6 +1641,7 @@ name = "lab"
 match_hosts = ["10.99.*"]
 "#;
         let config = load_text(text, &[]).expect("load config");
+        config.assume_unaliased(&["10.42.0.15", "10.99.0.5"]);
         // Raw IP 10.42.0.15 cannot enter `dev` (allow_ip_literals = false), so it falls back to `deny`.
         let denied = config.evaluate_host_policy("10.42.0.15");
         assert!(!denied.allowed);
@@ -1777,6 +1814,7 @@ match_hosts = ["*k8s[mw][0-9]*"]
 exclude_hosts = ["*-ilo"]
 "#;
         let config = load_text(text, &[]).expect("load config");
+        config.assume_unaliased(&["dev-k8sw3-01", "dev-k8sw3-01-ilo"]);
         let node = config.evaluate_host_policy("dev-k8sw3-01");
         assert_eq!(node.max_tier, RiskTier::Exec);
         assert!(node.excluded_groups.is_empty());
@@ -1785,6 +1823,27 @@ exclude_hosts = ["*-ilo"]
         assert_eq!(ilo.max_tier, RiskTier::Inspect);
         assert_eq!(ilo.excluded_groups, vec!["dev".to_owned()]);
         assert_eq!(ilo.matched[0].source, "default_profile");
+    }
+
+    #[test]
+    fn unwarmed_open_mode_destination_fails_closed() {
+        use super::super::test_support::load_text;
+        let config = load_text(
+            "mode = 'workstation'\ndefault_profile = 'dev'\n[[groups]]\nname = 'prod'\nmatch_hosts = ['*.prod.internal']\n",
+            &[],
+        )
+        .expect("load config");
+        // No cached `ssh -G` result: the alias alone must not select `dev`,
+        // since it may resolve to a prod hostname.
+        let unwarmed = config.evaluate_host_policy("db1");
+        assert!(!unwarmed.allowed);
+        assert!(unwarmed.ssh_resolution_failed);
+        assert!(!unwarmed.capabilities.file_read);
+        assert!(config.resolve("db1", ToolId::ReadFile).is_err());
+        config.assume_unaliased(&["db1"]);
+        let warmed = config.evaluate_host_policy("db1");
+        assert!(warmed.allowed);
+        assert_eq!(warmed.max_tier, RiskTier::Exec);
     }
 
     #[test]
@@ -1831,6 +1890,7 @@ name = "lab"
 match_hosts = ["10.99.*"]
 "#;
         let config = load_text(text, &[]).expect("load config");
+        config.assume_unaliased(&["mystery-host", "ops@10.42.0.15", "10.42.0.15", "10.99.0.5"]);
         // A hostname no group matches still gets the read-only default.
         let mystery = config.evaluate_host_policy("mystery-host");
         assert!(mystery.allowed);
@@ -1878,6 +1938,7 @@ profile = "dev-confirmed-child"
 match_hosts = ["*-01"]
 "#;
         let config = load_text(text, &[]).expect("load config");
+        config.assume_unaliased(&["web-02", "web-01", "db-01"]);
         let default = config.evaluate_host_policy("web-02");
         assert!(!default.requires_confirmation(RiskTier::Change, false));
         assert!(default.requires_confirmation(RiskTier::Exec, false));

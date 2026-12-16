@@ -2363,6 +2363,7 @@ selection = {{ deny = ["observe"] }}
             "mode = 'workstation'\n[catalog]\nroot={root:?}\n[profiles.no-shell]\nextends = 'dev'\nselection = {{ deny = ['exec_command'] }}\n[[groups]]\nname = 'no-shell'\nmatch_hosts = ['web-*']\n"
         ))
         .expect("deny-only profile selection");
+        profile_denied.assume_unaliased(&["web-01"]);
         let effective = profile_denied.evaluate_host_policy("web-01");
         assert!(
             effective.selection.as_ref().is_some_and(
