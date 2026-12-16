@@ -3,7 +3,7 @@
   "protocol": 1,
   "adapter_version": 1,
   "change_policy": "kernel_modules",
-  "source_sha256": "c01074294375492bd4510cdf3a74c2fa3c9e4c49a7bb97fcc0780db21d01cfab",
+  "source_sha256": "15ea5daf3096f89617b50a0c7dd72dbfaa3644b3fc4c22997ac9053724140dae",
   "max_source_bytes": 1048576,
   "argv": [
     {
@@ -36,6 +36,12 @@
     "executables": [],
     "paths": [],
     "executable_candidates": {
+      "ip": [
+        "/usr/sbin/ip",
+        "/usr/bin/ip",
+        "/sbin/ip",
+        "/bin/ip"
+      ],
       "modinfo": [
         "/usr/sbin/modinfo",
         "/usr/bin/modinfo",

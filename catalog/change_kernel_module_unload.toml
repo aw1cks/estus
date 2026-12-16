@@ -1,6 +1,6 @@
 [tools.change_kernel_module_unload]
-description = "Unload one approved module through normal modprobe removal, honouring configured hooks and unused dependencies. Never forces removal or drops holders."
-revision = "1_native1"
+description = "Unload one approved module through normal modprobe removal, honouring configured hooks and unused dependencies. Refuses, without mutating, when the module has references or dependents or owns an up, addressed or default-route interface. Never forces removal."
+revision = "2_native1"
 authority = "automation:catalog"
 effects = ["read", "runtime_write", "availability"]
 execution = { kind = "native_payload", source = "/etc/estus/payloads/change_kernel_module_unload/collector.py", no_log = false }
