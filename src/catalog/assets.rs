@@ -1695,7 +1695,10 @@ mod workstation_tests {
                 "inspect_sockets",
                 "observe_filesystem_usage",
                 "observe_network",
+                "observe_network_namespaces",
+                "observe_network_route_lookup",
                 "observe_network_routes",
+                "observe_network_rules",
                 "observe_systemd_unit"
             ]
         );

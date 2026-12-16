@@ -2353,6 +2353,28 @@ selection = {{ deny = ["observe"] }}
     }
 
     #[test]
+    fn workstation_network_observe_preset_loads_without_overlays() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("catalog");
+        let config = load(&format!(
+            "mode = 'workstation'\ncapabilities = {{ named = true }}\n[catalog]\nroot={root:?}\n[selection]\npresets = ['network-observe']\n"
+        ))
+        .expect("every network-observe tool ships a reviewed workstation policy");
+        for tool in [
+            "observe_network_namespaces",
+            "observe_network_route_lookup",
+            "observe_network_rules",
+        ] {
+            assert!(
+                config
+                    .bindings
+                    .entries()
+                    .any(|(id, b)| b.name == tool && config.binding_enabled(id)),
+                "{tool}"
+            );
+        }
+    }
+
+    #[test]
     fn workstation_site_overlays_publish_catalog_tools_for_any_destination() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("catalog");
         let header = format!(

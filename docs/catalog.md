@@ -130,11 +130,13 @@ tool, so you can fix them in one pass. `estus catalog export --tool <name>
 --output <dir>` copies a tool's template as a starting point.
 
 In workstation mode, `observe_systemd_unit`, `observe_network`,
-`observe_network_routes`, `inspect_sockets` and `observe_filesystem_usage` are
-published without an overlay. The first four use wildcard allowlists (all
-units, interfaces and ports). `observe_filesystem_usage` reports only five
-fixed paths: `root` (`/`), `var`, `tmp`, `home` and `run`. This covers `sre-core`,
-which therefore loads in workstation mode. `observe_sysctl` still needs an
+`observe_network_routes`, `observe_network_route_lookup`,
+`observe_network_rules`, `observe_network_namespaces`, `inspect_sockets` and
+`observe_filesystem_usage` are published without an overlay. All but the last
+use wildcard allowlists (all units, interfaces, destinations, namespaces and
+ports). `observe_filesystem_usage` reports only five fixed paths: `root` (`/`),
+`var`, `tmp`, `home` and `run`. This covers `sre-core` and `network-observe`,
+which therefore load in workstation mode. `observe_sysctl` still needs an
 overlay, and so does any policy-required tool in a headless config. Set an overlay
 to narrow a default or to name your own paths; see the example in
 [Overlays in workstation mode](policy.md#overlays-in-workstation-mode).
