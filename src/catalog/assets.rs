@@ -739,8 +739,9 @@ impl Catalog {
         overrides: Option<&toml::Table>,
         destinations: Option<&[String]>,
     ) -> Result<toml::Value, CatalogError> {
-        const SITE_KEYS: [&str; 7] = [
+        const SITE_KEYS: [&str; 8] = [
             "targets",
+            "groups",
             "authority",
             "fixed_args",
             "constraints",

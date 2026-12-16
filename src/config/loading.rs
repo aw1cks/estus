@@ -958,6 +958,21 @@ impl Config {
             document.mode == Mode::Workstation,
         )?;
         validate_bindings(&bindings, document.targets.as_ref(), &document.automation)?;
+        for (_, binding) in bindings.entries() {
+            if binding
+                .groups
+                .iter()
+                .any(|name| !policy.groups.iter().any(|group| &group.name == name))
+            {
+                return Err(ConfigError::with_reason(
+                    "tools",
+                    format!(
+                        "{}: groups names an undeclared [[groups]] entry",
+                        binding.name
+                    ),
+                ));
+            }
+        }
         if let Some((catalog, allowed_workstation)) = selection.workstation_catalog {
             for name in allowed_workstation {
                 if bindings.entries().any(|(_, b)| b.name == name) {

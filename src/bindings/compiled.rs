@@ -358,6 +358,32 @@ fn input_index(inputs: &[Input], name: &str) -> Result<usize, ConfigError> {
         .position(|v| v.name == name)
         .ok_or_else(|| invalid("Unknown input mapping"))
 }
+/// `groups` narrows a workstation tool without `targets` to hosts matching one
+/// of the named `[[groups]]`; the loader checks that each name exists.
+fn tool_groups(
+    groups: Option<Vec<String>>,
+    dynamic_targets: bool,
+) -> Result<Vec<String>, ConfigError> {
+    let Some(groups) = groups else {
+        return Ok(Vec::new());
+    };
+    if !dynamic_targets {
+        return Err(invalid(
+            "groups is valid only on workstation tools without targets",
+        ));
+    }
+    if groups.is_empty()
+        || groups.len() > 32
+        || groups.iter().collect::<BTreeSet<_>>().len() != groups.len()
+        || groups
+            .iter()
+            .any(|group| group.is_empty() || group.len() > 64)
+    {
+        return Err(invalid("Groups must be 1 to 32 unique group names"));
+    }
+    Ok(groups)
+}
+
 fn identifier(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 64
@@ -632,6 +658,8 @@ pub(crate) struct CompiledBinding {
     pub(crate) revision: String,
     pub(crate) targets: Vec<String>,
     pub(crate) dynamic_targets: bool,
+    /// For a tool without `targets`: the host must match one of these groups.
+    pub(crate) groups: Vec<String>,
     pub(crate) input_schema: Arc<JsonObject>,
     enabled: bool,
     effects: Vec<Effect>,
@@ -786,6 +814,7 @@ impl Bindings {
             .try_into()
             .map_err(|_| invalid("Invalid bundled tool definition"))?;
         raw.targets = None;
+        raw.groups = None;
         let mut compiled =
             CompiledBinding::compile_payload(name, raw, true, limits, &|_| false, true)?;
         compiled.activate_bundled_payload(source, manifest_bytes)?;
@@ -809,6 +838,7 @@ impl Bindings {
             .try_into()
             .map_err(|_| invalid("Invalid bundled module definition"))?;
         raw.targets = None;
+        raw.groups = None;
         let compiled =
             CompiledBinding::compile_automation(name, raw, true, limits, &|_| false, true)?;
         let id = BindingId(self.entries.len());
@@ -905,6 +935,7 @@ impl CompiledBinding {
         let authority = AutomationAuthority::parse(&raw.authority)?;
         let dynamic_targets = raw.targets.is_none() && workstation;
         let targets = raw.targets.unwrap_or_default();
+        let groups = tool_groups(raw.groups, dynamic_targets)?;
         if !matches!(
             &raw.result,
             RawResult::AnsibleSummary {} | RawResult::AnsibleProjection { .. }
@@ -1014,6 +1045,7 @@ impl CompiledBinding {
             revision: raw.revision,
             targets,
             dynamic_targets,
+            groups,
             input_schema: Arc::new(published),
             enabled,
             effects: raw.effects,
@@ -1092,10 +1124,11 @@ impl CompiledBinding {
         {
             return Err(invalid("Execution, authority and result kinds must agree"));
         }
-        if controller && raw.targets.is_some() {
-            return Err(invalid("Controller tools must omit targets"));
+        if controller && (raw.targets.is_some() || raw.groups.is_some()) {
+            return Err(invalid("Controller tools must omit targets and groups"));
         }
         let dynamic_targets = !controller && workstation && raw.targets.is_none();
+        let groups = tool_groups(raw.groups, dynamic_targets)?;
         let targets = raw.targets.unwrap_or_default();
         if !controller
             && !dynamic_targets
@@ -1422,6 +1455,7 @@ impl CompiledBinding {
             revision: raw.revision,
             targets,
             dynamic_targets,
+            groups,
             input_schema,
             enabled,
             effects: raw.effects,
@@ -1594,6 +1628,11 @@ impl CompiledBinding {
         } else {
             self.targets.iter().any(|target| target == host)
         }
+    }
+    /// Whether a host whose policy matched `matched` groups may use this tool:
+    /// always without `groups`, else when one of them matched.
+    pub(crate) fn permits_groups(&self, matched: &[String]) -> bool {
+        self.groups.is_empty() || matched.iter().any(|group| self.groups.contains(group))
     }
     pub(crate) fn read_only(&self) -> bool {
         self.effects

@@ -235,6 +235,8 @@ pub(crate) struct EffectivePolicy {
     pub(crate) ssh_resolution_failed: bool,
     pub(crate) is_ip_literal: bool,
     pub(crate) matched: Vec<PolicyMatch>,
+    /// Names of the `[[groups]]` that matched and applied their profile.
+    pub(crate) matched_groups: Vec<String>,
     pub(crate) skipped_ip_groups: Vec<String>,
     /// Groups whose `match_hosts` matched only names their `exclude_hosts` removed.
     pub(crate) excluded_groups: Vec<String>,
@@ -261,6 +263,7 @@ impl EffectivePolicy {
             ssh_resolution_failed: false,
             is_ip_literal: false,
             matched: Vec::new(),
+            matched_groups: Vec::new(),
             skipped_ip_groups: Vec::new(),
             excluded_groups: Vec::new(),
             require_confirmation_above: None,
@@ -760,6 +763,7 @@ impl PolicyEngine {
         let mut matched_entries: Vec<(PolicyMatch, &CompiledProfile)> = Vec::new();
         let mut skipped_ip_groups = Vec::new();
         let mut excluded_groups = Vec::new();
+        let mut matched_groups = Vec::new();
 
         for group in &self.groups {
             let Some(profile) = self.profiles.get(&group.profile) else {
@@ -777,6 +781,7 @@ impl PolicyEngine {
                 skipped_ip_groups.push(group.name.clone());
                 continue;
             }
+            matched_groups.push(group.name.clone());
             matched_entries.push((
                 PolicyMatch {
                     source: format!("group \"{}\"", group.name),
@@ -888,6 +893,7 @@ impl PolicyEngine {
             skipped_ip_groups,
         );
         policy.excluded_groups = excluded_groups;
+        policy.matched_groups = matched_groups;
         policy
     }
 
@@ -1023,6 +1029,7 @@ fn reduce_lattice(
         matched,
         skipped_ip_groups,
         excluded_groups: Vec::new(),
+        matched_groups: Vec::new(),
         require_confirmation_above,
         require_confirmation_source,
         require_confirmation_for_probes: require_confirmation_for_probes_source.is_some(),

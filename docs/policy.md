@@ -307,6 +307,17 @@ and no `targets`, the tool is published only when `capabilities.sudo` is on and 
 profile grants same-account `sudo` for that user and the tool's fixed program
 (or a configured target's `sudo` route covers it); an unlisted host elevates only
 through that profile grant. Headless mode still requires `targets`.
+
+Instead of `targets`, a workstation tool without `targets` (overlay or custom
+definition, any execution kind except `controller_script`) may set
+`groups = ["web", …]`: one to 32 names of declared `[[groups]]`. The tool then
+runs only on a host whose policy one of those groups matched, as `auth explain`
+lists under `matched`; a host that only `default_profile`, `ip_literal_profile`
+or `--yolo` covers is denied. `groups` narrows, it grants nothing: the host's
+profiles still decide tier, preview and `sudo`. Setting both `targets` and
+`groups`, or `groups` in headless mode, fails to load, and so does a name with
+no `[[groups]]` entry.
+
 For an Ansible module, see [Define your own Ansible tool](ansible-tools.md).
 
 #### `native_argv` arguments

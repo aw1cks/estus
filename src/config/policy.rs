@@ -617,7 +617,8 @@ impl Config {
             &binding.name,
             risk_tier_for_binding(binding),
             needs_sudo,
-        ) {
+        ) || !binding.permits_groups(&effective.matched_groups)
+        {
             return Err(denied());
         }
         let ssh_executable = self.ssh_executable();
@@ -974,6 +975,7 @@ impl Config {
         }
         let effective = self.evaluate_host_policy(host);
         if !effective.permits_binding_name(&binding.name, tier, binding.sudo().is_some())
+            || !binding.permits_groups(&effective.matched_groups)
             || target.is_some_and(|target| !target.permits_binding(binding))
         {
             return Err(denied());
@@ -2990,6 +2992,57 @@ allow = ["observe_id", "change_poke", "root_touch"]
             config.resolve_binding("h", change).err().unwrap().code(),
             ErrorCode::PreviewRequired
         );
+    }
+
+    #[test]
+    fn tool_groups_narrow_open_hosts_to_matching_groups() {
+        let tables = "[profiles.ro]\nmax_tier = \"inspect\"\ncapabilities = \"all\"\n[[groups]]\nname = \"web\"\nprofile = \"ro\"\nmatch_hosts = [\"web-*\"]\n";
+        let with_groups = |groups: &str| {
+            native_text("default_profile = \"ro\"", tables).replacen(
+                "[tools.observe_id]\n",
+                &format!("[tools.observe_id]\n{groups}\n"),
+                1,
+            )
+        };
+        let config = load_text(&with_groups("groups = [\"web\"]"), &[]).unwrap();
+        config.assume_unaliased(&["web-1", "db-1"]);
+        let (observe, _, _) = native_ids(&config);
+        assert_eq!(config.bindings.get(observe).unwrap().groups, ["web"]);
+        assert_eq!(
+            config
+                .resolve_binding("web-1", observe)
+                .unwrap()
+                .destination,
+            "web-1"
+        );
+        assert_eq!(
+            config
+                .resolve_binding("db-1", observe)
+                .err()
+                .unwrap()
+                .code(),
+            ErrorCode::PolicyDenied
+        );
+
+        for (groups, reason) in [
+            (
+                "groups = [\"nope\"]",
+                "observe_id: groups names an undeclared [[groups]] entry",
+            ),
+            ("groups = []", "Groups must be 1 to 32 unique group names"),
+            (
+                "groups = [\"web\", \"web\"]",
+                "Groups must be 1 to 32 unique group names",
+            ),
+            (
+                "groups = [\"web\"]\ntargets = [\"one\"]",
+                "groups is valid only on workstation tools without targets",
+            ),
+        ] {
+            let text = with_groups(groups) + "[targets.one]\nssh_host = \"one\"\n";
+            let error = load_text(&text, &[]).err().unwrap();
+            assert!(error.to_string().ends_with(reason), "{groups}: {error}");
+        }
     }
 
     #[test]
