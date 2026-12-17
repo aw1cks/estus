@@ -111,6 +111,18 @@ def change(eth, dev, mode):
     return before, after, True
 
 
+def settling_status(changed, link_before, link_after, active):
+    # Only report link_settling when the port was not already link-down before the
+    # change: an unplugged port (carrier 0 before and after) is not retraining.
+    if not changed:
+        return False, 'configured encoding already matched; nothing was changed'
+    if link_before == 0 and link_after == 0:
+        return False, 'interface had no carrier before or after the FEC change; configured encoding updated while link was down'
+    if active == 'none' or link_after == 0:
+        return True, 'link_settling: the FEC change dropped the link and it is retraining; active encoding and carrier are as observed immediately after the change and were not waited for'
+    return False, 'the FEC change drops the link; carrier and active encoding were observed already restored'
+
+
 def main():
     import json
     import os
@@ -158,19 +170,14 @@ def main():
         value = text(base + '/carrier', 8).strip()
         return int(value) if value in ('0', '1') else None
 
+    link_before = carrier()
     try:
         before, after, changed = change(eth, dev, mode)
     except eth.EthtoolError as error:
         print(json.dumps({'estus_error': {'code': failure_code(error)}}))
         sys.exit(1)
     link = carrier()
-    settling = changed and (after['active'] == 'none' or link == 0)
-    if not changed:
-        note = 'configured encoding already matched; nothing was changed'
-    elif settling:
-        note = 'link_settling: the FEC change dropped the link and it is retraining; active encoding and carrier are as observed immediately after the change and were not waited for'
-    else:
-        note = 'the FEC change drops the link; carrier and active encoding were observed already restored'
+    settling, note = settling_status(changed, link_before, link, after['active'])
     result = {
         'interface': dev,
         'driver': driver,

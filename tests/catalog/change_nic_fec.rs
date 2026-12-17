@@ -147,6 +147,29 @@ fn fec_auto_reverts_with_every_encoding_off_and_is_verified_by_the_auto_flag() -
 }
 
 #[test]
+fn fec_settling_status_handles_link_down_before_change() -> Result<()> {
+    for (changed, before, after, active, expect_settling) in [
+        (false, json!(0), json!(0), "none", false),
+        (true, json!(0), json!(0), "none", false),
+        (true, json!(1), json!(0), "none", true),
+        (true, json!(1), json!(1), "none", true),
+        (true, json!(null), json!(0), "none", true),
+        (true, json!(1), json!(1), "rs", false),
+    ] {
+        let actual = payload::call(
+            "change_nic_fec",
+            "settling_status",
+            json!([changed, before, after, active]),
+        )?;
+        ensure!(
+            actual["ok"][0] == json!(expect_settling),
+            "settling_status({changed}, {before}, {after}, {active}): {actual}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn fec_state_refuses_incomplete_or_ambiguous_replies() -> Result<()> {
     for reply in [
         json!({"auto": 0, "active": 50}),

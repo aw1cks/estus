@@ -134,6 +134,21 @@ class Fec(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.fec.change(eth, "fec0", "auto")
 
+    def test_settling_status_distinguishes_already_down_from_dropped_link(self):
+        self.assertEqual(self.fec.settling_status(False, 0, 0, "none")[0], False)
+        settling, note = self.fec.settling_status(True, 0, 0, "none")
+        self.assertFalse(settling)
+        self.assertIn("no carrier before or after", note)
+        settling, note = self.fec.settling_status(True, 1, 0, "none")
+        self.assertTrue(settling)
+        self.assertIn("link_settling", note)
+        settling, _ = self.fec.settling_status(True, 1, 1, "none")
+        self.assertTrue(settling)
+        settling, _ = self.fec.settling_status(True, None, 0, "none")
+        self.assertTrue(settling)
+        settling, _ = self.fec.settling_status(True, 1, 1, "rs")
+        self.assertFalse(settling)
+
 
 class Eee(unittest.TestCase):
     def setUp(self):
@@ -175,6 +190,19 @@ class Eee(unittest.TestCase):
         eth = FakeEth([{"enabled": 1, "tx-lpi-enabled": 1, "tx-lpi-timer": 0}])
         self.assertFalse(self.eee.change(eth, "model0", True, 0)[2])
         self.assertEqual((eth.sets, Marks.started), ([], 0))
+
+    def test_enable_is_idempotent_when_driver_leaves_tx_lpi_off(self):
+        # host-03 i40e: enabled=1, tx-lpi-enabled=0, tx-lpi-timer=0.
+        off = {"enabled": 0, "tx-lpi-enabled": 0, "tx-lpi-timer": 0}
+        on_no_lpi = {"enabled": 1, "tx-lpi-enabled": 0, "tx-lpi-timer": 0}
+        eth = FakeEth([off, on_no_lpi, on_no_lpi])
+        _, after, changed = self.eee.change(eth, "model0", True, 0)
+        self.assertEqual((changed, after["enabled"], after["tx_lpi_enabled"]), (True, True, False))
+        self.assertEqual(eth.sets, [("eee", "model0", {"enabled": 1})])
+        # Repeating the same call must be a no-op, not send tx-lpi attributes.
+        _, after2, changed2 = self.eee.change(eth, "model0", True, 0)
+        self.assertEqual((changed2, after2["enabled"], after2["tx_lpi_enabled"]), (False, True, False))
+        self.assertEqual(len(eth.sets), 1)
 
     def test_unsupported_reads_refuse_unchanged(self):
         eth = FakeEth([Unavailable("no eee")])
