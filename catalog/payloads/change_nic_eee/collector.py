@@ -74,16 +74,17 @@ def current_timer(reply):
     return value if type(value) is int else None
 
 
-def eee_request(enabled, timer, state, current):
+def eee_request(enabled, timer, current):
     # Only the attributes this call changes: some drivers (igb) reject any tx-lpi
     # attribute with EINVAL, even one that restates the current value. Disabling
     # touches `enabled` alone. Enabling adds Tx LPI on and the timer only when the
-    # requested timer differs from the current one, or when EEE is already on with
-    # Tx LPI off (nothing else would turn it on).
+    # requested timer differs from the current one; keeping the request independent
+    # of `tx_lpi_enabled` ensures enabling is idempotent on drivers (such as i40e)
+    # that leave Tx LPI off when EEE is enabled with timer 0.
     if not enabled:
         return {'enabled': 0}
     request = {'enabled': 1}
-    if timer != current or (state['enabled'] and not state['tx_lpi_enabled']):
+    if timer != current:
         request['tx-lpi-enabled'] = 1
         request['tx-lpi-timer'] = timer
     return request
@@ -104,7 +105,7 @@ def change(eth, dev, enabled, timer):
     # read succeeds, so an unavailable or unsupported family refuses unchanged.
     reply = eth.get('eee', dev)
     before = eee_state(reply)
-    request = eee_request(enabled, timer, before, current_timer(reply))
+    request = eee_request(enabled, timer, current_timer(reply))
     changed = not eee_matches(before, request)
     if not changed:
         return before, before, False
