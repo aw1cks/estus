@@ -16,3 +16,8 @@ rules:
       # fork's branch named main would match the branch filter alone), and it
       # never checks out or downloads anything from the triggering run.
       - release-please.yml
+      # workflow_run starts the binary cache push once SSH baseline has passed
+      # on main. The job runs only for a successful push run in this
+      # repository, and checks out that run's commit, which is on main: the
+      # same code a push-triggered job would run.
+      - binary-cache.yml

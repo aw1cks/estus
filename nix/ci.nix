@@ -225,26 +225,42 @@
       # another job's failure, so it says nothing about the infrastructure.
       gateFailure = "A job this check stands for did not succeed";
       # The last job of a workflow that GitHub sometimes fails to run (macOS
-      # runners in particular). If any job it waits on failed or was cancelled,
-      # it asks ci-retry.yml, from main, to look at this run once it has
+      # runners in particular). Once every job it waits on has finished, it asks
+      # the jobs API whether any job of this attempt failed or was cancelled,
+      # and if so asks ci-retry.yml, from main, to look at this run once it has
       # finished; a run cannot re-run itself while it is in progress. ci-retry
-      # only re-runs jobs that GitHub never ran or whose runner died.
+      # only re-runs jobs that GitHub never ran or whose runner died. The API
+      # decides rather than needs.*.result: on a push to main whose macOS job
+      # was never acquired by a runner, a test of needs.*.result skipped this
+      # job. A run that GITHUB_TOKEN started (a dispatch) fires no workflow_run
+      # event, so ci-retry.yml cannot listen for runs finishing instead.
       retryDispatch = { needs, condition ? "true" }: {
         name = "Request a retry of infrastructure failures";
         inherit needs;
-        "if" = "\${{ always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && ${condition} }}";
+        "if" = "\${{ always() && (${sameRepository}) && ${condition} }}";
         runs-on = "ubuntu-26.04";
         timeout-minutes = 5;
         permissions.actions = "write";
         steps = [
           {
-            name = "Dispatch ci-retry.yml for this run";
+            name = "Dispatch ci-retry.yml if a job of this run failed";
             env = {
               GH_TOKEN = "\${{ secrets.GITHUB_TOKEN }}";
               GH_REPO = "\${{ github.repository }}";
               RUN_ID = "\${{ github.run_id }}";
+              RUN_ATTEMPT = "\${{ github.run_attempt }}";
             };
-            run = ''gh workflow run ci-retry.yml --ref main -f run_id="$RUN_ID"'';
+            run = ''
+              failed=$(gh api --paginate "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs" \
+                --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out") | .name')
+              if [ -z "$failed" ]; then
+                echo "no failed jobs"
+                exit 0
+              fi
+              echo "failed or cancelled:"
+              echo "$failed"
+              gh workflow run ci-retry.yml --ref main -f run_id="$RUN_ID"
+            '';
           }
         ];
       };
@@ -480,14 +496,33 @@
                 ++ map (r: r.id) baselineRunners
                 ++ map (r: r.required) requiredRunners;
             };
-            # Publishing is its own job so that the token lives in an environment
-            # restricted to main (Settings > Environments > binary-cache > Deployment
-            # branches). No pull-request run, and no other job, can read it. Release
-            # tags are commits on main, so they are covered. A miss in the Actions
-            # cache rebuilds the packages.
+          }
+          // lib.listToAttrs (map (r: lib.nameValuePair r.id (baselineTests r)) baselineRunners)
+          // lib.listToAttrs (map (r: lib.nameValuePair r.required (requiredGate r)) requiredRunners);
+        };
+        # Pushes the packages to the binary cache once SSH baseline has passed
+        # on a push to main. It is its own workflow so that a cache job GitHub
+        # never runs (a macOS runner that never comes) cannot fail SSH baseline:
+        # Release Please and the release pull request's check both wait for a
+        # successful SSH baseline run.
+        "binary-cache.yml" = {
+          name = "Binary cache";
+          on.workflow_run = {
+            workflows = [ "SSH baseline" ];
+            types = [ "completed" ];
+            branches = [ "main" ];
+          };
+          permissions.contents = "read";
+          jobs = {
+            # The token lives in an environment restricted to main (Settings >
+            # Environments > binary-cache > Deployment branches); a workflow_run
+            # run belongs to main. No pull-request run, and no other job, can
+            # read it. A miss in the Actions cache rebuilds the packages.
             cache = {
-              needs = map (r: r.id) baselineRunners;
-              "if" = "github.ref == 'refs/heads/main' && github.event_name != 'pull_request'";
+              # Only a successful run for a push to this repository's main; the
+              # branch filter alone would also match a fork's branch named
+              # main. It checks out the commit that passed, which is on main.
+              "if" = "github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository";
               runs-on = "\${{ matrix.runner }}";
               strategy = {
                 fail-fast = false;
@@ -496,7 +531,17 @@
               timeout-minutes = 75;
               environment = "binary-cache";
               permissions.contents = "read";
-              steps = nixInstall ++ [
+              steps = [
+                {
+                  uses = checkout;
+                  "with" = {
+                    persist-credentials = false;
+                    ref = "\${{ github.event.workflow_run.head_sha }}";
+                  };
+                }
+              ]
+              ++ lib.tail nixInstall
+              ++ [
                 {
                   # Installs the cachix client. CI itself neither pulls from the
                   # cache nor pushes every build result.
@@ -520,9 +565,11 @@
                 }
               ];
             };
-          }
-          // lib.listToAttrs (map (r: lib.nameValuePair r.id (baselineTests r)) baselineRunners)
-          // lib.listToAttrs (map (r: lib.nameValuePair r.required (requiredGate r)) requiredRunners);
+            retry = retryDispatch {
+              needs = [ "cache" ];
+              condition = "needs.cache.result != 'skipped'";
+            };
+          };
         };
         # Windows' own ssh.exe and estus.exe against a Linux target, through the
         # tests/windows_e2e.rs suite. Service containers need a Linux runner, so
