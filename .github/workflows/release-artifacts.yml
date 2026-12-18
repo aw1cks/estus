@@ -95,7 +95,7 @@ jobs:
         retention-days: 14
     timeout-minutes: 45
   retry:
-    if: ${{ always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.workflow == 'Release artifacts' }}
+    if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.workflow == 'Release artifacts' }}
     name: Request a retry of infrastructure failures
     needs:
     - build-linux
@@ -111,9 +111,19 @@ jobs:
     - env:
         GH_REPO: ${{ github.repository }}
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        RUN_ATTEMPT: ${{ github.run_attempt }}
         RUN_ID: ${{ github.run_id }}
-      name: Dispatch ci-retry.yml for this run
-      run: gh workflow run ci-retry.yml --ref main -f run_id="$RUN_ID"
+      name: Dispatch ci-retry.yml if a job of this run failed
+      run: |
+        failed=$(gh api --paginate "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs" \
+          --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out") | .name')
+        if [ -z "$failed" ]; then
+          echo "no failed jobs"
+          exit 0
+        fi
+        echo "failed or cancelled:"
+        echo "$failed"
+        gh workflow run ci-retry.yml --ref main -f run_id="$RUN_ID"
     timeout-minutes: 5
   smoke-linux:
     name: Smoke test Linux (${{ matrix.arch }})
