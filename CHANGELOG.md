@@ -1,5 +1,55 @@
 # Changelog
 
+## [0.6.0](https://github.com/aw1cks/estus/compare/v0.5.0...v0.6.0) (2026-12-18)
+
+
+### ⚠ BREAKING CHANGES
+
+* **preview:** a custom native_payload definition copied from an older catalog (a [tools.<name>] table with `execution`) needs the `preview = { lowering = ... }` key to keep its qualified preview under require_preview. Overlays of shipped tools are unaffected.
+* **quarantine:** change_target_quarantine_clear always asks the user now. A client without form elicitation is refused unless the server runs with --confirm-mode=external, and clearing a host that is not a configured target through the tool returns policy_denied; use `estus quarantine clear` instead.
+* **policy:** in workstation mode with host groups, an open destination whose `ssh -G` hostname is unavailable when a call is evaluated is denied for that call instead of being matched by its alias alone.
+
+### Features
+
+* **audit:** optionally record call arguments in the durable sinks ([08d9a34](https://github.com/aw1cks/estus/commit/08d9a348f04caef44212bdd9acf8e9ed720e4edd))
+* **bindings:** declared dry-run previews for native_argv change tools ([87137ae](https://github.com/aw1cks/estus/commit/87137ae997561cb1ff50c39875dfe85a20be58ea))
+* **bindings:** groups key narrows workstation tools without targets ([2141150](https://github.com/aw1cks/estus/commit/214115017bbe93c124d78c203b8a08977ceb8dcd))
+* **bindings:** optional flag, when and map argv slots for native_argv ([f61575f](https://github.com/aw1cks/estus/commit/f61575fba6f83933bf3c32f1bfa9302e161c40c6))
+* **catalog:** 16 KiB pages with next_offset for package, unit and network lists ([8ebcf65](https://github.com/aw1cks/estus/commit/8ebcf65f1417debc478cb0cf24fb786266fcb688))
+* **catalog:** NIC change tools set and verify through ethtool netlink ([8e12981](https://github.com/aw1cks/estus/commit/8e129812f6fc3bb9f4ba7d9f9fbd6292ff0fef69))
+* **catalog:** NIC observe tools read through ethtool netlink and ioctl ([fe5ed2f](https://github.com/aw1cks/estus/commit/fe5ed2fa608c6ee72087b6c791235c5fa50edb9d))
+* **catalog:** publish the network-observe tools in workstation mode ([b3a27a6](https://github.com/aw1cks/estus/commit/b3a27a60e212a5051f4ec60c9d36f9323cc3a159))
+* **catalog:** qualify kernel-module, transceiver and storage observe tools for real hosts ([877b7bd](https://github.com/aw1cks/estus/commit/877b7bdc94617638b1b7768607314ae4414cb5e7))
+* **confirmation:** trust an external approval step for one named client ([ea0b65a](https://github.com/aw1cks/estus/commit/ea0b65a3780a1874cf2a672928970ca87176fcad))
+* **payload:** ethtool support probe and RSS ioctl in estus_ethtool ([c4a986d](https://github.com/aw1cks/estus/commit/c4a986d9f90698f6042468d8493fdea21102b9ff))
+* **payload:** ship shared libraries with collectors; add ethtool netlink library ([d731894](https://github.com/aw1cks/estus/commit/d7318949938fa87027cb0eae6812e05ad6461afe))
+* **policy:** native_argv tools without targets and open_destinations in workstation mode ([53ef359](https://github.com/aw1cks/estus/commit/53ef359ca69d51798465cfd5d172993474c76d8e))
+* **quarantine:** always confirm a quarantine clear with the user ([851e84d](https://github.com/aw1cks/estus/commit/851e84d3100426a965d6d5a737183cff2da06fe6))
+* **ssh:** report why an SSH connection failed ([c617151](https://github.com/aw1cks/estus/commit/c617151800f857901d4b19cabd5df0b21d241357))
+
+
+### Bug Fixes
+
+* **audit:** keep durable sinks writing when stderr is not read ([1e25d03](https://github.com/aw1cks/estus/commit/1e25d03bc4d961be3507ff9d39465e7ed387cac1))
+* **audit:** report stderr losses as soon as stderr drains ([21dee20](https://github.com/aw1cks/estus/commit/21dee201c59391624c3f09cbbf63657a09c5ef31))
+* **catalog:** EEE idempotency and FEC settling ([90af78f](https://github.com/aw1cks/estus/commit/90af78f636268b33a85c7d98a5fecb22474af1da))
+* **catalog:** honour max_timeout_secs and quarantine when a started change fails ([bcdab2c](https://github.com/aw1cks/estus/commit/bcdab2c522778d63d4cee76b7b827c2f4d24c13d))
+* **catalog:** kernel module tools match real modinfo, /proc/modules and sysfs ([5c234ec](https://github.com/aw1cks/estus/commit/5c234ec8e9e5685ee59c7668afc13dd7e9eecc2c))
+* **catalog:** name every tool a preset leaves without site policy ([cfa6bd5](https://github.com/aw1cks/estus/commit/cfa6bd5357d5385bcaddb3a8cd83a2fc500baa50))
+* **catalog:** never fail a change because its receipt is too large ([3dc841b](https://github.com/aw1cks/estus/commit/3dc841bfcfd48be22d558f9bc616b796e1d99518))
+* **catalog:** NIC FEC, EEE, channel and transceiver tools on real hardware ([4d3ce56](https://github.com/aw1cks/estus/commit/4d3ce56d6c9ac6d6faa01e9502149611567121b9))
+* **catalog:** NIC tool behaviour found on real drivers ([cf95d05](https://github.com/aw1cks/estus/commit/cf95d05941de5ac48281f3c3dac5b125ba953c80))
+* **catalog:** storage RAID and NVMe health tools on real arrays and drives ([17e6bf2](https://github.com/aw1cks/estus/commit/17e6bf26f19877e42fe84bca7453d2fa041fc25f))
+* **exec:** say how to reconcile after a command timeout or cancel ([0cb1043](https://github.com/aw1cks/estus/commit/0cb10436e5b57065a0c66dbb7a8c806664e8225b))
+* **policy:** deny open destinations whose ssh -G result is missing ([3b9e87c](https://github.com/aw1cks/estus/commit/3b9e87c0671c4a35acf63aaa607257ddfb2a6247))
+* **progress:** answer Busy instead of ending the session on pipelined requests ([ed1e5c7](https://github.com/aw1cks/estus/commit/ed1e5c78d6e4da5f5dce6de93d2833e070acb605))
+* **quarantine:** restore every persisted record and stop counting quarantines toward capacity ([24832c0](https://github.com/aw1cks/estus/commit/24832c0aefa3fdb505076fd55fcc0fd156ca6ef0))
+
+
+### Code Refactoring
+
+* **preview:** declare preview pairings in tool definitions ([c2e2f61](https://github.com/aw1cks/estus/commit/c2e2f611122410b63102c340750fa687b79780aa))
+
 ## [0.5.0](https://github.com/aw1cks/estus/compare/v0.4.0...v0.5.0) (2026-12-08)
 
 
